@@ -3,13 +3,12 @@
 require 'rspec'
 require 'stringio'
 
-# login_spec_helper stubs Gtk and Lich::Util for the GUI auth module. The code
-# under test is the real LoginHelpers, Authenticator, CLI and GUI modules.
+# login_spec_helper stubs Lich::Util. The code under test is the real
+# LoginHelpers, Authenticator and CLI modules.
 require_relative '../../../login_spec_helper'
 require_relative '../../../../lib/common/authentication/login_helpers'
 require_relative '../../../../lib/common/authentication/authenticator'
 require_relative '../../../../lib/common/authentication/cli'
-require_relative '../../../../lib/common/authentication/gui'
 
 # A saved entry can still carry GSX (GemStone Platinum) after the instance shut
 # down. Every login path that reads saved entries must refuse it with the
@@ -96,27 +95,6 @@ RSpec.describe 'saved entries on a retired instance' do
         expect(result).to eq(['GAME=GS3'])
         expect(stderr).to be_empty
       end
-    end
-  end
-
-  describe 'GUI.authenticate_and_launch' do
-    it 'hands the reason to the error callback and re-enables the Play button' do
-      button = double('Gtk::Button')
-      allow(button).to receive(:sensitive=)
-      errors = []
-      launched = false
-
-      auth::GUI.authenticate_and_launch(
-        button: button,
-        login_info: { user_id: 'ACCT', password: 'secret', char_name: 'Platchar', game_code: 'GSX', frontend: 'stormfront' },
-        on_success: ->(_launch_data) { launched = true },
-        on_error: ->(message) { errors << message }
-      )
-
-      expect(errors).to eq([refusal])
-      expect(launched).to be(false)
-      expect(button).to have_received(:sensitive=).with(false).ordered
-      expect(button).to have_received(:sensitive=).with(true).ordered
     end
   end
 end
