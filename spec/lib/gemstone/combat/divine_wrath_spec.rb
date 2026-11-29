@@ -113,6 +113,30 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     expect(wrath([*their_cast, *round, *golem_round, prompt(103)]).map { |e| whose(e) }).to eq(%i[theirs theirs])
   end
 
+  # Our gesture ends its chunk with nothing resolved, so it is held over and
+  # is the open event when the next chunk starts.
+  let(:our_other_gesture) { ["You gesture at #{warg}.", 'Cast Roundtime 1 Second.'] }
+
+  it "keeps a nearby cleric's later rounds theirs after a gesture of ours ends the chunk between them" do
+    wrath([*their_cast, *round, prompt(100)])
+    wrath([*our_other_gesture, prompt(105)])
+    second = wrath([*round, prompt(106)])
+    third = wrath([*round, prompt(112)])
+    expect([second, third].map { |r| r.map { |e| whose(e) } }).to eq([[:theirs], [:theirs]])
+  end
+
+  it "files an unopened round as nobody's after a gesture of ours ends the chunk before it" do
+    wrath([*our_other_gesture, prompt(105)])
+    expect(wrath([*round, prompt(106)]).map { |e| whose(e) }).to eq([:nobodys])
+  end
+
+  it 'keeps our own spell ours when its gesture ends a chunk and its opening starts the next' do
+    wrath([our_cast[0], our_cast[1], prompt(100)])
+    first = wrath([our_cast[2], *round, prompt(100)])
+    second = wrath([*round, prompt(106)])
+    expect([first, second].map { |r| r.map { |e| whose(e) } }).to eq([[:ours], [:ours]])
+  end
+
   it "does not open a spell for a nearby wizard whose cast shares an unopened round's chunk" do
     expect(wrath([*wizard_cast, *round, prompt(100)]).map { |e| whose(e) }).to eq([:nobodys])
     expect(wrath([*round, prompt(106)]).map { |e| whose(e) }).to eq([:nobodys])

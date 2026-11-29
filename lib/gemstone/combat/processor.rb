@@ -1328,9 +1328,13 @@ module Lich
               # player's name, nil when it follows no gesture. The gesture's
               # own event is still open and has resolved nothing itself (a
               # flare held over from an earlier chunk may sit on it, so this
-              # is looser than bare_cast?).
+              # is looser than bare_cast?). A gesture of ours held over from
+              # the previous chunk is not one: what it resulted in, if
+              # anything, this chunk says on a line of its own, and a nearby
+              # player's round arriving after it is not ours.
               cast_by = nil
               if current_event && current_event[:name] == :cast && current_event[:_attack_born] &&
+                 !current_event[:_held] &&
                  current_event[:hits].empty? && current_event[:outcomes].empty?
                 cast_by = if current_event[:foreign_caster]
                             current_event[:attacker] && current_event[:attacker][:name]
