@@ -288,6 +288,17 @@ RSpec.describe 'combat definition supplements wiring' do
     end
   end
 
+  describe 'the running-spell round gate with a counted optional repeat in a supplement' do
+    it 'passes the singular and plural forms of a {0,1} pattern added to sandstorm' do
+      # wording that shares no literal with the shipped Sandstorm patterns
+      write("attacks:\n  - name: sandstorm\n    patterns: ['Gritty gusts{0,1} scour (?<target>.+?) raw!']\n")
+      supplements.reload_defs!
+      expect(defs::Attacks.running_round_line?('Gritty gust scour a hive thrall raw!')).to be(true)
+      expect(defs::Attacks.running_round_line?('Gritty gusts scour a hive thrall raw!')).to be(true)
+      expect(defs::Attacks.running_round_line?('You feel more refreshed.')).to be(false)
+    end
+  end
+
   describe 'reload_defs! when a def file fails to load' do
     it 'reports the file, keeps its previous table, and still reloads the rest' do
       before = defs::Flares::TABLE

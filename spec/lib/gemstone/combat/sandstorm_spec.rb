@@ -143,16 +143,27 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
   end
 
   context 'when tracking starts in a room already shown (no <nav> seen before the cast)' do
-    before { stub_const('XMLData', Struct.new(:room_id).new(13_041_131)) }
+    # The parser's room count is 7 and its room id 13041131; a chunk stamped
+    # with room count 7 is current, one stamped 6 was received a room earlier.
+    def source(epoch) = { connection_id: 1, game: 'GSIV', character: 'Hero', room_epoch: epoch, sequence: 1, received_at: 100.0 }
+    def storms_from(epoch, lines) = described_class.parse_events(lines, source: source(epoch), include_attack_events: true).select { |e| e[:name] == :sandstorm }
+
+    before { stub_const('XMLData', Struct.new(:room_id, :room_count).new(13_041_131, 7)) }
 
     it 'forgets the storm at the first move, taking the room from the parser' do
-      storms(cast)
-      expect(storms(["<nav rm='13041132'/>", surge, *myrmidon_round, prompt(103)]).map { |e| whose(e) }).to eq([:nobodys])
+      storms_from(7, cast)
+      expect(storms_from(8, ["<nav rm='13041132'/>", surge, *myrmidon_round, prompt(103)]).map { |e| whose(e) }).to eq([:nobodys])
     end
 
     it 'keeps the storm when that first <nav> is the same room shown again' do
-      storms(cast)
-      expect(storms(["<nav rm='13041131'/>", surge, *myrmidon_round, prompt(103)]).map { |e| whose(e) }).to eq([:ours])
+      storms_from(7, cast)
+      expect(storms_from(8, ["<nav rm='13041131'/>", surge, *myrmidon_round, prompt(103)]).map { |e| whose(e) }).to eq([:ours])
+    end
+
+    it "takes no room from the parser for a cast parsed after the parser moved on, so a redisplay of the cast's room keeps the storm" do
+      XMLData.room_id = 13_041_132 # the parser is already in the next room
+      storms_from(6, cast)
+      expect(storms_from(6, ["<nav rm='13041131'/>", surge, *myrmidon_round, prompt(103)]).map { |e| whose(e) }).to eq([:ours])
     end
   end
 

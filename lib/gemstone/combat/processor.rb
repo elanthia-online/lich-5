@@ -395,6 +395,9 @@ module Lich
         # @return [Array<Hash>] parsed attack and related outcome events
         def parse_events(lines, source: nil, include_attack_events: nil)
           source = observation_source(source)
+          # The room this chunk arrived in, as the parser counted rooms when
+          # the tracker received it (see roster_advanced?).
+          @chunk_room_epoch = source && source[:room_epoch]
           include_attack_events = attack_events_requested? if include_attack_events.nil?
           # Position recoveries are per chunk: a stand-up here must not
           # suppress a knockdown crit in the NEXT chunk.
@@ -2458,10 +2461,37 @@ module Lich
         def spell_opened(name, key, owner, at, target = nil)
           # No <nav> seen yet (tracking enabled in a room already shown): take
           # the room from the parser so the first move still forgets the
-          # spell. The parser can be ahead of this chunk, but then the seed is
-          # the room we move to and the move simply isn't seen, as before.
-          @running_room ||= parser_room_id
+          # spell. Only while this chunk is current: the async worker can
+          # parse it after the parser has moved on (or redisplayed the room),
+          # and a later room's id would keep the spell across the real move
+          # or clear it early. Without a current chunk, no seed, as before.
+          @running_room ||= parser_room_id if @chunk_room_epoch && !roster_advanced?
           @running_spells[[name, key]] = { owner: owner, target: target, at: at }
+        end
+
+        # Whether the parser has moved past the room this chunk arrived in.
+        # The tracker stamps each chunk with the parser's room count when it
+        # received it (`source[:room_epoch]`, on the game thread, in stream
+        # order). A refresh of the same room advances it too, so this errs
+        # toward "moved on". Without a source there is nothing to compare.
+        #
+        # @return [Boolean]
+        def roster_advanced?
+          return false unless @chunk_room_epoch && defined?(XMLData) && XMLData.respond_to?(:room_count)
+
+          XMLData.room_count != @chunk_room_epoch
+        rescue StandardError
+          false
+        end
+
+        # Forget the running spells and the room they were cast in. Called at
+        # an ordered lifecycle point (tracking enabled), since moves made while
+        # tracking was off were never seen.
+        #
+        # @return [void]
+        def forget_running_spells!
+          @running_spells = {}
+          @running_room = nil
         end
 
         # The room the XML parser last arrived in, as the <nav rm> string the

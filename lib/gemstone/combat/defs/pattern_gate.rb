@@ -63,11 +63,13 @@ module Lich
             nil while source.gsub!(/\((?:\?(?:<[a-zA-Z_]+>|:|=|!))?[^()]*\)/, "\x00")
             return nil if source.include?('|') # top-level alternation
             fragments = source.split(/[\\(){}?*+.^$\x00]/)
-            # A fragment followed by ? or * in the original is optional; the
-            # split above already breaks on those metachars, but the char
-            # BEFORE ? belongs to the fragment - trim it to stay conservative.
+            # A fragment followed by ?, * or a counted repeat with a minimum
+            # of zero ({0,1}, {,2}) in the original is optional; the split
+            # above already breaks on those metachars, but the char BEFORE
+            # the quantifier belongs to the fragment - trim it to stay
+            # conservative.
             longest = fragments.max_by(&:length).to_s
-            longest = longest[0..-2] if source =~ /#{Regexp.escape(longest)}[?*]/
+            longest = longest[0..-2] if source =~ /#{Regexp.escape(longest)}(?:[?*]|\{0|\{,)/
             longest.empty? ? nil : longest
           end
 

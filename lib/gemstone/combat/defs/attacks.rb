@@ -838,7 +838,7 @@ module Lich
           # creature in plain text (Earthen Fury, Sandstorm) or carry the
           # spell's only trace in a later chunk (Meteor Swarm). The tracker's
           # chunk gate needs a bolded creature link, so a later round with
-          # none was dropped before the processor saw it; this union lets
+          # none was dropped before the processor saw it; these patterns let
           # such a chunk through (see Processor::RUNNING_SPELL_SECONDS).
           #
           # Matched one pattern at a time behind a literal gate, never as one
@@ -851,6 +851,13 @@ module Lich
                                               .flat_map(&:patterns).compact.freeze
           RUNNING_ROUND_GATE, RUNNING_ROUND_ALWAYS = PatternGate.build(RUNNING_ROUND_PATTERNS)
 
+          # Whether a line is a round of a running spell (RUNNING_SPELL_ROUNDS),
+          # supplements included: a literal gate rejects most lines cheaply,
+          # then each pattern is tried on its own, with PatternGate's timeout
+          # handling.
+          #
+          # @param line [String] a game line
+          # @return [Boolean] true when a running-spell round pattern matches
           def self.running_round_line?(line)
             return false if PatternGate.rejects?(RUNNING_ROUND_GATE, RUNNING_ROUND_ALWAYS, line)
 

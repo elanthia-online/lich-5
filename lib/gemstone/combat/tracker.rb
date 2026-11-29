@@ -193,6 +193,9 @@ module Lich
             @settings[:enabled] = true # Force enabled in settings
             save_settings # Persist enabled state
             @reload_lock.synchronize { initialize_processor }
+            # Moves made while tracking was off were never seen: start the
+            # running spells and their room afresh (the new worker is idle).
+            Processor.forget_running_spells!
             add_downstream_hook
 
             respond "[Combat] Combat tracking enabled" if debug?

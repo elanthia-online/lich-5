@@ -89,6 +89,16 @@ RSpec.describe 'Combat::Tracker chunk gates' do
     expect(storms.call).to be_empty
   end
 
+  it 'forgets the running spells and their room when tracking is enabled again' do
+    processor = Lich::Gemstone::Combat::Processor
+    processor.instance_variable_set(:@running_room, '13041131')
+    processor.instance_variable_set(:@running_spells, { %i[sandstorm self] => { owner: :self, target: nil, at: 1.0 } })
+    tracker.instance_variable_set(:@enabled, false)
+    allow(tracker).to receive(:save_settings)
+    tracker.enable!
+    expect([processor.instance_variable_get(:@running_room), processor.instance_variable_get(:@running_spells)]).to eq([nil, {}])
+  end
+
   it 'still drops a chunk with no combat in it' do
     feed('You feel more refreshed.', prompt)
     expect(processed).to be_empty
