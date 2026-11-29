@@ -50,6 +50,8 @@ module Lich
               /As (?<target>.+?) comes too close to a tendril of black mist, the mist suddenly expands into a large black cloud, which rapidly surrounds .+?, obliterating .+? from view\./,
               # Not present on GSWiki as of this writing - log-sourced only.
               /A shadowy figure briefly materializes behind (?<target>[^,]+), and a silent scream courses over .+? visage\./,
+              # a creature with no face (a golem) shudders instead
+              /A shadowy figure briefly materializes behind (?<target>[^,]+), and .+? silently shudders\./,
               /The ethereal barbed whip that lies loosely coiled around you uncoils at terrifying speed\. It snaps out toward (?<target>[^!]+)!/,
               /Suddenly, (?<target>.+?) tries to bolt away, but instead smashes into a wall of spectral force hidden within the shadows!/,
               /Divine will surges through you, and you command the scimitar to strike at (?<target>[^.]+)\./,

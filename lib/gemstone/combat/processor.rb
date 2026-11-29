@@ -75,13 +75,21 @@ module Lich
         #   meteor_swarm: cycles every 3 seconds from 3 seconds after the
         #     cast, 2 to 10 of them (GS4 release notes, 2026-11), so up to 30
         #     seconds; the closing line ends it sooner. Keyed by caster.
+        #   divine_wrath: one round at the cast and two more 6 seconds apart,
+        #     on the whole room, while the cleric stays in it; a nearby
+        #     cleric's closing line ends theirs sooner. Keyed by caster.
         # Every running spell is forgotten when we change rooms: none of our
         # spells strikes a room we have left, and whatever strikes the new
         # room is not ours.
-        RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32 }.freeze
+        RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32, divine_wrath: 14 }.freeze
 
         # Running spells that fill the room, keyed by caster (see caster_owner).
         ROOM_SPELLS = %i[sandstorm meteor_swarm].freeze
+
+        # Divine Wrath's bracket: the caster's own opening (the deity's name
+        # follows), and the line a nearby cleric's spell ends with.
+        WRATH_OWN_OPENING = 'you pour your soul into an appeal to'
+        WRATH_CLOSING = /\A(?<caster>[A-Z][a-z]+)'s gaze refocuses again/.freeze
 
         # The room a <nav> line moves us to.
         NAV_ROOM_PATTERN = /<nav rm=['"](\d+)['"]/.freeze
@@ -918,6 +926,15 @@ module Lich
               end
             end
 
+            # Divine Wrath: our own opening makes its rounds ours; a nearby
+            # cleric's closing line ends theirs.
+            if line.include?(WRATH_OWN_OPENING)
+              spell_opened(:divine_wrath, :self, :self, chunk_at)
+            elsif line.include?('gaze refocuses again') &&
+                  (wrath_end = WRATH_CLOSING.match(line.gsub(Parser::TAG_PATTERN, '')))
+              @running_spells.delete([:divine_wrath, wrath_end[:caster]])
+            end
+
             # Assault brackets (single-target multi-round attacks: flurry,
             # barrage, pummel, guardant thrusts, thrash). The opener names
             # the ONLY target the whole assault can strike; the rounds in
@@ -1397,6 +1414,8 @@ module Lich
                           fury_owner(attack[:target_name], chunk_at)
                         elsif ROOM_SPELLS.include?(attack[:name])
                           caster_owner(attack[:name], chunk_at)
+                        elsif attack[:name] == :divine_wrath && attack[:attacker].nil? && !our_2p
+                          wrath_owner(eff_foreign && foreign_latch, chunk_at)
                         end
               eff_foreign = (running[:owner] != :self && !running[:owner].nil?) || nil if running
 
@@ -2566,6 +2585,28 @@ module Lich
         def caster_owner(name, at)
           owners = running_spells(name, at).map { |s| s[:owner] }.uniq
           { owner: owners.size == 1 ? owners.first : nil, target: nil }
+        end
+
+        # Whose Divine Wrath a round is. The rounds name no caster and fall
+        # on the whole room, so the spell is keyed by caster. A player's
+        # gesture in the round's own chunk opens or renews that player's
+        # spell. Ours comes first when both are running, since nothing on
+        # the line tells them apart; several nearby clerics' rounds are a
+        # nearby player's, whichever.
+        #
+        # @param gesturer [String, nil, false] the player whose gesture this
+        #   chunk's latch holds
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | :foreign | nil, target: nil}
+        def wrath_owner(gesturer, at)
+          spell_opened(:divine_wrath, gesturer, gesturer, at) if gesturer
+          live = running_spells(:divine_wrath, at)
+          owner = if live.empty? then nil
+                  elsif live.any? { |s| s[:owner] == :self } then :self
+                  else
+                    live.size == 1 ? live.first[:owner] : :foreign
+                  end
+          { owner: owner, target: nil }
         end
 
         # The room's creature an unlinked target name refers to, when exactly
