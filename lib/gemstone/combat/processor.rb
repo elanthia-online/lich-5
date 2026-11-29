@@ -82,6 +82,13 @@ module Lich
         #     seconds later (9 to 11) and every 10 after that while the flames
         #     last, up to six times in the logs; each flare-up renews the
         #     entry, and the die-down line ends it. Keyed by creature.
+        #   tangleweed: the vine lashes in the chunk it sprouts in and every
+        #     8 seconds after, for as long as two and a half minutes. Keyed
+        #     by the vine's own id, which every line of it links, so an entry
+        #     can outlive a move and a long silence (its lashes at an empty
+        #     room never reach the processor).
+        #   tangleweed_prep, tangleweed_cast, bare_gesture: not spells but
+        #     what is remembered until a vine sprouts (see weed_sprouted).
         #   volley: four rounds on the whole room, the first with the
         #     bow-raise and the rest about 4 seconds apart (3 to 5), the last
         #     up to 14 seconds after it; the closing line ends it sooner.
@@ -90,7 +97,21 @@ module Lich
         # spells strikes a room we have left, and whatever strikes the new
         # room is not ours.
         RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32, divine_wrath: 14, volley: 16,
-                                  immolation: 12 }.freeze
+                                  immolation: 12, tangleweed: 300, tangleweed_prep: 600, tangleweed_cast: 3,
+                                  bare_gesture: 3 }.freeze
+
+        # Tangleweed (610). The vine's name is the caster's own choice, so
+        # only the fixed words around it are matched, and the vine is told
+        # apart by the id its link carries.
+        WEED_SPROUT = /<a exist="(?<id>\d+)"[^>]*>[^<]*<\/a>[^<]* suddenly sprouts from the ground/.freeze
+        WEED_LASH = %r{The <a exist="(?<id>\d+)"[^>]*>[^<]*</a> (?:lashes out|grabs at)}.freeze
+        WEED_END = /<a exist="(?<id>\d+)"[^>]*>[^<]*<\/a> suddenly stops moving, drops to the ground, and dissolves away/.freeze
+        # The vine feeding its owner the strength it leached: the only lines
+        # of a vine that say whose it is.
+        WEED_FEEDS_US = /Strength surges into you from your |The vigor of your .+? surges through you|Thin tendrils of .+? twine around you|A runner from your .+? brushes against you/.freeze
+        WEED_FEEDS_THEM = /\A(?:A .+? runner brushes against|Thin tendrils of .+? briefly twine around|Translucent echoes of the .+? writhe around) (?<owner>[A-Z][a-z]+)\b/.freeze
+        OWN_PREPARE = 'as you prepare '
+        OWN_CAST_DONE = 'Cast Roundtime'
 
         # Running spells that fill the room, keyed by caster (see caster_owner).
         ROOM_SPELLS = %i[sandstorm meteor_swarm].freeze
@@ -441,6 +462,8 @@ module Lich
           wrath_caster = nil
           # Whose bow-raise this chunk's volley rounds follow (see volley_owner).
           volley_archer = nil
+          # The vine that lashed last in this chunk, and its events so far.
+          chunk_weed = nil
           events = []
           # Identity-guarded push: an event RESUMED after an inbound
           # interruption (see interrupted_own) was already saved once.
@@ -635,7 +658,7 @@ module Lich
             next if line.strip.empty?
             # A new room: forget the running spells (see RUNNING_SPELL_SECONDS).
             if (room = line[NAV_ROOM_PATTERN, 1])
-              @running_spells.clear if @running_room && @running_room != room
+              @running_spells.delete_if { |(spell, _), _| spell != :tangleweed } if @running_room && @running_room != room
               @running_room = room
             end
             # Room-window components (objs/players) are full of bold creature
@@ -963,6 +986,26 @@ module Lich
                 respond "[Combat] Spawn sequence ended: #{active_spawn[:sequence]}" if Tracker.debug?(:verbose)
                 active_spawn = nil
               end
+            end
+
+            # Tangleweed. Our own cast is remembered from its preparation
+            # and its roundtime line (an evoked one prints no gesture); the
+            # vine sprouts a chunk or more later.
+            if line.include?(OWN_PREPARE)
+              @running_spells.delete(%i[tangleweed_prep self])
+              spell_opened(:tangleweed_prep, :self, :self, chunk_at) if line.include?("#{OWN_PREPARE}Tangleweed")
+            elsif line.include?(OWN_CAST_DONE)
+              spell_opened(:tangleweed_cast, :self, :self, chunk_at) if @running_spells.delete(%i[tangleweed_prep self])
+            elsif (weed = WEED_SPROUT.match(line))
+              weed_sprouted(weed[:id], chunk_at)
+            elsif (weed = WEED_END.match(line))
+              @running_spells.delete([:tangleweed, weed[:id]])
+            elsif chunk_weed && (line.include?(' you') || line.include?(' around ') || line.include?(' against '))
+              fed = line.gsub(Parser::TAG_PATTERN, '')
+              owner = if WEED_FEEDS_US.match?(fed) then :self
+                      elsif (them = WEED_FEEDS_THEM.match(fed)) then them[:owner]
+                      end
+              weed_owned(chunk_weed, owner, chunk_at, [*events, current_event].compact) if owner
             end
 
             # Immolation: the burst sets its creature burning for the caster
@@ -1512,6 +1555,9 @@ module Lich
                           volley_owner(volley_archer, chunk_at)
                         elsif attack[:name] == :immolation
                           burn_owner(attack[:target], chunk_at)
+                        elsif attack[:name] == :tangleweed && (weed = WEED_LASH.match(line))
+                          chunk_weed = weed[:id]
+                          weed_owner(chunk_weed, chunk_at)
                         end
               eff_foreign = (running[:owner] != :self && !running[:owner].nil?) || nil if running
 
@@ -1554,6 +1600,8 @@ module Lich
                 # is excluded by the owning-cast check below (which set :self
                 # for it) plus the 2p-line guard. Keyed by THIS tick's victim,
                 # so our cast on another creature can't claim it.
+                # the vine a tangleweed lash came from (see weed_owned)
+                _weed: running && running[:weed],
                 unowned: (running && running[:owner].nil?) ||
                          (UNOWNED_TICK_ATTACKS.include?(attack[:name]) &&
                           attack[:attacker].nil? && !eff_foreign &&
@@ -1978,6 +2026,12 @@ module Lich
           # recorded without its via: :cast). Hold it for ONE chunk; the next
           # parse re-opens it (see the top of this method) and either
           # supersedes it or emits it as it stands.
+          # A nearby player's gesture that resolved nothing in its own chunk
+          # is a cast whose result comes later, as a vine's sprouting does.
+          if bare_cast?(current_event) && current_event[:foreign_caster] && current_event[:attacker]
+            caster = current_event[:attacker][:name]
+            spell_opened(:bare_gesture, caster, caster, chunk_at)
+          end
           if bare_cast?(current_event) && !current_event[:_held] && current_event[:attacker].nil?
             @held_cast = current_event
           elsif event_savable?(current_event, include_attack_events: include_attack_events)
@@ -2703,6 +2757,67 @@ module Lich
             return { owner: caster, target: nil }
           end
           shared_owner(:divine_wrath, at)
+        end
+
+        # Whether a line must reach the processor only because a later
+        # sprout's owner is read from it: our own preparation and roundtime
+        # lines, and the sprout itself (its first lash may find no creature).
+        # The tracker's chunk gates ask this.
+        #
+        # @param line [String]
+        # @return [Boolean]
+        def cast_memory_line?(line)
+          line.include?(OWN_PREPARE) || line.include?(OWN_CAST_DONE) || line.include?('suddenly sprouts from the ground')
+        end
+
+        # A vine sprouted: whose is it? Ours when our own Tangleweed cast
+        # finished in the last few seconds. Else the nearby player whose
+        # gesture last resolved nothing in its own chunk, which is how a
+        # Tangleweed cast looks from beside it. Else nobody's, until the
+        # vine feeds its owner (see weed_owned).
+        #
+        # @param weed [String] the vine's id
+        # @param at [Float] the chunk's time
+        # @return [void]
+        def weed_sprouted(weed, at)
+          gestures = running_spells(:bare_gesture, at)
+          owner = if @running_spells.delete(%i[tangleweed_cast self])
+                    :self
+                  elsif (last = gestures.max_by { |s| s[:at] })
+                    @running_spells.delete([:bare_gesture, last[:owner]])
+                    last[:owner]
+                  end
+          spell_opened(:tangleweed, weed, owner, at)
+        end
+
+        # Whose vine a lash is from, renewing the vine's entry.
+        #
+        # @param weed [String] the vine's id
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | nil, target: nil, weed: String}
+        def weed_owner(weed, at)
+          running_spells(:tangleweed, at)
+          vine = @running_spells[[:tangleweed, weed]]
+          vine[:at] = at if vine
+          { owner: vine && vine[:owner], target: nil, weed: weed }
+        end
+
+        # A vine fed its owner: that settles whose it is, for its lashes
+        # already parsed in this chunk as well as those to come.
+        #
+        # @param weed [String] the vine's id
+        # @param owner [Symbol, String] :self or the player it fed
+        # @param at [Float] the chunk's time
+        # @param chunk_events [Array<Hash>] this chunk's events so far
+        # @return [void]
+        def weed_owned(weed, owner, at, chunk_events)
+          spell_opened(:tangleweed, weed, owner, at)
+          chunk_events.each do |event|
+            next unless event[:_weed] == weed
+
+            event[:unowned] = nil
+            event[:foreign_caster] = owner == :self ? nil : true
+          end
         end
 
         # Whose Immolation a flare-up is: whoever set that creature burning.

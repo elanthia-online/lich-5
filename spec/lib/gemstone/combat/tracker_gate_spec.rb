@@ -99,6 +99,19 @@ RSpec.describe 'Combat::Tracker chunk gates' do
     expect([processor.instance_variable_get(:@running_room), processor.instance_variable_get(:@running_spells)]).to eq([nil, {}])
   end
 
+  it 'passes our own preparation and cast roundtime, which say whose vine sprouts next (real lines)' do
+    feed("<spell exist='spell'>Tangleweed</spell>A haze of black mist gathers around you as you prepare Tangleweed...",
+         'Your spell is ready.', prompt)
+    feed('Cast Roundtime 1 Second.', prompt)
+    expect(processed.size).to eq(2)
+  end
+
+  it 'passes a vine sprouting where its first lash finds no creature (real lines)' do
+    feed('A <a exist="248614350" noun="briar">violently lashing emerald briar</a> bestrewn with unnaturally sharp spikes ' + 'suddenly sprouts from the ground and begins to thrash about violently!',
+         'The <a exist="248614350" noun="briar">lashing emerald briar</a> lashes out, but is unable to grasp ahold of anything.', prompt)
+    expect(processed.size).to eq(1)
+  end
+
   it 'still drops a chunk with no combat in it' do
     feed('You feel more refreshed.', prompt)
     expect(processed).to be_empty
