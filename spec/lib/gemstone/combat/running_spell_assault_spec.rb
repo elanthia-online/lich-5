@@ -40,7 +40,10 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     meteor_swarm: ['Blazing meteorite fragments crash down onto <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/>, dealing 43 damage!',
                    '   ... 20 points of damage!'],
     sandstorm: ['The sandstorm scours a chitinous kiramon myrmidon with a blast of sand!', '   ... 35 points of damage!'],
-    earthen_fury: ['Craggy debris explodes from the ground beneath a chitinous kiramon myrmidon!', '   ... 35 points of damage!']
+    earthen_fury: ['Craggy debris explodes from the ground beneath a chitinous kiramon myrmidon!', '   ... 35 points of damage!'],
+    divine_wrath: ['A shadowy figure briefly materializes behind <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/>, ' \
+                   'and a silent scream courses over <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon\'s</a><popBold/> visage.',
+                   '  CS: +485 - TD: +402 + CvA: +25 + d100: +53 == +161', '  Warding failed!', '   ... and hits for 32 points of damage!']
   }.each do |spell, round|
     it "keeps Flurry's target across a #{spell} round between its opener and its reverse" do
       events([opener, prompt(100)])
