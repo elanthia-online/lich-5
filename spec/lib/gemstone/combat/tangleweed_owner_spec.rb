@@ -67,6 +67,32 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     expect([first, later]).to eq([hit.map { |e| [*e, :ours] }] * 2)
   end
 
+  # The spell's tag opens every preparation line, so the words after it do
+  # not matter: the standard ones (PREP PHRASES OFF), and a message of the
+  # player's own that never names the spell (these words are made up).
+  ["<spell exist='spell'>Tangleweed</spell>You gesture while calling upon the lesser spirits to aid you with the Tangleweed spell...",
+   "<spell exist='spell'>Tangleweed</spell>You murmur to the roots beneath your feet, coaxing them toward the surface..."].each do |prepare|
+    it "makes the vine ours whatever our preparation's words: #{prepare[39, 30]}..." do
+      events([prepare, 'Your spell is ready.', prompt(100)])
+      events(['Cast Roundtime 1 Second.', prompt(100)])
+      expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :ours] })
+    end
+  end
+
+  it 'does not take a line that only says the words for a preparation of ours' do
+    events(['A haze of black mist gathers around Ranger as you prepare Tangleweed...', prompt(100)])
+    events(['Cast Roundtime 1 Second.', prompt(100)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
+  it 'keeps our preparation when we move before casting it' do
+    events(["<nav rm='7503309'/>", prompt(99)])
+    events([our_prepare, 'Your spell is ready.', prompt(100)])
+    events(["<nav rm='7503310'/>", prompt(102)])
+    events(['Cast Roundtime 1 Second.', prompt(103)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(104)])).to eq(hit.map { |e| [*e, :ours] })
+  end
+
   it 'still knows the sprout is ours when other chunks come between the cast and it' do
     our_cast(100)
     events(["#{wizard} brings a hand up to <a exist=\"-10000002\" noun=\"Wizard\">his</a> lips and forms a sign.", prompt(100)])

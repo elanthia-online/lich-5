@@ -65,7 +65,8 @@ module Lich
         # caster and arrive in later chunks, so whose spell it is has to be
         # remembered from its opening (see spell_opened / running_spells).
         # The value is how many seconds an opening stays its caster's: the
-        # spell's own rounds plus 2 for a late chunk.
+        # spell's own rounds plus 2 for a late chunk, except where the entry
+        # below says otherwise.
         #   earthen_fury: erupts at the cast and every 2 seconds for the next
         #     10 (six cycles), on the one creature its opening line links.
         #   sandstorm: strikes at the cast and twice more, 3 and 6 seconds
@@ -86,16 +87,20 @@ module Lich
         #     8 seconds after, for as long as two and a half minutes. Keyed
         #     by the vine's own id, which every line of it links, so an entry
         #     can outlive a move and a long silence (its lashes at an empty
-        #     room never reach the processor).
+        #     room never reach the processor): 300 seconds from its last lash.
         #   tangleweed_prep, tangleweed_cast, bare_gesture: not spells but
-        #     what is remembered until a vine sprouts (see weed_sprouted).
+        #     what is remembered until a vine sprouts (see weed_sprouted): our
+        #     preparation until it is cast, and a cast or a nearby player's
+        #     bare gesture for the 3 seconds a sprout follows it in.
         #   volley: four rounds on the whole room, the first with the
         #     bow-raise and the rest about 4 seconds apart (3 to 5), the last
         #     up to 14 seconds after it; the closing line ends it sooner.
         #     Keyed by archer.
-        # Every running spell is forgotten when we change rooms: none of our
-        # spells strikes a room we have left, and whatever strikes the new
-        # room is not ours.
+        # A running spell is forgotten when we change rooms: none of these
+        # strikes a room we have left, and whatever strikes the new room is
+        # not ours. Two things are kept: a vine, which is known by its id
+        # wherever it is met again, and our Tangleweed preparation, which we
+        # carry with us until it is cast.
         RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32, divine_wrath: 14, volley: 16,
                                   immolation: 12, tangleweed: 300, tangleweed_prep: 600, tangleweed_cast: 3,
                                   bare_gesture: 3 }.freeze
@@ -110,8 +115,15 @@ module Lich
         # of a vine that say whose it is.
         WEED_FEEDS_US = /Strength surges into you from your |The vigor of your .+? surges through you|Thin tendrils of .+? twine around you|A runner from your .+? brushes against you/.freeze
         WEED_FEEDS_THEM = /\A(?:A .+? runner brushes against|Thin tendrils of .+? briefly twine around|Translucent echoes of the .+? writhe around) (?<owner>[A-Z][a-z]+)\b/.freeze
-        OWN_PREPARE = 'as you prepare '
+        # Our own preparation of a spell. The game opens the line with the
+        # spell's name in a tag of its own, whatever the words after it: the
+        # standard ones, a profession's, or a message the player chose.
+        OWN_PREPARE_TAG = '<spell exist='
+        OWN_PREPARE = %r{<spell exist=['"]spell['"]>(?<spell>[^<]*)</spell>}.freeze
         OWN_CAST_DONE = 'Cast Roundtime'
+
+        # What a move to another room does not forget (see RUNNING_SPELL_SECONDS).
+        KEPT_ACROSS_A_MOVE = %i[tangleweed tangleweed_prep].freeze
 
         # Running spells that fill the room, keyed by caster (see caster_owner).
         ROOM_SPELLS = %i[sandstorm meteor_swarm].freeze
@@ -656,9 +668,10 @@ module Lich
 
           lines.each_with_index do |line, index|
             next if line.strip.empty?
-            # A new room: forget the running spells (see RUNNING_SPELL_SECONDS).
+            # A new room: forget the running spells, all but a vine and our
+            # own Tangleweed preparation (see RUNNING_SPELL_SECONDS).
             if (room = line[NAV_ROOM_PATTERN, 1])
-              @running_spells.delete_if { |(spell, _), _| spell != :tangleweed } if @running_room && @running_room != room
+              @running_spells.delete_if { |(spell, _), _| !KEPT_ACROSS_A_MOVE.include?(spell) } if @running_room && @running_room != room
               @running_room = room
             end
             # Room-window components (objs/players) are full of bold creature
@@ -991,9 +1004,9 @@ module Lich
             # Tangleweed. Our own cast is remembered from its preparation
             # and its roundtime line (an evoked one prints no gesture); the
             # vine sprouts a chunk or more later.
-            if line.include?(OWN_PREPARE)
+            if line.include?(OWN_PREPARE_TAG) && (prepared = OWN_PREPARE.match(line))
               @running_spells.delete(%i[tangleweed_prep self])
-              spell_opened(:tangleweed_prep, :self, :self, chunk_at) if line.include?("#{OWN_PREPARE}Tangleweed")
+              spell_opened(:tangleweed_prep, :self, :self, chunk_at) if prepared[:spell] == 'Tangleweed'
             elsif line.include?(OWN_CAST_DONE)
               spell_opened(:tangleweed_cast, :self, :self, chunk_at) if @running_spells.delete(%i[tangleweed_prep self])
             elsif (weed = WEED_SPROUT.match(line))
@@ -1589,6 +1602,8 @@ module Lich
                 # inside a nearby player's AoE is theirs even though its own
                 # line named nobody.
                 foreign_caster: eff_foreign,
+                # the vine a tangleweed lash came from (see weed_owned)
+                _weed: running && running[:weed],
                 # A DoT/effect TICK line (pestilence boils, web ensnare) that
                 # named the victim but no caster, arriving with no owning cast
                 # of that spell in this blob. Its damage still applies to the
@@ -1600,8 +1615,6 @@ module Lich
                 # is excluded by the owning-cast check below (which set :self
                 # for it) plus the 2p-line guard. Keyed by THIS tick's victim,
                 # so our cast on another creature can't claim it.
-                # the vine a tangleweed lash came from (see weed_owned)
-                _weed: running && running[:weed],
                 unowned: (running && running[:owner].nil?) ||
                          (UNOWNED_TICK_ATTACKS.include?(attack[:name]) &&
                           attack[:attacker].nil? && !eff_foreign &&
@@ -2767,7 +2780,7 @@ module Lich
         # @param line [String]
         # @return [Boolean]
         def cast_memory_line?(line)
-          line.include?(OWN_PREPARE) || line.include?(OWN_CAST_DONE) || line.include?('suddenly sprouts from the ground')
+          line.include?(OWN_PREPARE_TAG) || line.include?(OWN_CAST_DONE) || line.include?('suddenly sprouts from the ground')
         end
 
         # A vine sprouted: whose is it? Ours when our own Tangleweed cast
