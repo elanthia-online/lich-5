@@ -78,10 +78,14 @@ module Lich
         #   divine_wrath: one round at the cast and two more 6 seconds apart,
         #     on the whole room, while the cleric stays in it; a nearby
         #     cleric's closing line ends theirs sooner. Keyed by caster.
+        #   volley: four rounds on the whole room, the first with the
+        #     bow-raise and the rest about 4 seconds apart (3 to 5), the last
+        #     up to 14 seconds after it; the closing line ends it sooner.
+        #     Keyed by archer.
         # Every running spell is forgotten when we change rooms: none of our
         # spells strikes a room we have left, and whatever strikes the new
         # room is not ours.
-        RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32, divine_wrath: 14 }.freeze
+        RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32, divine_wrath: 14, volley: 16 }.freeze
 
         # Running spells that fill the room, keyed by caster (see caster_owner).
         ROOM_SPELLS = %i[sandstorm meteor_swarm].freeze
@@ -90,6 +94,12 @@ module Lich
         # follows), and the line a nearby cleric's spell ends with.
         WRATH_OWN_OPENING = 'you pour your soul into an appeal to'
         WRATH_CLOSING = /\A(?<caster>[A-Z][a-z]+)'s gaze refocuses again/.freeze
+
+        # Volley's bow-raise, ours and a nearby archer's. It is the only line
+        # of a volley that says whose it is; the rounds and the closing line
+        # name nobody.
+        VOLLEY_OWN_OPENING = /Raising your .+? high, you loose arrow after arrow/.freeze
+        VOLLEY_THEIR_OPENING = /Raising \S+ .+? high, (?<archer>[A-Z][a-z]+) looses? arrow after arrow/.freeze
 
         # The room a <nav> line moves us to.
         NAV_ROOM_PATTERN = /<nav rm=['"](\d+)['"]/.freeze
@@ -424,6 +434,8 @@ module Lich
           last_caster = nil
           # Whose Divine Wrath cast this chunk's rounds follow (see wrath_owner).
           wrath_caster = nil
+          # Whose bow-raise this chunk's volley rounds follow (see volley_owner).
+          volley_archer = nil
           events = []
           # Identity-guarded push: an event RESUMED after an inbound
           # interruption (see interrupted_own) was already saved once.
@@ -922,9 +934,45 @@ module Lich
               active_sequence = nil if active_sequence == seq_end
               @running_spells.delete([:earthen_fury, line_target[:id]]) if seq_end == :earthen_fury && line_target
               @running_spells.delete_if { |(spell, _), _| spell == seq_end } if ROOM_SPELLS.include?(seq_end)
+              # Volley's closing line names nobody: it ends the volley that
+              # opened first, among those still running.
+              if seq_end == :volley
+                running_spells(:volley, chunk_at)
+                oldest = @running_spells.select { |(spell, _), _| spell == :volley }.min_by { |_, s| s[:at] }
+                @running_spells.delete(oldest.first) if oldest
+                volley_archer = nil
+                # One volley's arrows are not the next one's: an event still
+                # open would take the new volley's first miss on its creature.
+                if current_event && current_event[:name] == :volley
+                  save_event.call(current_event) if event_savable?(current_event, include_attack_events: include_attack_events)
+                  current_event = nil
+                  current_target = nil
+                  parse_state = :seeking_attack
+                end
+              end
               if active_spawn && seq_end == active_spawn[:sequence]
                 respond "[Combat] Spawn sequence ended: #{active_spawn[:sequence]}" if Tracker.debug?(:verbose)
                 active_spawn = nil
+              end
+            end
+
+            # Volley: the bow-raise says whose the rounds that follow are.
+            if line.include?('arrow after arrow')
+              raise_line = line.gsub(Parser::TAG_PATTERN, '')
+              raised = if VOLLEY_OWN_OPENING.match?(raise_line) then :self
+                       elsif (archer = VOLLEY_THEIR_OPENING.match(raise_line)) then archer[:archer]
+                       end
+              if raised
+                spell_opened(:volley, raised, raised, chunk_at)
+                volley_archer = raised
+                # One volley's arrows are not the next one's: an event still
+                # open would take the new volley's first miss on its creature.
+                if current_event && current_event[:name] == :volley
+                  save_event.call(current_event) if event_savable?(current_event, include_attack_events: include_attack_events)
+                  current_event = nil
+                  current_target = nil
+                  parse_state = :seeking_attack
+                end
               end
             end
 
@@ -978,7 +1026,7 @@ module Lich
                                   end))
             if line_target && !line_redirect && parse_state != :seeking_attack && !flare_owned_target &&
                !(current_event && (current_event[:inbound] || current_event[:foreign_target] ||
-                                   current_event[:foreign_caster]))
+                                   (current_event[:foreign_caster] && current_event[:name] != :volley)))
               # Check if this is a real target switch (different creature)
               if current_target && current_target[:id] != line_target[:id]
                 # Save previous event if it has data
@@ -996,8 +1044,11 @@ module Lich
                   target: line_target,
                   weapon: current_event && current_event[:weapon],
                   parent: current_event && current_event[:parent],
-                  # The same attack on another target is as much nobody's.
+                  # The same attack on another target is as much nobody's,
+                  # or as much a nearby archer's (a volley arrow that missed
+                  # after one that hit).
                   unowned: current_event && current_event[:unowned],
+                  foreign_caster: current_event && current_event[:foreign_caster],
                   # Same attack, another AoE target: it sits at the SAME point
                   # in the spawn tree as the event it split from, so it carries
                   # the same lineage. root_ref resolves to a real event below.
@@ -1231,6 +1282,13 @@ module Lich
                       attack_kind: pending_ambush && pending_ambush[:kind],
                       resolutions: pending_resolutions
                     }
+                    # A missed volley arrow is as much its archer's as one
+                    # that hit (see RUNNING_SPELL_SECONDS).
+                    if round_name == :volley
+                      archer = volley_owner(volley_archer, chunk_at)[:owner]
+                      current_event[:foreign_caster] = true if archer && archer != :self
+                      current_event[:unowned] = true if archer.nil?
+                    end
                     if round_name
                       # lineage as the attack branch would stamp it: first own
                       # event of the blob roots the tree, later ones point at it
@@ -1438,6 +1496,8 @@ module Lich
                         elsif attack[:name] == :divine_wrath && attack[:attacker].nil? && !our_2p
                           wrath_caster = cast_by if cast_by
                           wrath_owner(wrath_caster, chunk_at)
+                        elsif attack[:name] == :volley
+                          volley_owner(volley_archer, chunk_at)
                         end
               eff_foreign = (running[:owner] != :self && !running[:owner].nil?) || nil if running
 
@@ -2628,7 +2688,33 @@ module Lich
             spell_opened(:divine_wrath, caster, caster, at)
             return { owner: caster, target: nil }
           end
-          live = running_spells(:divine_wrath, at)
+          shared_owner(:divine_wrath, at)
+        end
+
+        # Whose Volley a round is. The bow-raise is the only line that names
+        # the archer, so rounds after one in its own chunk are that archer's;
+        # a round in a later chunk falls back to the volleys still running.
+        #
+        # @param archer [Symbol, String, nil] :self or the player whose
+        #   bow-raise this chunk's rounds follow
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | :foreign | nil, target: nil}
+        def volley_owner(archer, at)
+          archer ? { owner: archer, target: nil } : shared_owner(:volley, at)
+        end
+
+        # Whose round of a caster-keyed spell this is when every caster's
+        # opening is known (Divine Wrath, Volley) but neither the round nor
+        # its chunk names one: ours when ours is running, since nothing on
+        # the line tells ours from a nearby player's; else the one nearby
+        # player's; else a nearby player's, whichever; nobody's when none is
+        # running.
+        #
+        # @param name [Symbol] a RUNNING_SPELL_SECONDS key
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | :foreign | nil, target: nil}
+        def shared_owner(name, at)
+          live = running_spells(name, at)
           owner = if live.empty? then nil
                   elsif live.any? { |s| s[:owner] == :self } then :self
                   else
