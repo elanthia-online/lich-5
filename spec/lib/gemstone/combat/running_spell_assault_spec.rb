@@ -4,7 +4,7 @@ require_relative '../../../spec_helper'
 require 'gemstone/combat/parser'
 require 'gemstone/combat/processor'
 
-# A running spell's round (Earthen Fury, Sandstorm, Meteor Swarm, Immolation) landing
+# A running spell's round (Definitions::Attacks::RUNNING_SPELL_ROUNDS) landing
 # between an assault's opener and its next targetless round is a late strike
 # of an earlier cast, not a new attack of ours: the assault keeps its target.
 RSpec.describe Lich::Gemstone::Combat::Processor do
