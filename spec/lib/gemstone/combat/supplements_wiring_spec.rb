@@ -272,6 +272,22 @@ RSpec.describe 'combat definition supplements wiring' do
     end
   end
 
+  # The tracker's running-spell gate (Attacks.running_round_line?) reads the
+  # Earthen Fury, Sandstorm and Meteor Swarm patterns, supplements included.
+  # Built as one union, a backreference supplement on one of those names
+  # raised RegexpError and took attacks.rb down with it.
+  describe 'the running-spell round gate with a supplement on its names' do
+    it 'loads a numbered-backreference pattern added to sandstorm and matches it and the shipped rounds' do
+      write("attacks:\n  - name: sandstorm\n    patterns: ['^The sandstorm (\\w+) and \\1 again']\n")
+      reloaded = supplements.reload_defs!
+      expect(reloaded.map { |f| File.basename(f) }).to include('attacks.rb')
+      expect(messages).not_to include('attacks.rb failed to reload')
+      expect(defs::Attacks.running_round_line?('The sandstorm howls and howls again')).to be(true)
+      expect(defs::Attacks.running_round_line?('The sandstorm scours a hive thrall with a blast of sand!')).to be(true)
+      expect(defs::Attacks.running_round_line?('You feel more refreshed.')).to be(false)
+    end
+  end
+
   describe 'reload_defs! when a def file fails to load' do
     it 'reports the file, keeps its previous table, and still reloads the rest' do
       before = defs::Flares::TABLE

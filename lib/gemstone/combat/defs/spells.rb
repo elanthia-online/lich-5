@@ -80,8 +80,9 @@ module Lich
               /The earth cracks beneath (?<target>[^,]+), releasing a column of frigid air!/,
               /Icy stalagmites burst from the ground beneath (?<target>[^!]+)!/
             ].freeze),
-            # Sandstorm (914), one line per creature, its name never linked
-            # (GS4 logs 2026-11: ~55k each of buffets and scours, ~5k misses).
+            # Sandstorm (914), one line per creature. A damage round prints the
+            # creature's name as plain text; a miss may carry a link (GS4 logs
+            # 2026-11: ~55k each of buffets and scours, ~5k misses).
             AttackDef.new(:sandstorm, [
               /The sandstorm (?:buffets|scours) (?<target>.+?) with (?:violent, swirling winds|a blast of sand)!/,
               /The sandstorm whips around (?<target>.+?), but finds no purchase\./

@@ -65,6 +65,30 @@ RSpec.describe 'Combat::Tracker chunk gates' do
     end
   end
 
+  # Through the real hook and the real processor: the cast, then the closing
+  # line alone in its chunk, which must end the storm.
+  it 'ends a running storm when its closing line arrives alone (cast, close, through the hook)' do
+    allow(Lich::Gemstone::Combat::Processor).to receive(:process).and_call_original
+    stub_const('Lich::Common::Events', Module.new)
+    allow(Lich::Common::Events).to receive(:emit)
+    allow(Lich::Common::Events).to receive(:any_for?).and_return(false)
+    stub_const('Lich::Gemstone::Combat::Creature', Class.new do
+      define_singleton_method(:in_room) { |*_filters| [] }
+      define_singleton_method(:[]) { |_id| nil }
+    end)
+    processor = Lich::Gemstone::Combat::Processor
+    %i[@running_spells @spell_victims_dead @running_room @death_watch @death_announced].each { |iv| processor.instance_variable_set(iv, nil) }
+    storms = -> { (processor.instance_variable_get(:@running_spells) || {}).keys.select { |(spell, _)| spell == :sandstorm } }
+
+    feed('Sand bursts from the ground at your feet, spiraling up on a rising wind as it builds into a shrieking cyclone that engulfs the area!',
+         '[SMR result: 215 (Open d100: 64, Bonus: 69)]',
+         'The sandstorm scours a disfigured hive thrall with a blast of sand!', '   ... 70 points of damage!',
+         '<prompt time="1795887200">&gt;</prompt>')
+    expect(storms.call).to eq([%i[sandstorm self]])
+    feed('The sandstorm blows itself out, and the last of the windblown sand settles to the ground.', '<prompt time="1795887205">&gt;</prompt>')
+    expect(storms.call).to be_empty
+  end
+
   it 'still drops a chunk with no combat in it' do
     feed('You feel more refreshed.', prompt)
     expect(processed).to be_empty

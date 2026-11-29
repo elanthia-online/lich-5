@@ -1612,7 +1612,13 @@ module Lich
                   end
                 elsif current_event[:attacker].nil? &&
                       !%i[unknown companion].include?(current_event[:name]) &&
+                      !Definitions::Attacks::RUNNING_SPELL_ROUNDS.include?(current_event[:name]) &&
                       !current_event[:_released]
+                  # A running spell's round (Earthen Fury, Sandstorm, Meteor
+                  # Swarm) is a late strike of an earlier cast, ours or a
+                  # nearby caster's, not a new attack of ours: it leaves the
+                  # bracket alone.
+                  #
                   # Only OUR OWN attacks are impossible mid-assault. A third
                   # party's are normal and must not disturb the bracket:
                   # :companion defs capture (?<companion>) not (?<attacker>)
@@ -2450,7 +2456,23 @@ module Lich
         # @param target [Hash, nil] the creature the opening line links
         # @return [void]
         def spell_opened(name, key, owner, at, target = nil)
+          # No <nav> seen yet (tracking enabled in a room already shown): take
+          # the room from the parser so the first move still forgets the
+          # spell. The parser can be ahead of this chunk, but then the seed is
+          # the room we move to and the move simply isn't seen, as before.
+          @running_room ||= parser_room_id
           @running_spells[[name, key]] = { owner: owner, target: target, at: at }
+        end
+
+        # The room the XML parser last arrived in, as the <nav rm> string the
+        # running-spell reset compares; nil before any arrival.
+        #
+        # @return [String, nil]
+        def parser_room_id
+          return nil unless defined?(XMLData) && XMLData.respond_to?(:room_id)
+
+          id = XMLData.room_id.to_i
+          id.positive? ? id.to_s : nil
         end
 
         # The spells of that name still running at `at`.

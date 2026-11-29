@@ -4,9 +4,9 @@ require_relative '../../../spec_helper'
 require 'gemstone/combat/parser'
 require 'gemstone/combat/processor'
 
-# Sandstorm (914): one opening engulfs the room, then one round per creature,
-# its name never linked, and again at each surge (lich-5#2415: the creatures
-# it killed never got a recorder row).
+# Sandstorm (914): one opening engulfs the room, then one round per creature
+# (a damage round names it in plain text, a miss may link it), and again at
+# each surge (lich-5#2415: the creatures it killed never got a recorder row).
 RSpec.describe Lich::Gemstone::Combat::Processor do
   before do
     stub_const('Lich::Gemstone::Combat::Tracker', Module.new)
@@ -106,6 +106,14 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     expect(storms([surge, '', *myrmidon_round, prompt(104)]).map { |e| [e[:target][:id], whose(e)] }).to eq([[31_721_305, :ours]])
   end
 
+  it 'records a miss outcome for a linked and a plain-text miss' do
+    storms(cast)
+    linked = "The sandstorm whips around #{bolded(31_721_305, 'myrmidon', 'chitinous kiramon myrmidon')}, but finds no purchase."
+    plain = 'The sandstorm whips around a chitinous kiramon myrmidon, but finds no purchase.'
+    expect(storms([surge, linked, prompt(103)]).map { |e| e[:outcomes] }).to eq([[:miss]])
+    expect(storms([surge, plain, prompt(104)]).map { |e| [e[:target][:id], e[:outcomes]] }).to eq([[31_721_305, [:miss]]])
+  end
+
   it 'binds a linked miss to its creature (real lines)' do
     storms(cast)
     miss = "The sandstorm whips around #{bolded(31_721_305, 'myrmidon', 'chitinous kiramon myrmidon')}, but finds no purchase."
@@ -132,6 +140,20 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     storms(["<nav rm='13041131'/>", prompt(99)])
     storms(cast)
     expect(storms(["<nav rm='13041132'/>", surge, *myrmidon_round, prompt(103)]).map { |e| whose(e) }).to eq([:nobodys])
+  end
+
+  context 'when tracking starts in a room already shown (no <nav> seen before the cast)' do
+    before { stub_const('XMLData', Struct.new(:room_id).new(13_041_131)) }
+
+    it 'forgets the storm at the first move, taking the room from the parser' do
+      storms(cast)
+      expect(storms(["<nav rm='13041132'/>", surge, *myrmidon_round, prompt(103)]).map { |e| whose(e) }).to eq([:nobodys])
+    end
+
+    it 'keeps the storm when that first <nav> is the same room shown again' do
+      storms(cast)
+      expect(storms(["<nav rm='13041131'/>", surge, *myrmidon_round, prompt(103)]).map { |e| whose(e) }).to eq([:ours])
+    end
   end
 
   it 'keeps the storm when the room is shown again without a move' do

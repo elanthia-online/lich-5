@@ -840,13 +840,21 @@ module Lich
           # chunk gate needs a bolded creature link, so a later round with
           # none was dropped before the processor saw it; this union lets
           # such a chunk through (see Processor::RUNNING_SPELL_SECONDS).
+          #
+          # Matched one pattern at a time behind a literal gate, never as one
+          # union: a player supplement may extend these names with a pattern
+          # that is valid alone but illegal inside a union (a numbered
+          # backreference beside a shipped named capture), and a union built
+          # at load would take the whole def file down (see detector below).
           RUNNING_SPELL_ROUNDS = %i[earthen_fury sandstorm meteor_swarm].freeze
-          RUNNING_ROUND_PATTERN = Regexp.union(
-            ALL_ATTACKS.select { |attack_def| RUNNING_SPELL_ROUNDS.include?(attack_def.name) }.flat_map(&:patterns)
-          ).freeze
+          RUNNING_ROUND_PATTERNS = ALL_ATTACKS.select { |attack_def| RUNNING_SPELL_ROUNDS.include?(attack_def.name) }
+                                              .flat_map(&:patterns).compact.freeze
+          RUNNING_ROUND_GATE, RUNNING_ROUND_ALWAYS = PatternGate.build(RUNNING_ROUND_PATTERNS)
 
           def self.running_round_line?(line)
-            RUNNING_ROUND_PATTERN.match?(line)
+            return false if PatternGate.rejects?(RUNNING_ROUND_GATE, RUNNING_ROUND_ALWAYS, line)
+
+            RUNNING_ROUND_PATTERNS.any? { |rx| PatternGate.safe_match?(rx, line) }
           end
 
           # Create lookup table for fast pattern matching
