@@ -4,7 +4,7 @@ require_relative '../../../spec_helper'
 require 'gemstone/combat/parser'
 require 'gemstone/combat/processor'
 
-# A running spell's round (Earthen Fury, Sandstorm, Meteor Swarm) landing
+# A running spell's round (Earthen Fury, Sandstorm, Meteor Swarm, Immolation) landing
 # between an assault's opener and its next targetless round is a late strike
 # of an earlier cast, not a new attack of ours: the assault keeps its target.
 RSpec.describe Lich::Gemstone::Combat::Processor do
@@ -40,7 +40,9 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     meteor_swarm: ['Blazing meteorite fragments crash down onto <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/>, dealing 43 damage!',
                    '   ... 20 points of damage!'],
     sandstorm: ['The sandstorm scours a chitinous kiramon myrmidon with a blast of sand!', '   ... 35 points of damage!'],
-    earthen_fury: ['Craggy debris explodes from the ground beneath a chitinous kiramon myrmidon!', '   ... 35 points of damage!']
+    earthen_fury: ['Craggy debris explodes from the ground beneath a chitinous kiramon myrmidon!', '   ... 35 points of damage!'],
+    immolation: ['The flames surrounding <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/> flare up violently...',
+                 '   ... 15 points of damage!']
   }.each do |spell, round|
     it "keeps Flurry's target across a #{spell} round between its opener and its reverse" do
       events([opener, prompt(100)])
@@ -48,6 +50,14 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
       flurry = events([*reverse, prompt(102)]).find { |e| e[:name] == :flurry }
       expect([flurry[:target][:id], flurry[:hits].map { |h| h[:damage] }]).to eq([11_755_131, [44]])
     end
+  end
+
+  it "keeps Flurry's target when an Immolation flare-up shares the reverse round's chunk" do
+    events([opener, prompt(100)])
+    flare_up = ['The flames surrounding <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/> flare up violently...',
+                '   ... 15 points of damage!']
+    flurry = events([*flare_up, *reverse, prompt(102)]).find { |e| e[:name] == :flurry }
+    expect([flurry[:target][:id], flurry[:hits].map { |h| h[:damage] }]).to eq([11_755_131, [44]])
   end
 
   it 'still drops the bracket for a new attack of ours' do
