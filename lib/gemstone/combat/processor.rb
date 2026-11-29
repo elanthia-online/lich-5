@@ -78,6 +78,10 @@ module Lich
         #   divine_wrath: one round at the cast and two more 6 seconds apart,
         #     on the whole room, while the cleric stays in it; a nearby
         #     cleric's closing line ends theirs sooner. Keyed by caster.
+        #   immolation: the creature the cast sets burning flares up 10
+        #     seconds later (9 to 11) and every 10 after that while the flames
+        #     last, up to six times in the logs; each flare-up renews the
+        #     entry, and the die-down line ends it. Keyed by creature.
         #   volley: four rounds on the whole room, the first with the
         #     bow-raise and the rest about 4 seconds apart (3 to 5), the last
         #     up to 14 seconds after it; the closing line ends it sooner.
@@ -85,7 +89,8 @@ module Lich
         # Every running spell is forgotten when we change rooms: none of our
         # spells strikes a room we have left, and whatever strikes the new
         # room is not ours.
-        RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32, divine_wrath: 14, volley: 16 }.freeze
+        RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32, divine_wrath: 14, volley: 16,
+                                  immolation: 12 }.freeze
 
         # Running spells that fill the room, keyed by caster (see caster_owner).
         ROOM_SPELLS = %i[sandstorm meteor_swarm].freeze
@@ -960,6 +965,16 @@ module Lich
               end
             end
 
+            # Immolation: the burst sets its creature burning for the caster
+            # whose gesture it follows; the die-down line puts it out.
+            if line_target && line_target[:id]
+              if line.include?('bursts into flame causing')
+                spell_opened(:immolation, line_target[:id], last_caster, chunk_at, line_target)
+              elsif line.include?('quickly die down')
+                @running_spells.delete([:immolation, line_target[:id]])
+              end
+            end
+
             # Volley: the bow-raise says whose the rounds that follow are.
             if line.include?('arrow after arrow')
               raise_line = line.gsub(Parser::TAG_PATTERN, '')
@@ -1495,6 +1510,8 @@ module Lich
                           wrath_owner(wrath_caster, chunk_at)
                         elsif attack[:name] == :volley
                           volley_owner(volley_archer, chunk_at)
+                        elsif attack[:name] == :immolation
+                          burn_owner(attack[:target], chunk_at)
                         end
               eff_foreign = (running[:owner] != :self && !running[:owner].nil?) || nil if running
 
@@ -2686,6 +2703,23 @@ module Lich
             return { owner: caster, target: nil }
           end
           shared_owner(:divine_wrath, at)
+        end
+
+        # Whose Immolation a flare-up is: whoever set that creature burning.
+        # The flames last as long as they keep flaring, so a flare-up renews
+        # the entry; one on a creature nobody was seen to set burning is
+        # nobody's.
+        #
+        # @param target [Hash, nil] the creature the flare-up line links
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | nil, target: Hash | nil}
+        def burn_owner(target, at)
+          running_spells(:immolation, at)
+          burning = target && target[:id] && @running_spells[[:immolation, target[:id]]]
+          return { owner: nil, target: nil } unless burning
+
+          burning[:at] = at
+          { owner: burning[:owner], target: burning[:target] }
         end
 
         # Whose Volley a round is. The bow-raise is the only line that names

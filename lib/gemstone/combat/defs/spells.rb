@@ -82,6 +82,11 @@ module Lich
               /The earth cracks beneath (?<target>[^,]+), releasing a column of frigid air!/,
               /Icy stalagmites burst from the ground beneath (?<target>[^!]+)!/
             ].freeze),
+            # Immolation (519): the later flare-up of a burning creature, 10
+            # seconds after the cast and every 10 after that while the flames
+            # last (GS4 logs 2026-11: 140 flare-ups over 660 casts). The cast
+            # itself is the gesture's own event.
+            AttackDef.new(:immolation, [/The flames surrounding (?<target>.+?) flare up violently\.\.\./].freeze),
             # Sandstorm (914), one line per creature. A damage round prints the
             # creature's name as plain text; a miss may carry a link (GS4 logs
             # 2026-11: ~55k each of buffets and scours, ~5k misses).
