@@ -53,6 +53,14 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
   let(:their_closing) do
     "#{cleric}'s gaze refocuses again, and <a exist=\"-10000001\" noun=\"Cleric\">he</a> seems a bit less sure of <a exist=\"-10000001\" noun=\"Cleric\">himself</a>."
   end
+  # A nearby wizard's own spell, warded off.
+  let(:wizard_cast) do
+    ["#{wizard} gestures at #{warg}.",
+     "#{bolded(602_343_962, 'warg', 'niveous giant warg').sub('a <a', 'A <a')} is suddenly surrounded by a circle of flickering flames.",
+     '  CS: +466 - TD: +426 + CvA: +25 + d100: +12 == +77',
+     '  Warded off!',
+     'The flickering flames slowly swirl around <pushBold/>the <a exist="602343962" noun="warg">warg</a><popBold/> once, then drift away.']
+  end
   let(:our_cast) do
     ['You chant a reverent litany, clasping your hands while focusing upon the Divine Wrath spell...',
      "You gesture at #{warg}.",
@@ -95,9 +103,19 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     expect(wrath(["<nav rm='13041132'/>", *round, prompt(106)]).map { |e| whose(e) }).to eq([:nobodys])
   end
 
-  it "keeps our later round ours when another player's gesture shares its chunk" do
+  it "keeps our later round ours when a nearby wizard's cast shares its chunk (real lines)" do
     wrath([*our_cast, *round, prompt(100)])
-    expect(wrath(["#{wizard} gestures at #{warg}.", *round, prompt(106)]).map { |e| whose(e) }).to eq([:ours])
+    expect(wrath([*wizard_cast, *round, prompt(106)]).map { |e| whose(e) }).to eq([:ours])
+  end
+
+  it "files a nearby cleric's cast round as theirs while ours is running, every creature of it" do
+    wrath([*our_cast, *round, prompt(100)])
+    expect(wrath([*their_cast, *round, *golem_round, prompt(103)]).map { |e| whose(e) }).to eq(%i[theirs theirs])
+  end
+
+  it "does not open a spell for a nearby wizard whose cast shares an unopened round's chunk" do
+    expect(wrath([*wizard_cast, *round, prompt(100)]).map { |e| whose(e) }).to eq([:nobodys])
+    expect(wrath([*round, prompt(106)]).map { |e| whose(e) }).to eq([:nobodys])
   end
 
   it "keeps every creature of an unopened round nobody's, not only the first" do

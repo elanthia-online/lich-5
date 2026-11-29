@@ -422,6 +422,8 @@ module Lich
           chunk_at = (lines.reverse_each.lazy.filter_map { |l| l[PROMPT_TIME_PATTERN, 1] }.first || Time.now).to_f
           # Whose gesture came last in this chunk: :self, a player's name, nil.
           last_caster = nil
+          # Whose Divine Wrath cast this chunk's rounds follow (see wrath_owner).
+          wrath_caster = nil
           events = []
           # Identity-guarded push: an event RESUMED after an inbound
           # interruption (see interrupted_own) was already saved once.
@@ -1322,6 +1324,21 @@ module Lich
               #     the next action, not this cast's effect.
               superseded_cast = nil
               superseded_source = nil
+              # Whose gesture this line is the result of: :self, a nearby
+              # player's name, nil when it follows no gesture. The gesture's
+              # own event is still open and has resolved nothing itself (a
+              # flare held over from an earlier chunk may sit on it, so this
+              # is looser than bare_cast?).
+              cast_by = nil
+              if current_event && current_event[:name] == :cast && current_event[:_attack_born] &&
+                 current_event[:hits].empty? && current_event[:outcomes].empty?
+                cast_by = if current_event[:foreign_caster]
+                            current_event[:attacker] && current_event[:attacker][:name]
+                          elsif !current_event[:inbound] && !current_event[:foreign_target]
+                            :self
+                          end
+              end
+              wrath_caster = nil if attack[:name] == :cast
               if bare_cast?(current_event) &&
                  (attack[:attacker].nil? ||
                   (current_event[:attacker] && attack[:attacker][:name] == current_event[:attacker][:name])) &&
@@ -1415,7 +1432,8 @@ module Lich
                         elsif ROOM_SPELLS.include?(attack[:name])
                           caster_owner(attack[:name], chunk_at)
                         elsif attack[:name] == :divine_wrath && attack[:attacker].nil? && !our_2p
-                          wrath_owner(eff_foreign && foreign_latch, chunk_at)
+                          wrath_caster = cast_by if cast_by
+                          wrath_owner(wrath_caster, chunk_at)
                         end
               eff_foreign = (running[:owner] != :self && !running[:owner].nil?) || nil if running
 
@@ -2588,18 +2606,24 @@ module Lich
         end
 
         # Whose Divine Wrath a round is. The rounds name no caster and fall
-        # on the whole room, so the spell is keyed by caster. A player's
-        # gesture in the round's own chunk opens or renews that player's
-        # spell. Ours comes first when both are running, since nothing on
-        # the line tells them apart; several nearby clerics' rounds are a
-        # nearby player's, whichever.
+        # on the whole room, so the spell is keyed by caster. A round that is
+        # the result of a gesture (it follows the gesture with no other
+        # attack between) is that caster's cast, and opens or renews their
+        # spell; so are the other creatures' rounds after it in the chunk.
+        # A round that follows no gesture is a later round: ours when ours is
+        # running, since nothing on the line tells ours from a nearby
+        # cleric's; else the one nearby cleric's; else a nearby player's,
+        # whichever; nobody's when none is running.
         #
-        # @param gesturer [String, nil, false] the player whose gesture this
-        #   chunk's latch holds
+        # @param caster [Symbol, String, nil] :self or the player whose
+        #   gesture this chunk's rounds follow
         # @param at [Float] the chunk's time
         # @return [Hash] {owner: :self | String | :foreign | nil, target: nil}
-        def wrath_owner(gesturer, at)
-          spell_opened(:divine_wrath, gesturer, gesturer, at) if gesturer
+        def wrath_owner(caster, at)
+          if caster
+            spell_opened(:divine_wrath, caster, caster, at)
+            return { owner: caster, target: nil }
+          end
           live = running_spells(:divine_wrath, at)
           owner = if live.empty? then nil
                   elsif live.any? { |s| s[:owner] == :self } then :self
