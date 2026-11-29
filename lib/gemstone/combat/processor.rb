@@ -1732,10 +1732,9 @@ module Lich
                       !%i[unknown companion].include?(current_event[:name]) &&
                       !Definitions::Attacks::RUNNING_SPELL_ROUNDS.include?(current_event[:name]) &&
                       !current_event[:_released]
-                  # A running spell's round (Earthen Fury, Sandstorm, Meteor
-                  # Swarm, an Immolation flare-up) is a late strike of an
-                  # earlier cast, ours or a nearby caster's, not a new attack
-                  # of ours: it leaves the bracket alone.
+                  # A running spell's round (RUNNING_SPELL_ROUNDS) is a late
+                  # strike of an earlier cast, ours or a nearby caster's, not
+                  # a new attack of ours: it leaves the bracket alone.
                   #
                   # Only OUR OWN attacks are impossible mid-assault. A third
                   # party's are normal and must not disturb the bracket:
