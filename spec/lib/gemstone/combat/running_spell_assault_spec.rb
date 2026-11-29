@@ -41,6 +41,13 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
                    '   ... 20 points of damage!'],
     sandstorm: ['The sandstorm scours a chitinous kiramon myrmidon with a blast of sand!', '   ... 35 points of damage!'],
     earthen_fury: ['Craggy debris explodes from the ground beneath a chitinous kiramon myrmidon!', '   ... 35 points of damage!'],
+    divine_wrath: ['A shadowy figure briefly materializes behind <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/>, ' \
+                   'and a silent scream courses over <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon\'s</a><popBold/> visage.',
+                   '  CS: +485 - TD: +402 + CvA: +25 + d100: +53 == +161', '  Warding failed!', '   ... and hits for 32 points of damage!'],
+    volley: ['An ominous shadow falls over your surroundings as a whistling hail of arrows arcs down from above!',
+             '[SMR result: 199 (Open d100: 48, Bonus: 60)]',
+             '<pushBold/>A <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/> is transfixed by an arrow\'s descent!',
+             '   ... 15 points of damage!'],
     immolation: ['The flames surrounding <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/> flare up violently...',
                  '   ... 15 points of damage!']
   }.each do |spell, round|

@@ -840,16 +840,18 @@ module Lich
           # chunk gate needs a bolded creature link, so a later round with
           # none was dropped before the processor saw it; these patterns let
           # such a chunk through (see Processor::RUNNING_SPELL_SECONDS).
-          # Immolation's flare-up links its creature and passes the gate
-          # anyway; it is here as a late strike of an earlier cast, which an
-          # assault in progress is not ended by.
+          #
+          # A Divine Wrath round, a Volley arrow and an Immolation flare-up
+          # link their creature and pass the gate anyway; they are here as late
+          # strikes of an earlier cast or bow-raise, which an assault in
+          # progress is not ended by.
           #
           # Matched one pattern at a time behind a literal gate, never as one
           # union: a player supplement may extend these names with a pattern
           # that is valid alone but illegal inside a union (a numbered
           # backreference beside a shipped named capture), and a union built
           # at load would take the whole def file down (see detector below).
-          RUNNING_SPELL_ROUNDS = %i[earthen_fury sandstorm meteor_swarm immolation].freeze
+          RUNNING_SPELL_ROUNDS = %i[earthen_fury sandstorm meteor_swarm divine_wrath volley immolation].freeze
           RUNNING_ROUND_PATTERNS = ALL_ATTACKS.select { |attack_def| RUNNING_SPELL_ROUNDS.include?(attack_def.name) }
                                               .flat_map(&:patterns).compact.freeze
           RUNNING_ROUND_GATE, RUNNING_ROUND_ALWAYS = PatternGate.build(RUNNING_ROUND_PATTERNS)
