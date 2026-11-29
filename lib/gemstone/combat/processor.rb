@@ -2469,21 +2469,6 @@ module Lich
           @running_spells[[name, key]] = { owner: owner, target: target, at: at }
         end
 
-        # Whether the parser has moved past the room this chunk arrived in.
-        # The tracker stamps each chunk with the parser's room count when it
-        # received it (`source[:room_epoch]`, on the game thread, in stream
-        # order). A refresh of the same room advances it too, so this errs
-        # toward "moved on". Without a source there is nothing to compare.
-        #
-        # @return [Boolean]
-        def roster_advanced?
-          return false unless @chunk_room_epoch && defined?(XMLData) && XMLData.respond_to?(:room_count)
-
-          XMLData.room_count != @chunk_room_epoch
-        rescue StandardError
-          false
-        end
-
         # Forget the running spells and the room they were cast in. Called at
         # an ordered lifecycle point (tracking enabled), since moves made while
         # tracking was off were never seen.
@@ -2608,6 +2593,24 @@ module Lich
           { id: creature.id.to_i, noun: creature.noun, name: creature.name }
         rescue StandardError
           nil
+        end
+
+        # Whether the room roster has moved past the room this chunk arrived
+        # in. The tracker stamps each chunk with the parser's room count when
+        # it received it (`source[:room_epoch]`, on the game thread, in stream
+        # order); the roster is refilled from the next room's listing only
+        # after that count advances. A refresh of the same room advances it
+        # too, so this errs toward leaving a name unbound, never toward the
+        # wrong creature. Without a source (replay, a chunk that spans a
+        # move) there is nothing to compare, and the roster is used as is.
+        #
+        # @return [Boolean]
+        def roster_advanced?
+          return false unless @chunk_room_epoch && defined?(XMLData) && XMLData.respond_to?(:room_count)
+
+          XMLData.room_count != @chunk_room_epoch
+        rescue StandardError
+          false
         end
 
         # Ids of creatures whose death this chunk reports: a <crtrStatus
