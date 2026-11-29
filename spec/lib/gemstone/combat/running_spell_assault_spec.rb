@@ -49,7 +49,11 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
              '<pushBold/>A <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/> is transfixed by an arrow\'s descent!',
              '   ... 15 points of damage!'],
     immolation: ['The flames surrounding <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/> flare up violently...',
-                 '   ... 15 points of damage!']
+                 '   ... 15 points of damage!'],
+    tangleweed: ['[SMR result: 306 (Open d100: 169, Bonus: 38)]',
+                 'The <a exist="33754347" noun="vine">thorny vine</a> lashes out violently at <pushBold/>a <a exist="31721305" noun="myrmidon">chitinous kiramon myrmidon</a><popBold/>, ' \
+                 'dragging <pushBold/><a exist="31721305" noun="myrmidon">it</a><popBold/> to the ground!',
+                 '   ... 25 points of damage!']
   }.each do |spell, round|
     it "keeps Flurry's target across a #{spell} round between its opener and its reverse" do
       events([opener, prompt(100)])

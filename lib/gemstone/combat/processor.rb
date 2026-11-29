@@ -125,6 +125,14 @@ module Lich
         # What a move to another room does not forget (see RUNNING_SPELL_SECONDS).
         KEPT_ACROSS_A_MOVE = %i[tangleweed tangleweed_prep].freeze
 
+        # Late strikes of something cast earlier, ours or a nearby player's,
+        # which an assault in progress is not ended by: the running-spell
+        # rounds, and a vine's lash. The lash is not among those rounds
+        # because the tracker's chunk gate shares their list, and a vine
+        # lashing at a player links no creature: on that list it would let
+        # through chunks the gate drops today.
+        LATE_STRIKES = (Definitions::Attacks::RUNNING_SPELL_ROUNDS + %i[tangleweed]).freeze
+
         # Running spells that fill the room, keyed by caster (see caster_owner).
         ROOM_SPELLS = %i[sandstorm meteor_swarm].freeze
 
@@ -1791,12 +1799,12 @@ module Lich
                   end
                 elsif current_event[:attacker].nil? &&
                       !%i[unknown companion].include?(current_event[:name]) &&
-                      !Definitions::Attacks::RUNNING_SPELL_ROUNDS.include?(current_event[:name]) &&
+                      !LATE_STRIKES.include?(current_event[:name]) &&
                       !current_event[:_released]
                   # A running spell's round (Earthen Fury, Sandstorm, Meteor
-                  # Swarm, an Immolation flare-up) is a late strike of an
-                  # earlier cast, ours or a nearby caster's, not a new attack
-                  # of ours: it leaves the bracket alone.
+                  # Swarm, an Immolation flare-up) or a vine's lash is a late
+                  # strike of an earlier cast, ours or a nearby caster's, not a
+                  # new attack of ours: it leaves the bracket alone.
                   #
                   # Only OUR OWN attacks are impossible mid-assault. A third
                   # party's are normal and must not disturb the bracket:
