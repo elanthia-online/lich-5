@@ -379,6 +379,9 @@ module Lich
         # @return [Array<Hash>] parsed attack and related outcome events
         def parse_events(lines, source: nil, include_attack_events: nil)
           source = observation_source(source)
+          # The room this chunk arrived in, as the parser counted rooms when
+          # the tracker received it (see roster_advanced?).
+          @chunk_room_epoch = source && source[:room_epoch]
           include_attack_events = attack_events_requested? if include_attack_events.nil?
           # Position recoveries are per chunk: a stand-up here must not
           # suppress a knockdown crit in the NEXT chunk.
@@ -2483,6 +2486,10 @@ module Lich
         # @return [Hash, nil] {id:, noun:, name:}
         def resolve_unlinked_target(name)
           return nil if name.nil? || !defined?(Creature) || !Creature.respond_to?(:in_room)
+          # The roster is the room's as of now; the async worker can parse a
+          # chunk after we have moved on, and a same-named creature in the
+          # next room must not take this one's damage. Leave it unbound.
+          return nil if roster_advanced?
 
           killed_here = @chunk_killed_ids || []
           matches = Creature.in_room.select do |c|
@@ -2494,6 +2501,24 @@ module Lich
           { id: creature.id.to_i, noun: creature.noun, name: creature.name }
         rescue StandardError
           nil
+        end
+
+        # Whether the room roster has moved past the room this chunk arrived
+        # in. The tracker stamps each chunk with the parser's room count when
+        # it received it (`source[:room_epoch]`, on the game thread, in stream
+        # order); the roster is refilled from the next room's listing only
+        # after that count advances. A refresh of the same room advances it
+        # too, so this errs toward leaving a name unbound, never toward the
+        # wrong creature. Without a source (replay, a chunk that spans a
+        # move) there is nothing to compare, and the roster is used as is.
+        #
+        # @return [Boolean]
+        def roster_advanced?
+          return false unless @chunk_room_epoch && defined?(XMLData) && XMLData.respond_to?(:room_count)
+
+          XMLData.room_count != @chunk_room_epoch
+        rescue StandardError
+          false
         end
 
         # Ids of creatures whose death this chunk reports: a <crtrStatus
