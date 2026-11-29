@@ -53,6 +53,18 @@ RSpec.describe 'Combat::Tracker chunk gates' do
     expect(processed.size).to eq(1)
   end
 
+  # Real closing lines from GS4 logs; each arrives in a chunk of its own.
+  [
+    'The sandstorm blows itself out, and the last of the windblown sand settles to the ground.',
+    'Terrible silence blankets the area as the meteors cease to fall.',
+    'The air clears as the deadly volley of arrows abates.'
+  ].each do |closing|
+    it "passes a chunk holding only a closing line: #{closing[0, 40]}..." do
+      feed(closing, prompt)
+      expect(processed.size).to eq(1)
+    end
+  end
+
   it 'still drops a chunk with no combat in it' do
     feed('You feel more refreshed.', prompt)
     expect(processed).to be_empty
