@@ -120,6 +120,20 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     expect(volley([*round, prompt(131)])).to eq(hit_and_miss.map { |e| [*e, :nobodys] })
   end
 
+  it "keeps our volley ours past the closing line of a volley we walked in on" do
+    volley(["<nav rm='7503309'/>", prompt(99)])
+    expect(volley([*round, prompt(100)])).to eq(hit_and_miss.map { |e| [*e, :nobodys] })
+    expect(volley([our_raise, *round, prompt(104)])).to eq(hit_and_miss.map { |e| [*e, :ours] })
+    volley([closing, prompt(110)])
+    expect(volley([*round, prompt(112)])).to eq(hit_and_miss.map { |e| [*e, :ours] })
+  end
+
+  it "keeps a walked-in volley nobody's round after round, and ends it at its closing line" do
+    expect(volley([*round, prompt(100)])).to eq(hit_and_miss.map { |e| [*e, :nobodys] })
+    expect(volley([*round, closing, prompt(104)])).to eq(hit_and_miss.map { |e| [*e, :nobodys] })
+    expect(described_class.instance_variable_get(:@running_spells).keys).not_to include(%i[volley unseen])
+  end
+
   it "keeps our new volley's first miss off the previous volley's event on the same creature" do
     mastodon = bolded(585_400_977, 'mastodon', 'heavily armored battle mastodon')
     volley([their_raise('Archer', -10_000_001), *round, prompt(100)])

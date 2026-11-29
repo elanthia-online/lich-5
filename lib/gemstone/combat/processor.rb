@@ -487,6 +487,17 @@ module Lich
           current_event = nil
           parse_state = :seeking_attack
           current_target = nil
+          # One volley's arrows are not the next one's: an event still open
+          # when a volley closes or another opens would take the new volley's
+          # first miss on its creature.
+          end_volley_event = lambda do
+            next unless current_event && current_event[:name] == :volley
+
+            save_event.call(current_event) if event_savable?(current_event, include_attack_events: include_attack_events)
+            current_event = nil
+            current_target = nil
+            parse_state = :seeking_attack
+          end
 
           # Flare state (all chunk-local; see defs/flares.rb):
           #   flare_ctx     - the flare whose damage/crit lines are arriving
@@ -941,14 +952,7 @@ module Lich
                 oldest = @running_spells.select { |(spell, _), _| spell == :volley }.min_by { |_, s| s[:at] }
                 @running_spells.delete(oldest.first) if oldest
                 volley_archer = nil
-                # One volley's arrows are not the next one's: an event still
-                # open would take the new volley's first miss on its creature.
-                if current_event && current_event[:name] == :volley
-                  save_event.call(current_event) if event_savable?(current_event, include_attack_events: include_attack_events)
-                  current_event = nil
-                  current_target = nil
-                  parse_state = :seeking_attack
-                end
+                end_volley_event.call
               end
               if active_spawn && seq_end == active_spawn[:sequence]
                 respond "[Combat] Spawn sequence ended: #{active_spawn[:sequence]}" if Tracker.debug?(:verbose)
@@ -965,14 +969,7 @@ module Lich
               if raised
                 spell_opened(:volley, raised, raised, chunk_at)
                 volley_archer = raised
-                # One volley's arrows are not the next one's: an event still
-                # open would take the new volley's first miss on its creature.
-                if current_event && current_event[:name] == :volley
-                  save_event.call(current_event) if event_savable?(current_event, include_attack_events: include_attack_events)
-                  current_event = nil
-                  current_target = nil
-                  parse_state = :seeking_attack
-                end
+                end_volley_event.call
               end
             end
 
@@ -2694,13 +2691,20 @@ module Lich
         # Whose Volley a round is. The bow-raise is the only line that names
         # the archer, so rounds after one in its own chunk are that archer's;
         # a round in a later chunk falls back to the volleys still running.
+        # A round with none running is of a volley whose bow-raise we never
+        # saw (it was falling when we walked in): it is put on record under
+        # nobody's name, so that its closing line ends it and not a volley
+        # of ours raised while it still falls.
         #
         # @param archer [Symbol, String, nil] :self or the player whose
         #   bow-raise this chunk's rounds follow
         # @param at [Float] the chunk's time
         # @return [Hash] {owner: :self | String | :foreign | nil, target: nil}
         def volley_owner(archer, at)
-          archer ? { owner: archer, target: nil } : shared_owner(:volley, at)
+          return { owner: archer, target: nil } if archer
+
+          spell_opened(:volley, :unseen, nil, at) if running_spells(:volley, at).empty?
+          shared_owner(:volley, at)
         end
 
         # Whose round of a caster-keyed spell this is when every caster's
