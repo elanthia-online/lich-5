@@ -159,6 +159,41 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     expect(lashes([sprout(248_700_000), *lash(248_700_000), prompt(111)])).to eq(hit.map { |e| [*e, :nobodys] })
   end
 
+  # A lash that topples a mount pins its rider (one hit), then the lash's
+  # own hit on the mount prints (real lines, processor_inbound_spec's
+  # mount-collapse fixture, with the vine linked).
+  def toppling_lash(id)
+    masto = bolded(130_483_104, 'mastodon', 'heavily armored battle mastodon')
+    maiden = bolded(130_483_100, 'shield-maiden', 'brawny gigas shield-maiden')
+    ['[SMR result: 125 (Open d100: 12, Bonus: 9)]',
+     %(The <a exist="#{id}" noun="briar">lashing emerald briar</a> lashes out violently at #{masto}, dragging it to the ground!),
+     "#{maiden} is pinned beneath #{masto} as it falls!", '   ... 5 points of damage!',
+     "   Blow raises a welt on #{bolded(130_483_100, 'shield-maiden', "gigas shield-maiden's", 'the')} left arm.",
+     '   ... 5 points of damage!', '   Attempt to grab from behind shrugged off.']
+  end
+
+  def split(lines) = events(lines).select { |e| %i[tangleweed mount_collapse].include?(e[:name]) }
+                                  .map { |e| [e[:name], e[:target][:id], e[:hits].sum { |h| h[:damage] }, whose(e)] }
+
+  it "splits a nearby player's lash that topples a mount between the mount and the pinned rider, both theirs" do
+    events([their_gesture, prompt(100)])
+    expect(split([sprout(248_666_702), *toppling_lash(248_666_702), prompt(100)]))
+      .to contain_exactly([:tangleweed, 130_483_104, 5, :theirs], [:mount_collapse, 130_483_100, 5, :theirs])
+  end
+
+  it 'keeps the split for our own vine, both ours' do
+    our_cast(100)
+    expect(split([sprout(248_666_702), *toppling_lash(248_666_702), prompt(101)]))
+      .to contain_exactly([:tangleweed, 130_483_104, 5, :ours], [:mount_collapse, 130_483_100, 5, :ours])
+  end
+
+  it "files the pinned rider as nobody's when the vine is, and as theirs once the vine feeds them in that chunk" do
+    expect(split([*toppling_lash(248_666_702), prompt(100)]))
+      .to contain_exactly([:tangleweed, 130_483_104, 5, :nobodys], [:mount_collapse, 130_483_100, 5, :nobodys])
+    expect(split([*toppling_lash(248_666_702), feeds_them, prompt(108)]))
+      .to contain_exactly([:tangleweed, 130_483_104, 5, :theirs], [:mount_collapse, 130_483_100, 5, :theirs])
+  end
+
   it "files a lash from a vine never seen sprouting as nobody's" do
     expect(lashes([*lash(248_666_702), prompt(100)])).to eq(hit.map { |e| [*e, :nobodys] })
   end
