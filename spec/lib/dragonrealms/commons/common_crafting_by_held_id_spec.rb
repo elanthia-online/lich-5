@@ -185,19 +185,19 @@ RSpec.describe Lich::DragonRealms::DRCC do
         end
       end
 
-      it 'ties a belt-listed tool by name first, as before, and sends no PUT when the tie works' do
+      it 'ties a belt-listed tool first, by its held id, and sends no PUT when the tie works' do
         belt = { 'name' => 'toolbelt', 'items' => ['leather'] }
-        game('tie my leather to my toolbelt', 'You attach the leather to your toolbelt.') { hands(right: cloth) }
+        game('tie #2222485 to my toolbelt', 'You attach the leather to your toolbelt.') { hands(right: cloth) }
         expect(described_class.stow_crafting_item('leather', 'bucket', belt)).to be(true)
-        expect(sent).to eq(['tie my leather to my toolbelt'])
+        expect(sent).to eq(['tie #2222485 to my toolbelt'])
       end
 
-      it 'puts the tool away by id after the belt tie by name fails' do
+      it 'puts the tool away by id after the belt tie fails' do
         belt = { 'name' => 'toolbelt', 'items' => ['leather'] }
-        game('tie my leather to my toolbelt', "There's no more free ties on the belt.")
+        game('tie #2222485 to my toolbelt', "There's no more free ties on the belt.")
         game('put #2222485 in #758700', 'You put your leather in your portable silversteel bucket.')
         expect(described_class.stow_crafting_item('leather', 'bucket', belt)).to be(true)
-        expect(sent).to eq(['tie my leather to my toolbelt', 'put #2222485 in #758700'])
+        expect(sent).to eq(['tie #2222485 to my toolbelt', 'put #2222485 in #758700'])
       end
     end
 
@@ -788,6 +788,133 @@ RSpec.describe Lich::DragonRealms::DRCC do
     it 'gives nil when no hand holds the id' do
       hands(right: pins)
       expect(described_class.send(:crafting_held_name, '#9999')).to be_nil
+    end
+  end
+
+  # A "my <noun>" can reach a player whose name starts with "My": sew's
+  # "push my needles" got "Myya is not here!" (a player's report,
+  # 2026-11-30). The belt tie and untie name the tool and the belt by id
+  # where DRCC knows them. Belt and tool names are from the 2026-11-30 sew
+  # logs ("untie my scissors from my tailor's.toolbelt"); ids illustrative.
+  describe 'the crafting belt by id' do
+    let(:toolbelt) { ['758701', 'toolbelt', "tailor's toolbelt"] }
+    let(:scissors) { ['110646713', 'scissors', 'clockwork scissors'] }
+    let(:spare_scissors) { ['110646799', 'scissors', 'clockwork scissors'] }
+    let(:belt) { { 'name' => "tailor's.toolbelt", 'items' => ['scissors'] } }
+
+    def tie_scissors
+      hands(right: scissors)
+      game('tie #110646713 to #758701', 'You attach the scissors to your toolbelt.') { hands }
+      expect(described_class.stow_crafting_item('scissors', 'bucket', belt)).to be(true)
+    end
+
+    before { worn(toolbelt, bucket) }
+
+    it 'ties the held tool to the worn belt, both by id, reading a dotted belt name by its words' do
+      tie_scissors
+
+      expect(sent).to eq(['tie #110646713 to #758701'])
+    end
+
+    it 'unties a tool it tied by id the same way: by its id, from the belt by id' do
+      tie_scissors
+      game('untie #110646713 from #758701', 'You remove the clockwork scissors from your toolbelt.') { hands(right: scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent.last).to eq('untie #110646713 from #758701')
+    end
+
+    it 'unties by name from the belt by id when no tie by id was seen' do
+      game("untie my scissors from #758701", 'You remove the clockwork scissors from your toolbelt.') { hands(right: scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent).to eq(['untie my scissors from #758701'])
+    end
+
+    # The game's reply to an untie by the id of a tool carried but not on
+    # the belt, stowed or held alike (Mahtra, 2026-11-30 14:11:04 and
+    # 14:11:17: "untie #110632777" / "Untie what?").
+    it 'forgets an id the untie cannot find and unties by name once, as before' do
+      tie_scissors
+      game('untie #110646713 from #758701', 'Untie what?')
+      game('untie my scissors from #758701', 'You remove the clockwork scissors from your toolbelt.') { hands(right: spare_scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent.last(2)).to eq(['untie #110646713 from #758701', 'untie my scissors from #758701'])
+      expect(described_class::CRAFTING_ITEM_IDS.dead?('110646713')).to be(true)
+    end
+
+    it 'takes "What were you referring to?" (the tool is not carried) as a miss too' do
+      tie_scissors
+      game('untie #110646713 from #758701', 'What were you referring to?')
+      game('untie my scissors from #758701', 'Untie what?')
+      game('get my scissors', 'You get some clockwork scissors from inside your bucket.') { hands(right: spare_scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent.last(3)).to eq(['untie #110646713 from #758701', 'untie my scissors from #758701', 'get my scissors'])
+    end
+
+    it 'falls back to the untie by name after an untie by id gets no reply and the tool is not in hand' do
+      tie_scissors
+      game('untie #110646713 from #758701', '')
+      game('untie my scissors from #758701', 'You remove the clockwork scissors from your toolbelt.') { hands(right: scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent.last(2)).to eq(['untie #110646713 from #758701', 'untie my scissors from #758701'])
+    end
+
+    it 'sends no untie by name after an untie by id with no reply that brought the tool into hand' do
+      tie_scissors
+      game('untie #110646713 from #758701', '') { hands(right: scissors) }
+      # A timed-out belt untie falls back to the GET, as it always has.
+      game('get my scissors', 'You are already holding that.')
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent.last(2)).to eq(['untie #110646713 from #758701', 'get my scissors'])
+    end
+
+    it 'remembers nothing from a tie that failed' do
+      hands(right: scissors)
+      game('tie #110646713 to #758701', "There's no more free ties on the belt.")
+      game('put #110646713 in #758700', 'You put your scissors in your portable silversteel bucket.') { hands }
+      described_class.stow_crafting_item('scissors', 'bucket', belt)
+      game('untie my scissors from #758701', 'Untie what?')
+      game('get #110646713', 'You get some clockwork scissors from inside your bucket.') { hands(right: scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent.last(2)).to eq(['untie my scissors from #758701', 'get #110646713'])
+    end
+
+    it 'ties by name when two held items match, and remembers nothing' do
+      hands(right: scissors, left: spare_scissors)
+      game('tie my scissors to #758701', 'You attach the scissors to your toolbelt.') { hands(left: spare_scissors) }
+      described_class.stow_crafting_item('scissors', 'bucket', belt)
+      hands
+      game('untie my scissors from #758701', 'You remove the clockwork scissors from your toolbelt.') { hands(right: scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent).to eq(['tie my scissors to #758701', 'untie my scissors from #758701'])
+    end
+
+    it 'keeps the belt name as given when it is not worn, or two worn items match it' do
+      worn(bucket)
+      hands(right: scissors)
+      game("tie #110646713 to my tailor's.toolbelt", 'You attach the scissors to your toolbelt.') { hands }
+      described_class.stow_crafting_item('scissors', 'bucket', belt)
+      worn(toolbelt, ['758702', 'toolbelt', "tailor's toolbelt"], bucket)
+      game("untie #110646713 from my tailor's.toolbelt", 'You remove the clockwork scissors from your toolbelt.') { hands(right: scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent).to eq(["tie #110646713 to my tailor's.toolbelt", "untie #110646713 from my tailor's.toolbelt"])
+    end
+
+    it 'unties by name when the remembered tool is in hand already (the caller wants another)' do
+      tie_scissors
+      hands(right: scissors)
+      game('untie my scissors from #758701', 'You remove the clockwork scissors from your toolbelt.') { hands(right: scissors, left: spare_scissors) }
+
+      expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
+      expect(sent.last).to eq('untie my scissors from #758701')
     end
   end
 end
