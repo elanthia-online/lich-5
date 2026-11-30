@@ -87,18 +87,25 @@ module Lich
     # <prompt> a quiet-filtered range ends on leaves the frontend stuck in
     # mono mode until an unrelated, later mono tag happens to close it.
     #
-    # Only the mono/formatting <output> tag is confirmed to hit this in
-    # practice today. The list is deliberately an array of patterns (not a
-    # single regex) so a future confirmed case -- e.g. pushBold/popBold or
-    # pushStream/popStream -- can be added as its own entry without touching
-    # the filtering logic below. Keep each pattern anchored to a single
-    # self-closing `<tag .../>`, with no capturing groups (String#scan
+    # The mono/formatting <output> tag and pushStream/popStream are confirmed
+    # in practice. A quiet range that starts on the item lines of the game's
+    # inventory update drops that update's <popStream/> but not its
+    # <pushStream id='inv'/>, and a frontend left inside the inv stream shows
+    # no more game text (Lich's own Wizard conversion held every later line).
+    # Forwarding both tags of a pair keeps the frontend's stream nesting the
+    # same as the server's; an empty push/pop pair displays nothing. The list
+    # is deliberately an array of patterns (not a single regex) so a future
+    # confirmed case -- e.g. pushBold/popBold -- can be added as its own entry
+    # without touching the filtering logic below. Keep each pattern anchored
+    # to a single self-closing `<tag .../>`, with no capturing groups (String#scan
     # returns captured subgroups instead of full matches when a pattern has
     # any, which would silently change what preserve_quiet_state_tags
     # returns), so a scan can't accidentally absorb surrounding text or
     # change shape.
     QUIET_STATE_TAGS = [
-      /<output class="[^"]*"\s*\/>/ # mono/formatting state toggle
+      /<output class="[^"]*"\s*\/>/, # mono/formatting state toggle
+      /<pushStream\b[^>]*\/>/,         # opens a stream window
+      /<popStream\b[^>]*\/>/,          # closes it
     ].freeze
 
     # Combines QUIET_STATE_TAGS into a single alternation, scanned once per

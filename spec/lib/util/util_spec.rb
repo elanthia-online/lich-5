@@ -61,6 +61,16 @@ RSpec.describe Lich::Util do
       expect(described_class.preserve_quiet_state_tags(chunk)).to eq(%(<output class="mono"/>\n))
     end
 
+    it 'keeps pushStream and popStream tags so stream nesting stays balanced' do
+      push = %(<right>Empty</right><clearStream id='inv' ifClosed=''/><pushStream id='inv'/>Your worn items are:)
+      pop = %(<popStream/>\r\n)
+
+      expect(described_class.preserve_quiet_state_tags(push)).to eq(%(<pushStream id='inv'/>\n))
+      expect(described_class.preserve_quiet_state_tags(pop)).to eq(%(<popStream/>\n))
+      expect(described_class.preserve_quiet_state_tags(%(<compDef id='sprite'></compDef><popStream id='room'/>)))
+        .to eq(%(<popStream id='room'/>\n))
+    end
+
     it 'preserves the chunk\'s real left-to-right order across two distinct patterns' do
       # QUIET_STATE_TAGS only has one confirmed entry today, so this
       # regression case stubs in a second, unrelated pattern for the
