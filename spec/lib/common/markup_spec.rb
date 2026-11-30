@@ -191,7 +191,7 @@ RSpec.describe Lich::Common::Markup do
 
       it 'releases an unclosed style at a prompt' do
         expect(described_class.sf_to_wiz(%(<style id="roomName" />[Town Square]\r\n))).to be_nil
-        described_class.sf_to_wiz(%(<prompt time="1">&gt;</prompt>\r\n))
+        expect(described_class.sf_to_wiz(%(<prompt time="1">&gt;</prompt>\r\n))).to eq("[Town Square]\r\n")
         expect(described_class.sf_to_wiz("plain\r\n")).to eq("plain\r\n")
       end
 
