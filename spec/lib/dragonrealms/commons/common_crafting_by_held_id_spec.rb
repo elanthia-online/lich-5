@@ -831,6 +831,9 @@ RSpec.describe Lich::DragonRealms::DRCC do
       expect(sent).to eq(['untie my scissors from #758701'])
     end
 
+    # The game's reply to an untie by the id of a tool carried but not on
+    # the belt, stowed or held alike (Mahtra, 2026-11-30 14:11:04 and
+    # 14:11:17: "untie #110632777" / "Untie what?").
     it 'forgets an id the untie cannot find and unties by name once, as before' do
       tie_scissors
       game('untie #110646713 from #758701', 'Untie what?')

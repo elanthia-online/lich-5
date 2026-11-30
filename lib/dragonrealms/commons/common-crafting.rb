@@ -1352,7 +1352,9 @@ module Lich
       # tool's id when DRCC tied it there by id ({tie_to_crafting_belt?}
       # remembers it under the belt, {CRAFTING_ITEM_IDS}) and that id is not
       # held, dead or thrown away: `untie #<id> from <belt>`. Otherwise, or
-      # when the untie by id finds nothing ("Untie what?", a not-found reply,
+      # when the untie by id finds nothing ("Untie what?", the game's reply
+      # for a tool carried but not on the belt, held or stowed: Mahtra,
+      # 2026-11-30, "untie #110632777"; a not-found reply,
       # or no reply with the id still not in hand), the id is forgotten and
       # `untie my <name> from <belt>` is sent, as before: one extra command.
       #
