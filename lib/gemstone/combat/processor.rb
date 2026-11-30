@@ -2505,18 +2505,20 @@ module Lich
           nil
         end
 
-        # Whether the parser has counted a room past the one this chunk
-        # arrived in. The tracker stamps each chunk with the parser's room
-        # count when it received it (`source[:room_epoch]`, on the game
-        # thread, in stream order). The count advances when the room stream
-        # closes, which on a GemStone arrival is AFTER <nav> has cleared the
-        # roster and the room's listing has refilled it: a chunk parsed in
-        # that window still sees the old count and can bind the next room's
-        # namesake (tracked in #2509, step 1). Once the stream has closed the
-        # check holds. A refresh of the same room advances the count too, so
-        # from then on it errs toward leaving a name unbound. Without a
-        # source (replay, a chunk that spans a move) there is nothing to
-        # compare, and the roster is used as is.
+        # Whether the parser's room count has changed since this chunk was
+        # received. The tracker stamps each chunk with that count
+        # (`source[:room_epoch]`, on the game thread, in stream order), and a
+        # stale lookup is rejected only once the count read here differs.
+        # The parser advances it when it finishes displaying a room (the
+        # room stream's close, or the compass when the room window is
+        # disabled), which is AFTER <nav> has cleared the roster and the
+        # room's listing has refilled it: a chunk parsed in between still
+        # sees the old count and can bind the next room's namesake (tracked
+        # in #2509, step 1). A full redisplay of the same room advances the
+        # count too (a roster-only refresh does not), so from then on it errs
+        # toward leaving a name unbound. Without a source (replay, a chunk
+        # that spans a move) there is nothing to compare, and the roster is
+        # used as is.
         #
         # @return [Boolean]
         def roster_advanced?
