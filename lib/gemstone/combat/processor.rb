@@ -2508,17 +2508,13 @@ module Lich
         # Whether the parser's room count has changed since this chunk was
         # received. The tracker stamps each chunk with that count
         # (`source[:room_epoch]`, on the game thread, in stream order), and a
-        # stale lookup is rejected only once the count read here differs.
-        # The parser advances it when it finishes displaying a room (the
-        # room stream's close, or the compass when the room window is
-        # disabled), which is AFTER <nav> has cleared the roster and the
-        # room's listing has refilled it: a chunk parsed in between still
-        # sees the old count and can bind the next room's namesake (tracked
-        # in #2509, step 1). A full redisplay of the same room advances the
-        # count too (a roster-only refresh does not), so from then on it errs
-        # toward leaving a name unbound. Without a source (replay, a chunk
-        # that spans a move) there is nothing to compare, and the roster is
-        # used as is.
+        # stale lookup is rejected once the count read here differs. The
+        # count and the creature roster change at different points of a room
+        # arrival, and the order depends on how the client's windows are set
+        # up, so a chunk parsed during an arrival can still bind the next
+        # room's namesake: see #2509, step 1. Without a source (replay, a
+        # chunk that spans a move) there is nothing to compare, and the
+        # roster is used as is.
         #
         # @return [Boolean]
         def roster_advanced?
