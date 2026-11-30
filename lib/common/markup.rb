@@ -47,6 +47,11 @@ module Lich
       # An <a> start tag or end tag, and the start tag of a game object link.
       LINK_TAG           = %r{<a(?:\s[^>]*)?>|</a>}.freeze
       GAME_LINK          = /<a\s[^>]*\bexist=/.freeze
+      # A bare LF straight after a stream or output state tag. The game ends
+      # its lines with CRLF; a quiet DownstreamHook forwards the state tags of
+      # a line it hides as "<tag/>\n" (Lich::Util.preserve_quiet_state_tags),
+      # and that LF is framing, not text the Wizard should print.
+      QUIET_TAG_LF       = %r{(<(?:pushStream|popStream|output)\b[^>]*/>)\n}.freeze
       DOUBLE_PUSH_BOLD   = '<pushBold/><pushBold/>'
       DOUBLE_POP_BOLD    = '<popBold/><popBold/>'
       # A single bold pair around nothing but an optional article and one
@@ -89,6 +94,7 @@ module Lich
             return nil if line.nil?
           end
 
+          line = line.gsub(QUIET_TAG_LF, '\\1')
           line = translate_launch_url(line)
           line = translate_speech(line)
           line = translate_thoughts(line)
@@ -103,7 +109,7 @@ module Lich
           line = line.gsub(DATA_ELEMENTS, '')
           line = line.gsub(ANY_TAG, '')
           line = line.gsub('&gt;', '>').gsub('&lt;', '<').gsub('&amp;', '&')
-          return nil if line.gsub("\r\n", '').length < 1
+          return nil if line.delete("\r\n").empty?
 
           line
         rescue StandardError
@@ -333,13 +339,14 @@ module Lich
         def translate_familiar(line)
           return line unless line =~ /<pushStream id="familiar"[^>]*>(.*)<popStream\/>/m
 
-          line.sub(/<pushStream id="familiar"[^>]*>.*<popStream\/>/m, "\034GSe\r\n#{$1}\034GSf\r\n")
+          # An empty pair (a quiet hook hid the text, kept the tags) opens no channel.
+          line.sub(/<pushStream id="familiar"[^>]*>.*<popStream\/>/m, $1.strip.empty? ? '' : "\034GSe\r\n#{$1}\034GSf\r\n")
         end
 
         def translate_death(line)
           return line unless line =~ /<pushStream id="death"\/>(.*?)<popStream\/>/m
 
-          line.sub(/<pushStream id="death"\/>.*?<popStream\/>/m, "\034GSw00003\r\n#{$1}\034GSw00004\r\n")
+          line.sub(/<pushStream id="death"\/>.*?<popStream\/>/m, $1.strip.empty? ? '' : "\034GSw00003\r\n#{$1}\034GSw00004\r\n")
         end
 
         def translate_room(line)

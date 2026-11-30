@@ -71,23 +71,69 @@ RSpec.describe Lich::Util do
         .to eq(%(<popStream id='room'/>\n))
     end
 
-    it 'preserves the chunk\'s real left-to-right order across two distinct patterns' do
-      # QUIET_STATE_TAGS only has one confirmed entry today, so this
-      # regression case stubs in a second, unrelated pattern for the
-      # duration of this example to exercise the multi-pattern path before
-      # a real second entry ever lands. Scanning each pattern separately and
-      # concatenating the results groups matches by pattern rather than by
-      # position -- invisible with one pattern, but wrong the moment a
-      # second one is added and both fire on the same chunk, which matters
-      # for tags that are an open/close pair.
-      stub_const(
-        'Lich::Util::QUIET_STATE_TAG_PATTERN',
-        Regexp.union(/<output class="[^"]*"\s*\/>/, /<popBold\s*\/>/)
-      )
-      chunk = %(<output class="mono"/>text<popBold/>more<output class=""/>)
+    it 'preserves the chunk\'s real left-to-right order across distinct patterns' do
+      # Scanning each pattern separately and concatenating the results would
+      # group matches by pattern rather than by position, which reorders an
+      # open/close pair that shares a chunk with another state tag.
+      chunk = %(<output class="mono"/>text<popStream/>more<pushStream id='inv'/>items<output class=""/>)
 
       expect(described_class.preserve_quiet_state_tags(chunk))
-        .to eq(%(<output class="mono"/><popBold/><output class=""/>\n))
+        .to eq(%(<output class="mono"/><popStream/><pushStream id='inv'/><output class=""/>\n))
+    end
+
+    # What a Wizard or Avalon client receives: each hidden chunk goes through
+    # preserve_quiet_state_tags, then every chunk through Markup.sf_to_wiz.
+    context 'through the Wizard conversion' do
+      around do |example|
+        saved = [$sftowiz_multiline, $link_highlight_start, $link_highlight_end,
+                 $speech_highlight_start, $speech_highlight_end]
+        $sftowiz_multiline = nil
+        $link_highlight_start = $link_highlight_end = ''
+        $speech_highlight_start = $speech_highlight_end = ''
+        example.run
+      ensure
+        $sftowiz_multiline, $link_highlight_start, $link_highlight_end,
+          $speech_highlight_start, $speech_highlight_end = saved
+      end
+
+      # @param chunks [Array<(String, Boolean)>] server chunk and whether quiet hides it
+      def wizard_output(chunks)
+        chunks.filter_map do |chunk, hidden|
+          forwarded = hidden ? described_class.preserve_quiet_state_tags(chunk) : chunk
+          forwarded && Lich::Common::Markup.sf_to_wiz(forwarded)
+        end
+      end
+
+      let(:next_line) { ["You see Bob.\r\n", false] }
+
+      it 'sends nothing for a wholly hidden inventory update' do
+        chunks = [[%(<clearStream id='inv' ifClosed=''/><pushStream id='inv'/>Your worn items are:\r\n), true],
+                  [%(  a <a exist="1" noun="robe">robe</a>\r\n), true],
+                  ["<popStream/>\r\n", true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
+
+      it 'sends nothing for a wholly hidden room stream pair' do
+        chunks = [[%(<pushStream id='room'/><compDef id='room objs'></compDef>\r\n), true],
+                  [%(<compDef id='sprite'></compDef><popStream id='room'/>\r\n), true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
+
+      it 'sends no channel controls for a wholly hidden death notice' do
+        chunks = [[%(<pushStream id="death"/>Bob just bit the dust!<popStream/>\r\n), true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
+
+      it 'closes a visible push whose pop was hidden, adding no blank line' do
+        chunks = [[%(<clearStream id='inv' ifClosed=''/><pushStream id='inv'/>Your worn items are:\r\n), false],
+                  [%(  a <a exist="1" noun="robe">robe</a>\r\n), true],
+                  ["<popStream/>\r\n", true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
     end
   end
 

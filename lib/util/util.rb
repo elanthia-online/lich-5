@@ -244,7 +244,8 @@ module Lich
     #   (nil: unchanged)
     # @param usexml [Boolean] match and return raw XML (true) or stripped text
     # @param quiet [Boolean] hide the reply, start through end line, from the
-    #   frontend (formatting state tags on hidden lines are still forwarded)
+    #   frontend (formatting and stream state tags on hidden lines are still
+    #   forwarded, so the frontend keeps its mono and stream state)
     # @param use_fput [Boolean] send with fput (true) or put
     # @return [CommandCapture]
     def self.capture_command(command, start_pattern, end_pattern = /<prompt/, include_end: true, timeout: 5, silent: nil, usexml: true, quiet: false, use_fput: true)
@@ -527,7 +528,8 @@ module Lich
     #   (nil: unchanged)
     # @param usexml [Boolean] match and return raw XML (true) or stripped text
     # @param quiet [Boolean] hide the reply, start through end line, from the
-    #   frontend (formatting state tags on hidden lines are still forwarded)
+    #   frontend (formatting and stream state tags on hidden lines are still
+    #   forwarded, so the frontend keeps its mono and stream state)
     # @param use_fput [Boolean] send with fput (true) or put
     # @return [Array<String>] the captured lines (partial or empty on timeout)
     def self.issue_command(command, start_pattern, end_pattern = /<prompt/, include_end: true, timeout: 5, silent: nil, usexml: true, quiet: false, use_fput: true)
