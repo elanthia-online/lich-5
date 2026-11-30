@@ -2955,6 +2955,12 @@ module Lich
         # @return [Hash, nil] {id:, noun:, name:}
         def resolve_unlinked_target(name)
           return nil if name.nil? || !defined?(Creature) || !Creature.respond_to?(:in_room)
+          # The roster is the room's as of now; the async worker can parse a
+          # chunk after we have moved on, and a same-named creature in the
+          # next room must not take this one's damage. Leave it unbound once
+          # the parser has counted the next room (see roster_advanced? for
+          # the arrival window this doesn't cover).
+          return nil if roster_advanced?
 
           killed_here = @chunk_killed_ids || []
           matches = Creature.in_room.select do |c|

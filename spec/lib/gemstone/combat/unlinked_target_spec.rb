@@ -68,6 +68,31 @@ RSpec.describe 'unlinked creature targets' do
 
     let(:chunk) { [eruption, '[SMR result: 132 (Open d100: 39, Bonus: 50)]', '   ... 25 points of damage!'] }
 
+    # The tracker stamps each chunk with the parser's room count when it was
+    # received; the async worker can parse it after we have moved on.
+    context 'when the room roster may have moved past the chunk' do
+      def source(epoch) = { connection_id: 1, game: 'GSIV', character: 'Hero', room_epoch: epoch, sequence: 1, received_at: 100.0 }
+
+      before do
+        room(brawler.new(190_214_719, 'brawler', 'triton brawler'))
+        stub_const('XMLData', Struct.new(:room_count).new(7))
+      end
+
+      it 'binds when the roster is still the room the chunk arrived in' do
+        expect(described_class.parse_events(chunk, source: source(7)).first[:target][:id]).to eq(190_214_719)
+      end
+
+      it "leaves the eruption unbound once we have moved on, not on the next room's namesake" do
+        event = described_class.parse_events(chunk, source: source(6)).first
+        expect([event[:name], event[:target][:id], event[:target_name], event[:hits].map { |h| h[:damage] }])
+          .to eq([:earthen_fury, nil, 'triton brawler', [25]])
+      end
+
+      it 'uses the roster as is for a chunk with no source (a replay)' do
+        expect(described_class.parse_events(chunk).first[:target][:id]).to eq(190_214_719)
+      end
+    end
+
     it 'binds the eruption to the one creature in the room with that name' do
       room(brawler.new(190_214_719, 'brawler', 'triton brawler'), brawler.new(5, 'warden', 'triton warden'))
       events = described_class.parse_events(chunk)
