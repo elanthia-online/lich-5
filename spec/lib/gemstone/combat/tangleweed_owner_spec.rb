@@ -194,6 +194,31 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
       .to contain_exactly([:tangleweed, 130_483_104, 5, :theirs], [:mount_collapse, 130_483_100, 5, :theirs])
   end
 
+  # The tracker's default: attack events off, so an event with no hits yet
+  # is dropped at a target switch rather than saved.
+  def split_default(lines)
+    described_class.parse_events(lines, include_attack_events: false)
+                   .select { |e| %i[tangleweed mount_collapse].include?(e[:name]) }
+                   .map { |e| [e[:name], e[:target][:id], e[:hits].sum { |h| h[:damage] }, whose(e)] }
+  end
+
+  it 'splits our own toppling lash between mount and rider with attack events off' do
+    our_cast(100)
+    events([sprout(248_666_702), prompt(100)])
+    expect(split_default([*toppling_lash(248_666_702), prompt(108)]))
+      .to contain_exactly([:tangleweed, 130_483_104, 5, :ours], [:mount_collapse, 130_483_100, 5, :ours])
+  end
+
+  it "keeps our toppling lash ours after a nearby player's lash in the same chunk, with attack events off" do
+    events([their_gesture, prompt(99)])
+    events([sprout(248_600_001), prompt(99)])
+    our_cast(100)
+    events([sprout(248_666_702), prompt(100)])
+    expect(split_default([*lash(248_600_001), *toppling_lash(248_666_702), prompt(108)]))
+      .to contain_exactly([:tangleweed, 248_660_560, 25, :theirs], [:tangleweed, 130_483_104, 5, :ours],
+                          [:mount_collapse, 130_483_100, 5, :ours])
+  end
+
   it "files a lash from a vine never seen sprouting as nobody's" do
     expect(lashes([*lash(248_666_702), prompt(100)])).to eq(hit.map { |e| [*e, :nobodys] })
   end

@@ -532,6 +532,9 @@ module Lich
           last_inbound_attacker = nil
           # the event a SINGLE_HIT_ATTACKS side effect cut in front of (see decl)
           single_hit_parent = nil
+          # The event a target switch replaced, and on which line (see the
+          # one-hit parent below).
+          switch_replaced = nil
           # Weapon named by a "You nock <ammo> in your <bow>." line this chunk,
           # cleared by the swing that follows. A pre-emptive evade ("bounds
           # to safety as you move to attack it") prints INSTEAD of the fire
@@ -1126,6 +1129,7 @@ module Lich
                   respond "[Combat] Saved event for #{current_event[:target][:name]}: #{current_event[:hits].size} hits, #{current_event[:statuses].size} statuses" if Tracker.debug?(:verbose)
                 end
 
+                switch_replaced = [current_event, index]
                 # Create new event for this target (inherit attack name and
                 # lineage from previous - a target switch mid-AoE stays inside
                 # the same spawned sequence)
@@ -1511,7 +1515,16 @@ module Lich
               # artifact copy in current_event - the parent is the saved one.
               single_hit_parent = nil
               if SINGLE_HIT_ATTACKS.include?(attack[:name])
-                cand = current_event && current_event[:_line] == index ? events.last : current_event
+                # The side effect's own line names ITS victim, so the target
+                # switch on this line replaced the real parent: take that event,
+                # not events.last. A parent with no hits yet is dropped rather
+                # than saved when attack events are off, and events.last was then
+                # whatever the chunk saved before it (a nearby player's lash).
+                cand = if current_event && current_event[:_line] == index
+                         switch_replaced && switch_replaced[1] == index ? switch_replaced[0] : events.last
+                       else
+                         current_event
+                       end
                 # A nearby player's or nobody's attack hands the line back too
                 # (a mount toppled by their vine): only an attack on us or on
                 # a groupmate never does.
@@ -2958,17 +2971,13 @@ module Lich
         # Whether the parser's room count has changed since this chunk was
         # received. The tracker stamps each chunk with that count
         # (`source[:room_epoch]`, on the game thread, in stream order), and a
-        # stale lookup is rejected only once the count read here differs.
-        # The parser advances it when it finishes displaying a room (the
-        # room stream's close, or the compass when the room window is
-        # disabled), which is AFTER <nav> has cleared the roster and the
-        # room's listing has refilled it: a chunk parsed in between still
-        # sees the old count and can bind the next room's namesake (tracked
-        # in #2509, step 1). A full redisplay of the same room advances the
-        # count too (a roster-only refresh does not), so from then on it errs
-        # toward leaving a name unbound. Without a source (replay, a chunk
-        # that spans a move) there is nothing to compare, and the roster is
-        # used as is.
+        # stale lookup is rejected once the count read here differs. The
+        # count and the creature roster change at different points of a room
+        # arrival, and the order depends on how the client's windows are set
+        # up, so a chunk parsed during an arrival can still bind the next
+        # room's namesake: see #2509, step 1. Without a source (replay, a
+        # chunk that spans a move) there is nothing to compare, and the
+        # roster is used as is.
         #
         # @return [Boolean]
         def roster_advanced?
