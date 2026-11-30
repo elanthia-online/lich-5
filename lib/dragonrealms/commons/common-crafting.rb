@@ -690,6 +690,11 @@ module Lich
       # crafting belt is untied from it; anything else is fetched with
       # `get my <name>`, from +bag+ when +bag_items+ lists it.
       #
+      # The belt untie names the belt by its worn id ({crafting_belt_ref}),
+      # and the tool by the id DRCC remembered when it tied the tool there
+      # by id; a miss forgets that id and unties by name, as before
+      # ({untie_from_crafting_belt}).
+      #
       # The GET names +bag+ by its id when exactly one worn item matches it
       # ({DRCI.worn_ref}), so a held or stowed item of the same noun can't be
       # searched instead; otherwise it says `my <bag>` as before. The item
@@ -772,7 +777,7 @@ module Lich
         name = crafting_name(name)
         waitrt?
         if belt && !crafting_id_ref?(name) && belt['items'].find { |item| /\b#{name}/i =~ item || /\b#{item}/i =~ name }
-          case untie_crafting_item(name, "untie my #{name} from my #{belt['name']}", BELT_UNTIE_WOUNDED, BELT_UNTIE_SUCCESS, BELT_UNTIE_ALREADY, BELT_UNTIE_NOT_FOUND)
+          case untie_from_crafting_belt(name, crafting_belt_ref(belt))
           when BELT_UNTIE_SUCCESS, BELT_UNTIE_ALREADY
             return true
           when BELT_UNTIE_WOUNDED
@@ -1203,7 +1208,11 @@ module Lich
       # lists it, otherwise (or when the tie fails) puts it in +bag+. A bag
       # that won't take it falls back to STOW.
       #
-      # The belt tie goes by name, as before. The PUT, the STOW fallback and
+      # The belt tie names the tool by its id when +name+ means exactly one
+      # held item, and the belt by its worn id ({crafting_belt_ref}); a tie
+      # by id that works remembers the id under the belt, so the next
+      # get_crafting_item unties it by id. With no single match each part
+      # goes by name, as before. The PUT, the STOW fallback and
       # the other-bag PUT name the tool by its id when +name+ means exactly
       # one held item ({DRCI.held_id}: noun equal to the name's
       # {DRC.get_noun} noun, so "leather" is a held "rat-pelt leather" and
@@ -1304,7 +1313,12 @@ module Lich
       # @param belt [Hash] crafting belt settings ('name' is tied to)
       # @return [Boolean] true if the tool is tied (or was already tied off)
       def tie_to_crafting_belt?(name, belt)
-        command = "tie my #{name} to my #{belt['name']}"
+        belt_ref = crafting_belt_ref(belt)
+        item = crafting_held_ref(name)
+        # The tool as it is in hand now, for the memo: gone from the hands
+        # once the tie works.
+        held_obj = crafting_id_ref?(item) ? crafting_hand_obj(item) : nil
+        command = "tie #{item} to #{belt_ref}"
         patterns = [DRCI::TIE_ITEM_SUCCESS_PATTERNS, DRCI::TIE_ITEM_EMPTY_PATTERN, DRCI::TIE_ITEM_FAILURE_PATTERNS]
         result = DRC.bput(command, *patterns)
         if result.match?(TIE_BELT_WOUNDED)
@@ -1314,9 +1328,65 @@ module Lich
           DRCT.walk_to(craft_room)
           result = DRC.bput(command, *patterns)
         end
-        DRCI::TIE_ITEM_SUCCESS_PATTERNS.any? { |pattern| result.match?(pattern) }
+        tied = DRCI::TIE_ITEM_SUCCESS_PATTERNS.any? { |pattern| result.match?(pattern) }
+        remember_crafting_id(name, belt_ref, held_obj) if tied
+        tied
       end
-      private_class_method :tie_to_crafting_belt?
+
+      # How the belt commands name the crafting belt: its "#<id>" when
+      # exactly one worn item matches +belt+'s name ({DRCI.worn_ref}),
+      # otherwise "my <name>" as before. A dotted name ("tailor's.toolbelt",
+      # the game's adjective.noun form) is matched by its words, since the
+      # worn list names the belt "tailor's toolbelt"; the fallback keeps the
+      # name as given.
+      #
+      # @param belt [Hash] crafting belt settings ('name')
+      # @return [String] "#<id>" or "my <name>"
+      def crafting_belt_ref(belt)
+        name = belt['name'].to_s.strip
+        ref = DRCI.worn_ref(name.tr('.', ' '))
+        crafting_id_ref?(ref) ? ref : DRCI.item_ref(name)
+      end
+
+      # Unties +name+ from the crafting belt for get_crafting_item. By the
+      # tool's id when DRCC tied it there by id ({tie_to_crafting_belt?}
+      # remembers it under the belt, {CRAFTING_ITEM_IDS}) and that id is not
+      # held, dead or thrown away: `untie #<id> from <belt>`. Otherwise, or
+      # when the untie by id finds nothing ("Untie what?", a not-found reply,
+      # or no reply with the id still not in hand), the id is forgotten and
+      # `untie my <name> from <belt>` is sent, as before: one extra command.
+      #
+      # @param name [String] tool name, already through {crafting_name}
+      # @param belt_ref [String] the belt as {crafting_belt_ref} names it
+      # @return [String] the matched reply ('' on a timeout)
+      def untie_from_crafting_belt(name, belt_ref)
+        id = crafting_belt_id(name, belt_ref)
+        if id
+          ref = "##{id}"
+          result = untie_crafting_item(name, "untie #{ref} from #{belt_ref}", BELT_UNTIE_WOUNDED, BELT_UNTIE_SUCCESS, BELT_UNTIE_ALREADY,
+                                       BELT_UNTIE_NOT_FOUND, *CRAFTING_ID_GET_MISSING)
+          return result if result.match?(BELT_UNTIE_WOUNDED) || result.match?(BELT_UNTIE_SUCCESS) || DRCI.in_hand?(ref)
+
+          CRAFTING_ITEM_IDS.forget(id)
+        end
+        untie_crafting_item(name, "untie my #{name} from #{belt_ref}", BELT_UNTIE_WOUNDED, BELT_UNTIE_SUCCESS, BELT_UNTIE_ALREADY, BELT_UNTIE_NOT_FOUND)
+      end
+
+      # The id DRCC remembered for +name+ on the belt (the one kept item
+      # under +belt_ref+ that +name+ means), unless it is held, dead or
+      # thrown away. Reads the memo only: no Inventory feed lookup.
+      #
+      # @param name [String] tool name, already through {crafting_name}
+      # @param belt_ref [String] the belt as {crafting_belt_ref} names it
+      # @return [String, nil] the id, without "#"
+      def crafting_belt_id(name, belt_ref)
+        memo_bag = crafting_memo_bag(name, belt_ref)
+        id = memo_bag && CRAFTING_ITEM_IDS.fetch(memo_bag, name)
+        return nil if id.nil? || DRCI.held_ids.include?(id) || CRAFTING_ITEM_IDS.dead?(id) || DRCI.thrown_away?(id)
+
+        id
+      end
+      private_class_method :tie_to_crafting_belt?, :crafting_belt_ref, :untie_from_crafting_belt, :crafting_belt_id
 
       # What one study_instructions call did.
       #
