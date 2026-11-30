@@ -92,8 +92,10 @@ module Lich
     # inventory update drops that update's <popStream/> but not its
     # <pushStream id='inv'/>, and a frontend left inside the inv stream shows
     # no more game text (Lich's own Wizard conversion held every later line).
-    # Forwarding both tags of a pair keeps the frontend's stream nesting the
-    # same as the server's; an empty push/pop pair displays nothing. The list
+    # Stream tags are forwarded only as far as they keep the frontend's
+    # nesting matched to what it was shown (see preserve_quiet_state_tags):
+    # a hidden pop that closes a visible push goes through, and a stream
+    # hidden whole sends nothing. The list
     # is deliberately an array of patterns (not a single regex) so a future
     # confirmed case -- e.g. pushBold/popBold -- can be added as its own entry
     # without touching the filtering logic below. Keep each pattern anchored
@@ -138,17 +140,52 @@ module Lich
     # nothing to delimit an otherwise content-only segment, and the marker
     # byte fell through to the display as a literal, visible character.
     #
+    # With +hidden_streams+, stream tags are forwarded only when they keep
+    # the frontend's nesting matched to what it has been shown. A hidden
+    # pushStream is never forwarded (its stream's text is hidden too) and is
+    # recorded instead; a hidden popStream that closes a recorded push is
+    # dropped with it, and one that closes a push the frontend did see is
+    # forwarded. So a reply hidden whole sends no stream tags at all, even
+    # when the server itself leaves a push unmatched (a room update can carry
+    # two room pushes and one pop), and a visible push whose pop is hidden
+    # still gets closed.
+    #
     # @param chunk [String] the raw stream chunk being suppressed.
+    # @param hidden_streams [Array<String, true>, nil] the ids of hidden
+    #   pushStreams still open, owned by one capture and updated in place;
+    #   nil forwards every stream tag
     # @return [String, nil] the concatenated tag matches, in the order they
     #   appeared, terminated with a newline; or nil if none were found
     #   (signals DownstreamHook to drop the chunk entirely, same as before
     #   this method existed).
-    def self.preserve_quiet_state_tags(chunk)
+    def self.preserve_quiet_state_tags(chunk, hidden_streams = nil)
       tags = chunk.to_s.scan(QUIET_STATE_TAG_PATTERN)
+      tags = tags.select { |tag| forward_quiet_stream_tag?(tag, hidden_streams) } if hidden_streams
       return nil if tags.empty?
 
       "#{tags.join}\n"
     end
+
+    # @param tag [String] one QUIET_STATE_TAGS match from a hidden chunk
+    # @param hidden_streams [Array<String, true>] see preserve_quiet_state_tags
+    # @return [Boolean] whether the frontend should still get +tag+
+    # @api private
+    def self.forward_quiet_stream_tag?(tag, hidden_streams)
+      id = tag[/\bid=(["'])(.*?)\1/, 2]
+      if tag.start_with?('<pushStream')
+        hidden_streams << (id || true)
+        false
+      elsif tag.start_with?('<popStream')
+        return true if hidden_streams.empty?
+
+        index = (id && hidden_streams.rindex(id)) || (hidden_streams.length - 1)
+        hidden_streams.delete_at(index)
+        false
+      else
+        true
+      end
+    end
+    private_class_method :forward_quiet_stream_tag?
 
     # The outcome of {capture_command}.
     #
@@ -266,6 +303,7 @@ module Lich
       marker = CAPTURE_END_MARKER.dup # replaced on every restart
       phase = :waiting # -> :capturing -> :done, or -> :abandoned on timeout
       suppress_current = false
+      hidden_streams = [] # pushStreams the suppressor hid, see preserve_quiet_state_tags
       # Lines just before the marker that cleanup leaves in the script's
       # buffer: text lines that shared the end line's server string and
       # follow it, or the lines of a string that arrived past the deadline.
@@ -374,7 +412,7 @@ module Lich
           settled.broadcast
           s
         end
-        suppress ? preserve_quiet_state_tags(chunk) : chunk
+        suppress ? preserve_quiet_state_tags(chunk, hidden_streams) : chunk
       end
 
       if script

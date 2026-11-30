@@ -161,6 +161,14 @@ RSpec.describe Lich::Common::Markup do
       expect(described_class.sf_to_wiz("a &amp; b &lt;c&gt;\r\n")).to eq("a & b <c>\r\n")
     end
 
+    it 'keeps deliberate LF-only lines from an encoded script message' do
+      expect(described_class.sf_to_wiz("\n\n", bypass_multiline: true)).to eq("\n\n")
+    end
+
+    it 'drops the LF a quiet hook adds after a forwarded state tag' do
+      expect(described_class.sf_to_wiz(%(<output class=""/>\n))).to be_nil
+    end
+
     it 'returns nil when nothing printable remains' do
       expect(described_class.sf_to_wiz("<prompt>&gt;</prompt>\r\n")).to be_nil
     end

@@ -109,7 +109,7 @@ module Lich
           line = line.gsub(DATA_ELEMENTS, '')
           line = line.gsub(ANY_TAG, '')
           line = line.gsub('&gt;', '>').gsub('&lt;', '<').gsub('&amp;', '&')
-          return nil if line.delete("\r\n").empty?
+          return nil if line.gsub("\r\n", '').length < 1
 
           line
         rescue StandardError
@@ -339,14 +339,13 @@ module Lich
         def translate_familiar(line)
           return line unless line =~ /<pushStream id="familiar"[^>]*>(.*)<popStream\/>/m
 
-          # An empty pair (a quiet hook hid the text, kept the tags) opens no channel.
-          line.sub(/<pushStream id="familiar"[^>]*>.*<popStream\/>/m, $1.strip.empty? ? '' : "\034GSe\r\n#{$1}\034GSf\r\n")
+          line.sub(/<pushStream id="familiar"[^>]*>.*<popStream\/>/m, "\034GSe\r\n#{$1}\034GSf\r\n")
         end
 
         def translate_death(line)
           return line unless line =~ /<pushStream id="death"\/>(.*?)<popStream\/>/m
 
-          line.sub(/<pushStream id="death"\/>.*?<popStream\/>/m, $1.strip.empty? ? '' : "\034GSw00003\r\n#{$1}\034GSw00004\r\n")
+          line.sub(/<pushStream id="death"\/>.*?<popStream\/>/m, "\034GSw00003\r\n#{$1}\034GSw00004\r\n")
         end
 
         def translate_room(line)
