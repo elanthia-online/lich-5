@@ -178,6 +178,23 @@ RSpec.describe Lich::Common::Markup do
           .to eq("\034GSo\r\n[Town Square]\034GSp\r\n\r\n")
       end
 
+      it 'releases an element still open at a prompt, so later lines reach the frontend' do
+        # A quiet DownstreamHook dropped this inventory update's <popStream/>.
+        # Every later line is balanced, so without a release point the
+        # buffer would never close and the frontend would see nothing more.
+        expect(described_class.sf_to_wiz(%(<pushStream id='inv'/>Your worn items are:\r\n))).to be_nil
+        expect(described_class.sf_to_wiz(%(<prompt time="1">&gt;</prompt>\r\n))).to eq("Your worn items are:\r\n")
+        expect($sftowiz_multiline).to be_nil
+        expect(described_class.sf_to_wiz("The world grows blurry and indistinct.\r\n"))
+          .to eq("The world grows blurry and indistinct.\r\n")
+      end
+
+      it 'releases an unclosed style at a prompt' do
+        expect(described_class.sf_to_wiz(%(<style id="roomName" />[Town Square]\r\n))).to be_nil
+        described_class.sf_to_wiz(%(<prompt time="1">&gt;</prompt>\r\n))
+        expect(described_class.sf_to_wiz("plain\r\n")).to eq("plain\r\n")
+      end
+
       it 'bypasses the buffer when asked' do
         described_class.sf_to_wiz(%(<pushStream id="death"/>stuck))
         expect(described_class.sf_to_wiz("plain\r\n", bypass_multiline: true)).to eq("plain\r\n")

@@ -269,12 +269,20 @@ module Lich
 
         # Accumulate until both pushStream and style elements balance.
         # Returns nil while still buffering.
+        #
+        # A <prompt> releases the buffer even when it is still unbalanced. The
+        # game closes every stream and style before it prompts, so an element
+        # that is still open at a prompt was not split across reads: its
+        # closing tag is gone for good (a quiet DownstreamHook dropped it, for
+        # example). Holding on would keep every later line from the frontend
+        # for the rest of the session, because each one arrives balanced and
+        # the deficit never closes, and the buffer would grow without limit.
         def buffer_sf_multiline(line)
           if $sftowiz_multiline
             $sftowiz_multiline += line
             line = $sftowiz_multiline
           end
-          if unbalanced_stream?(line) || unbalanced_style?(line)
+          if (unbalanced_stream?(line) || unbalanced_style?(line)) && !line.include?('<prompt')
             $sftowiz_multiline = line
             return nil
           end
