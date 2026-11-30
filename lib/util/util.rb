@@ -142,7 +142,9 @@ module Lich
     #
     # With +hidden_streams+, stream tags are forwarded only when they keep
     # the frontend's nesting matched to what it has been shown. A hidden
-    # pushStream is never forwarded (its stream's text is hidden too) and is
+    # pushStream is never forwarded (normally its stream's text is hidden
+    # too; a capture that ends inside the stream, such as one with an
+    # :ignore end pattern, leaves the rest of it visible) and is
     # recorded instead; a hidden popStream that closes a recorded push is
     # dropped with it, and one that closes a push the frontend did see is
     # forwarded. So a reply hidden whole sends no stream tags at all, even
@@ -281,8 +283,8 @@ module Lich
     #   (nil: unchanged)
     # @param usexml [Boolean] match and return raw XML (true) or stripped text
     # @param quiet [Boolean] hide the reply, start through end line, from the
-    #   frontend (formatting and stream state tags on hidden lines are still
-    #   forwarded, so the frontend keeps its mono and stream state)
+    #   frontend (formatting tags on hidden lines are still forwarded, and
+    #   stream tags where needed to keep the frontend's stream nesting matched)
     # @param use_fput [Boolean] send with fput (true) or put
     # @return [CommandCapture]
     def self.capture_command(command, start_pattern, end_pattern = /<prompt/, include_end: true, timeout: 5, silent: nil, usexml: true, quiet: false, use_fput: true)
@@ -566,8 +568,8 @@ module Lich
     #   (nil: unchanged)
     # @param usexml [Boolean] match and return raw XML (true) or stripped text
     # @param quiet [Boolean] hide the reply, start through end line, from the
-    #   frontend (formatting and stream state tags on hidden lines are still
-    #   forwarded, so the frontend keeps its mono and stream state)
+    #   frontend (formatting tags on hidden lines are still forwarded, and
+    #   stream tags where needed to keep the frontend's stream nesting matched)
     # @param use_fput [Boolean] send with fput (true) or put
     # @return [Array<String>] the captured lines (partial or empty on timeout)
     def self.issue_command(command, start_pattern, end_pattern = /<prompt/, include_end: true, timeout: 5, silent: nil, usexml: true, quiet: false, use_fput: true)
