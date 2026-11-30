@@ -267,14 +267,28 @@ module Lich
           strip_simple(line)
         end
 
-        # Accumulate until both pushStream and style elements balance.
-        # Returns nil while still buffering.
+        # Accumulate until both pushStream and style elements balance, so an
+        # element split across reads is converted whole.
+        #
+        # A prompt is the recovery boundary for unmatched tags: a line holding
+        # a <prompt> is released even while unbalanced. The tags can stay
+        # unmatched for good -- a quiet DownstreamHook can drop a closer, and
+        # the server itself sometimes sends an extra pushStream (a captured
+        # room update carries two room pushes and one pop before its prompt).
+        # Without a release point every later line arrives balanced, the
+        # deficit never closes, nothing more reaches the frontend, and the
+        # buffer grows without limit.
+        #
+        # @param line [String] the next server line
+        # @return [String, nil] the held text plus this line, or nil while
+        #   waiting for a closing tag or a prompt
+        # @api private
         def buffer_sf_multiline(line)
           if $sftowiz_multiline
             $sftowiz_multiline += line
             line = $sftowiz_multiline
           end
-          if unbalanced_stream?(line) || unbalanced_style?(line)
+          if (unbalanced_stream?(line) || unbalanced_style?(line)) && !line.include?('<prompt')
             $sftowiz_multiline = line
             return nil
           end
