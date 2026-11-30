@@ -23,6 +23,12 @@ RSpec.describe Lich::Gemstone::Combat::Definitions::PatternGate do
       expect(described_class.longest_literal(/The sandstorms{1,2} lashes/)).to eq('The sandstorms')
     end
 
+    it "never takes a counted repeat's own digits as text" do
+      # everything but the repeat sits in a group: no literal is guaranteed
+      expect(described_class.longest_literal(/^\s{0,12}(?:Gritty gusts scour (?<target>.+?) raw!)/)).to be_nil
+      expect(described_class.longest_literal(/\d{2,3} points/)).to eq(' points')
+    end
+
     it 'ignores text inside optional groups (not guaranteed present)' do
       expect(described_class.longest_literal(/You(?: make a precise attempt)? jab (?<t>[^!]+)!/))
         .to eq(' jab ')

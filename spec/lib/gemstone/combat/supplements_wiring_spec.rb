@@ -297,6 +297,13 @@ RSpec.describe 'combat definition supplements wiring' do
       expect(defs::Attacks.running_round_line?('Gritty gusts scour a hive thrall raw!')).to be(true)
       expect(defs::Attacks.running_round_line?('You feel more refreshed.')).to be(false)
     end
+
+    it "passes a supplement whose longest run would otherwise be a counted repeat's digits" do
+      write("attacks:\n  - name: sandstorm\n    patterns: ['^\\s{0,12}(?:Gritty gusts scour (?<target>.+?) raw!)']\n")
+      supplements.reload_defs!
+      expect(defs::Attacks.running_round_line?('  Gritty gusts scour a hive thrall raw!')).to be(true)
+      expect(defs::Attacks.running_round_line?('You feel more refreshed.')).to be(false)
+    end
   end
 
   describe 'reload_defs! when a def file fails to load' do
