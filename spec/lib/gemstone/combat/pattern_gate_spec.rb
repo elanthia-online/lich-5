@@ -17,6 +17,18 @@ RSpec.describe Lich::Gemstone::Combat::Definitions::PatternGate do
         .to eq('You swing ')
     end
 
+    it 'trims a character a counted repeat with a minimum of zero makes optional' do
+      expect(described_class.longest_literal(/The sandstorms{0,1} lashes (?<target>.+?)!/)).to eq('The sandstorm')
+      expect(described_class.longest_literal(/The arrows{,1} fly/)).to eq('The arrow')
+      expect(described_class.longest_literal(/The sandstorms{1,2} lashes/)).to eq('The sandstorms')
+    end
+
+    it "never takes a counted repeat's own digits as text" do
+      # everything but the repeat sits in a group: no literal is guaranteed
+      expect(described_class.longest_literal(/^\s{0,12}(?:Gritty gusts scour (?<target>.+?) raw!)/)).to be_nil
+      expect(described_class.longest_literal(/\d{2,3} points/)).to eq(' points')
+    end
+
     it 'ignores text inside optional groups (not guaranteed present)' do
       expect(described_class.longest_literal(/You(?: make a precise attempt)? jab (?<t>[^!]+)!/))
         .to eq(' jab ')

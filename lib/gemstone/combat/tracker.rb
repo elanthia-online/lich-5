@@ -193,6 +193,9 @@ module Lich
             @settings[:enabled] = true # Force enabled in settings
             save_settings # Persist enabled state
             @reload_lock.synchronize { initialize_processor }
+            # Moves made while tracking was off were never seen: start the
+            # running spells and their room afresh (the new worker is idle).
+            Processor.forget_running_spells!
             add_downstream_hook
 
             respond "[Combat] Combat tracking enabled" if debug?
@@ -338,6 +341,7 @@ module Lich
             # has no "points of" - chunks holding
             # only these were dropped entirely
             '<pushBold/>',              # Creatures
+            "<nav rm=",                 # A move: forgets running spells
             '**',                       # Flares
             'AS:',                      # Attack rolls
             'swing', 'thrust', 'cast', 'gesture',
@@ -348,6 +352,18 @@ module Lich
 
           COMBAT_RESOLUTION_PATTERN = /\b(?:hit|miss|parr|block|dodge)\b/i.freeze
 
+          # The closing line of a sequence (a running spell, a volley, a
+          # multi-strike). It names no creature and carries no combat word,
+          # so a chunk holding only it was dropped and the spell ran its full
+          # window in the processor (GS4 logs 2026-11: 9 of 11 volley, 4 of 4
+          # Sandstorm, 4 of 8 Meteor Swarm closing chunks).
+          #
+          # @param line [String]
+          # @return [Boolean]
+          def closing_line?(line)
+            !Definitions::Sequences.parse_end(line).nil?
+          end
+
           # Check if line contains combat-relevant content
           #
           # Quick filter to avoid processing non-combat lines.
@@ -355,7 +371,9 @@ module Lich
           # @param line [String] Game line to check
           # @return [Boolean] true if line may contain combat events
           def combat_relevant?(line)
-            COMBAT_RELEVANT_PATTERN.match?(line) || COMBAT_RESOLUTION_PATTERN.match?(line)
+            COMBAT_RELEVANT_PATTERN.match?(line) || COMBAT_RESOLUTION_PATTERN.match?(line) ||
+              Definitions::Attacks.running_round_line?(line) || closing_line?(line) ||
+              Processor.cast_memory_line?(line)
           end
 
           # Update tracker settings
@@ -539,10 +557,20 @@ module Lich
                 # Substring checks are equivalent to the old backtracking regex
                 # for gating purposes and far cheaper per line.
                 # ...or an environmental / self-inflicted tick, which names no
-                # creature at all (frigid wind, thorn-bow recoil).
+                # creature at all (frigid wind, thorn-bow recoil), or a later
+                # round of a running spell that links none (a Sandstorm surge),
+                # or a move, which forgets the running spells even into an
+                # empty room (the processor finds no events there), or the line
+                # that ends a running spell, which often arrives alone ("The
+                # sandstorm blows itself out", "The air clears as the deadly
+                # volley of arrows abates.").
                 if chunk.any? { |line|
                   (line.include?('<pushBold/>') && line.include?('<a exist=')) ||
-                  Definitions::Attacks.attackerless_line?(line)
+                  Definitions::Attacks.attackerless_line?(line) ||
+                  Definitions::Attacks.running_round_line?(line) ||
+                  line.include?('<nav rm=') ||
+                  closing_line?(line) ||
+                  Processor.cast_memory_line?(line)
                 }
                   process(chunk, source: source) unless chunk.empty?
                   respond "[Combat] Processed chunk with creatures (#{chunk.size} lines)" if debug?

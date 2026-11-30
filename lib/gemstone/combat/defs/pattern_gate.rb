@@ -59,15 +59,22 @@ module Lich
             source = regex.source.dup
             source.gsub!(/\\[A-Za-z]/, "\x00")        # escape sequences (\d, \w, \b...)
             source.gsub!(/\[[^\]]*\]/, "\x00")        # character classes
+            # Counted repeats ({2}, {1,3}, {0,12}, {,2}): their digits are never
+            # input text. One with a minimum of zero makes what precedes it
+            # optional (\x02, trimmed below like ? and *); any other is a
+            # plain break (\x00).
+            source.gsub!(/\{(\d*)(?:,\d*)?\}/) { Regexp.last_match(1).to_i.zero? ? "\x02" : "\x00" }
             # Remove groups innermost-first so nested groups collapse cleanly
             nil while source.gsub!(/\((?:\?(?:<[a-zA-Z_]+>|:|=|!))?[^()]*\)/, "\x00")
             return nil if source.include?('|') # top-level alternation
-            fragments = source.split(/[\\(){}?*+.^$\x00]/)
-            # A fragment followed by ? or * in the original is optional; the
-            # split above already breaks on those metachars, but the char
-            # BEFORE ? belongs to the fragment - trim it to stay conservative.
+            fragments = source.split(/[\\(){}?*+.^$\x00\x02]/)
+            # A fragment followed by ?, * or a counted repeat with a minimum
+            # of zero ({0,1}, {,2}) in the original is optional; the split
+            # above already breaks on those metachars, but the char BEFORE
+            # the quantifier belongs to the fragment - trim it to stay
+            # conservative.
             longest = fragments.max_by(&:length).to_s
-            longest = longest[0..-2] if source =~ /#{Regexp.escape(longest)}[?*]/
+            longest = longest[0..-2] if source =~ /#{Regexp.escape(longest)}[?*\x02]/
             longest.empty? ? nil : longest
           end
 

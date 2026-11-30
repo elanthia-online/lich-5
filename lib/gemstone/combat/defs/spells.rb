@@ -50,6 +50,8 @@ module Lich
               /As (?<target>.+?) comes too close to a tendril of black mist, the mist suddenly expands into a large black cloud, which rapidly surrounds .+?, obliterating .+? from view\./,
               # Not present on GSWiki as of this writing - log-sourced only.
               /A shadowy figure briefly materializes behind (?<target>[^,]+), and a silent scream courses over .+? visage\./,
+              # a creature with no face (a golem) shudders instead
+              /A shadowy figure briefly materializes behind (?<target>[^,]+), and .+? silently shudders\./,
               /The ethereal barbed whip that lies loosely coiled around you uncoils at terrifying speed\. It snaps out toward (?<target>[^!]+)!/,
               /Suddenly, (?<target>.+?) tries to bolt away, but instead smashes into a wall of spectral force hidden within the shadows!/,
               /Divine will surges through you, and you command the scimitar to strike at (?<target>[^.]+)\./,
@@ -79,6 +81,27 @@ module Lich
               /Craggy debris explodes from the ground beneath (?<target>[^!]+)!/,
               /The earth cracks beneath (?<target>[^,]+), releasing a column of frigid air!/,
               /Icy stalagmites burst from the ground beneath (?<target>[^!]+)!/
+            ].freeze),
+            # Immolation (519): the later flare-up of a burning creature, 10
+            # seconds after the cast and every 10 after that while the flames
+            # last (GS4 logs 2026-11: 140 flare-ups over 660 casts). The cast
+            # itself is the gesture's own event.
+            AttackDef.new(:immolation, [/The flames surrounding (?<target>.+?) flare up violently\.\.\./].freeze),
+            # Sandstorm (914), one line per creature. A damage round prints the
+            # creature's name as plain text; a miss may carry a link (GS4 logs
+            # 2026-11: ~55k each of buffets and scours, ~5k misses).
+            AttackDef.new(:sandstorm, [
+              /The sandstorm (?:buffets|scours) (?<target>.+?) with (?:violent, swirling winds|a blast of sand)!/,
+              /The sandstorm whips around (?<target>.+?), but finds no purchase\./
+            ].freeze),
+            # Meteor Swarm (525), one line per creature hit, linked. The inline
+            # "dealing N damage" and the "... N points of damage!" line that
+            # follows are both dealt (the creature's health drops by each;
+            # GS4 log 2026-11-28: 613 -> 570 -> 550 for "dealing 43" then 20).
+            # Only the indoor "Blazing" wording is captured so far; the lead
+            # word is left open for the outdoor and evoked (ice) forms.
+            AttackDef.new(:meteor_swarm, [
+              /\b[A-Z][a-z-]*(?: [a-z-]+)* meteorite fragments crash down onto (?<target>.+?), dealing \d+ damage!/
             ].freeze),
             # Sphere descriptors are multi-word ("icy blue", "snapping and
             # crackling"), hence .+? rather than \w+ (round-12 generic table:

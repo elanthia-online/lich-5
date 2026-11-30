@@ -45,6 +45,8 @@ module Lich
               /The spray of arrows leaves (?<target>.+?) unscathed and undeterred./,
               # 610 tangleweed: "vine" (tangle) or "briar" (Ojandhaart form)
               /The .+? (?:vine|briar)#{MK_POST} (?:lashes out at|grabs at) (?<target>.+?),? (?:but is unable to grasp|unable to find a purchase)/,
+              # 914 Sandstorm's miss, the same line as its round (linked or not)
+              /The sandstorm whips around (?<target>.+?), but finds no purchase./,
               /Your strike misses its mark./,
               /(?<attacker>.+?) whacks your legs to no effect./,
               /You whack (?<target>.+?'s)#{MK_POST} legs futilely./,
