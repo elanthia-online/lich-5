@@ -1041,6 +1041,9 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
 
     it 'names a missed first volley arrow :volley and roots the round on it (hunt log 21:03:43)' do
       lines = File.readlines(File.join(__dir__, '../../../fixtures/volley_miss_first.txt'), chomp: true)
+      # the fixture is a later round: our bow-raise came in an earlier chunk
+      described_class.parse_events(['Raising your ruic longbow high, you loose arrow after arrow as fast as you can, ' \
+                                    'filling the sky with a volley of deadly projectiles!'])
       events = described_class.parse_events(lines)
       expect(events.map { |e| e[:name] }.uniq).to eq([:volley])
       miss = events.first

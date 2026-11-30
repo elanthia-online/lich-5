@@ -65,7 +65,8 @@ module Lich
         # caster and arrive in later chunks, so whose spell it is has to be
         # remembered from its opening (see spell_opened / running_spells).
         # The value is how many seconds an opening stays its caster's: the
-        # spell's own rounds plus 2 for a late chunk.
+        # spell's own rounds plus 2 for a late chunk, except where the entry
+        # below says otherwise.
         #   earthen_fury: erupts at the cast and every 2 seconds for the next
         #     10 (six cycles), on the one creature its opening line links.
         #   sandstorm: strikes at the cast and twice more, 3 and 6 seconds
@@ -75,13 +76,76 @@ module Lich
         #   meteor_swarm: cycles every 3 seconds from 3 seconds after the
         #     cast, 2 to 10 of them (GS4 release notes, 2026-11), so up to 30
         #     seconds; the closing line ends it sooner. Keyed by caster.
-        # Every running spell is forgotten when we change rooms: none of our
-        # spells strikes a room we have left, and whatever strikes the new
-        # room is not ours.
-        RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32 }.freeze
+        #   divine_wrath: one round at the cast and two more 6 seconds apart,
+        #     on the whole room, while the cleric stays in it; a nearby
+        #     cleric's closing line ends theirs sooner. Keyed by caster.
+        #   immolation: the creature the cast sets burning flares up 10
+        #     seconds later (9 to 11) and every 10 after that while the flames
+        #     last, up to six times in the logs; each flare-up renews the
+        #     entry, and the die-down line ends it. Keyed by creature.
+        #   tangleweed: the vine lashes in the chunk it sprouts in and every
+        #     8 seconds after, for as long as two and a half minutes. Keyed
+        #     by the vine's own id, which every line of it links, so an entry
+        #     can outlive a move and a long silence (its lashes at an empty
+        #     room never reach the processor): 300 seconds from its last lash.
+        #   tangleweed_prep, tangleweed_cast, bare_gesture: not spells but
+        #     what is remembered until a vine sprouts (see weed_sprouted): our
+        #     preparation until it is cast, and a cast or a nearby player's
+        #     bare gesture for the 3 seconds a sprout follows it in.
+        #   volley: four rounds on the whole room, the first with the
+        #     bow-raise and the rest about 4 seconds apart (3 to 5), the last
+        #     up to 14 seconds after it; the closing line ends it sooner.
+        #     Keyed by archer.
+        # A running spell is forgotten when we change rooms: none of these
+        # strikes a room we have left, and whatever strikes the new room is
+        # not ours. Two things are kept: a vine, which is known by its id
+        # wherever it is met again, and our Tangleweed preparation, which we
+        # carry with us until it is cast.
+        RUNNING_SPELL_SECONDS = { earthen_fury: 12, sandstorm: 22, meteor_swarm: 32, divine_wrath: 14, volley: 16,
+                                  immolation: 12, tangleweed: 300, tangleweed_prep: 600, tangleweed_cast: 3,
+                                  bare_gesture: 3 }.freeze
+
+        # Tangleweed (610). The vine's name is the caster's own choice, so
+        # only the fixed words around it are matched, and the vine is told
+        # apart by the id its link carries.
+        WEED_SPROUT = /<a exist="(?<id>\d+)"[^>]*>[^<]*<\/a>[^<]* suddenly sprouts from the ground/.freeze
+        WEED_LASH = %r{The <a exist="(?<id>\d+)"[^>]*>[^<]*</a> (?:lashes out|grabs at)}.freeze
+        WEED_END = /<a exist="(?<id>\d+)"[^>]*>[^<]*<\/a> suddenly stops moving, drops to the ground, and dissolves away/.freeze
+        # The vine feeding its owner the strength it leached: the only lines
+        # of a vine that say whose it is.
+        WEED_FEEDS_US = /Strength surges into you from your |The vigor of your .+? surges through you|Thin tendrils of .+? twine around you|A runner from your .+? brushes against you/.freeze
+        WEED_FEEDS_THEM = /\A(?:A .+? runner brushes against|Thin tendrils of .+? briefly twine around|Translucent echoes of the .+? writhe around) (?<owner>[A-Z][a-z]+)\b/.freeze
+        # Our own preparation of a spell. The game opens the line with the
+        # spell's name in a tag of its own, whatever the words after it: the
+        # standard ones, a profession's, or a message the player chose.
+        OWN_PREPARE_TAG = '<spell exist='
+        OWN_PREPARE = %r{<spell exist=['"]spell['"]>(?<spell>[^<]*)</spell>}.freeze
+        OWN_CAST_DONE = 'Cast Roundtime'
+
+        # What a move to another room does not forget (see RUNNING_SPELL_SECONDS).
+        KEPT_ACROSS_A_MOVE = %i[tangleweed tangleweed_prep].freeze
+
+        # Late strikes of something cast earlier, ours or a nearby player's,
+        # which an assault in progress is not ended by: the running-spell
+        # rounds, and a vine's lash. The lash is not among those rounds
+        # because the tracker's chunk gate shares their list, and a vine
+        # lashing at a player links no creature: on that list it would let
+        # through chunks the gate drops today.
+        LATE_STRIKES_OFF_THE_LIST = %i[tangleweed].freeze
 
         # Running spells that fill the room, keyed by caster (see caster_owner).
         ROOM_SPELLS = %i[sandstorm meteor_swarm].freeze
+
+        # Divine Wrath's bracket: the caster's own opening (the deity's name
+        # follows), and the line a nearby cleric's spell ends with.
+        WRATH_OWN_OPENING = 'you pour your soul into an appeal to'
+        WRATH_CLOSING = /\A(?<caster>[A-Z][a-z]+)'s gaze refocuses again/.freeze
+
+        # Volley's bow-raise, ours and a nearby archer's. It is the only line
+        # of a volley that says whose it is; the rounds and the closing line
+        # name nobody.
+        VOLLEY_OWN_OPENING = /Raising your .+? high, you loose arrow after arrow/.freeze
+        VOLLEY_THEIR_OPENING = /Raising \S+ .+? high, (?<archer>[A-Z][a-z]+) looses? arrow after arrow/.freeze
 
         # The room a <nav> line moves us to.
         NAV_ROOM_PATTERN = /<nav rm=['"](\d+)['"]/.freeze
@@ -414,6 +478,12 @@ module Lich
           chunk_at = (lines.reverse_each.lazy.filter_map { |l| l[PROMPT_TIME_PATTERN, 1] }.first || Time.now).to_f
           # Whose gesture came last in this chunk: :self, a player's name, nil.
           last_caster = nil
+          # Whose Divine Wrath cast this chunk's rounds follow (see wrath_owner).
+          wrath_caster = nil
+          # Whose bow-raise this chunk's volley rounds follow (see volley_owner).
+          volley_archer = nil
+          # The vine that lashed last in this chunk, and its events so far.
+          chunk_weed = nil
           events = []
           # Identity-guarded push: an event RESUMED after an inbound
           # interruption (see interrupted_own) was already saved once.
@@ -465,6 +535,17 @@ module Lich
           current_event = nil
           parse_state = :seeking_attack
           current_target = nil
+          # One volley's arrows are not the next one's: an event still open
+          # when a volley closes or another opens would take the new volley's
+          # first miss on its creature.
+          end_volley_event = lambda do
+            next unless current_event && current_event[:name] == :volley
+
+            save_event.call(current_event) if event_savable?(current_event, include_attack_events: include_attack_events)
+            current_event = nil
+            current_target = nil
+            parse_state = :seeking_attack
+          end
 
           # Flare state (all chunk-local; see defs/flares.rb):
           #   flare_ctx     - the flare whose damage/crit lines are arriving
@@ -595,9 +676,10 @@ module Lich
 
           lines.each_with_index do |line, index|
             next if line.strip.empty?
-            # A new room: forget the running spells (see RUNNING_SPELL_SECONDS).
+            # A new room: forget the running spells, all but a vine and our
+            # own Tangleweed preparation (see RUNNING_SPELL_SECONDS).
             if (room = line[NAV_ROOM_PATTERN, 1])
-              @running_spells.clear if @running_room && @running_room != room
+              @running_spells.delete_if { |(spell, _), _| !KEPT_ACROSS_A_MOVE.include?(spell) } if @running_room && @running_room != room
               @running_room = room
             end
             # Room-window components (objs/players) are full of bold creature
@@ -912,10 +994,71 @@ module Lich
               active_sequence = nil if active_sequence == seq_end
               @running_spells.delete([:earthen_fury, line_target[:id]]) if seq_end == :earthen_fury && line_target
               @running_spells.delete_if { |(spell, _), _| spell == seq_end } if ROOM_SPELLS.include?(seq_end)
+              # Volley's closing line names nobody: it ends the volley that
+              # opened first, among those still running.
+              if seq_end == :volley
+                running_spells(:volley, chunk_at)
+                oldest = @running_spells.select { |(spell, _), _| spell == :volley }.min_by { |_, s| s[:at] }
+                @running_spells.delete(oldest.first) if oldest
+                volley_archer = nil
+                end_volley_event.call
+              end
               if active_spawn && seq_end == active_spawn[:sequence]
                 respond "[Combat] Spawn sequence ended: #{active_spawn[:sequence]}" if Tracker.debug?(:verbose)
                 active_spawn = nil
               end
+            end
+
+            # Tangleweed. Our own cast is remembered from its preparation
+            # and its roundtime line (an evoked one prints no gesture); the
+            # vine sprouts a chunk or more later.
+            if line.include?(OWN_PREPARE_TAG) && (prepared = OWN_PREPARE.match(line))
+              @running_spells.delete(%i[tangleweed_prep self])
+              spell_opened(:tangleweed_prep, :self, :self, chunk_at) if prepared[:spell] == 'Tangleweed'
+            elsif line.include?(OWN_CAST_DONE)
+              spell_opened(:tangleweed_cast, :self, :self, chunk_at) if @running_spells.delete(%i[tangleweed_prep self])
+            elsif (weed = WEED_SPROUT.match(line))
+              weed_sprouted(weed[:id], chunk_at)
+            elsif (weed = WEED_END.match(line))
+              @running_spells.delete([:tangleweed, weed[:id]])
+            elsif chunk_weed && (line.include?(' you') || line.include?(' around ') || line.include?(' against '))
+              fed = line.gsub(Parser::TAG_PATTERN, '')
+              owner = if WEED_FEEDS_US.match?(fed) then :self
+                      elsif (them = WEED_FEEDS_THEM.match(fed)) then them[:owner]
+                      end
+              weed_owned(chunk_weed, owner, chunk_at, [*events, current_event].compact) if owner
+            end
+
+            # Immolation: the burst sets its creature burning for the caster
+            # whose gesture it follows; the die-down line puts it out.
+            if line_target && line_target[:id]
+              if line.include?('bursts into flame causing')
+                spell_opened(:immolation, line_target[:id], last_caster, chunk_at, line_target)
+              elsif line.include?('quickly die down')
+                @running_spells.delete([:immolation, line_target[:id]])
+              end
+            end
+
+            # Volley: the bow-raise says whose the rounds that follow are.
+            if line.include?('arrow after arrow')
+              raise_line = line.gsub(Parser::TAG_PATTERN, '')
+              raised = if VOLLEY_OWN_OPENING.match?(raise_line) then :self
+                       elsif (archer = VOLLEY_THEIR_OPENING.match(raise_line)) then archer[:archer]
+                       end
+              if raised
+                spell_opened(:volley, raised, raised, chunk_at)
+                volley_archer = raised
+                end_volley_event.call
+              end
+            end
+
+            # Divine Wrath: our own opening makes its rounds ours; a nearby
+            # cleric's closing line ends theirs.
+            if line.include?(WRATH_OWN_OPENING)
+              spell_opened(:divine_wrath, :self, :self, chunk_at)
+            elsif line.include?('gaze refocuses again') &&
+                  (wrath_end = WRATH_CLOSING.match(line.gsub(Parser::TAG_PATTERN, '')))
+              @running_spells.delete([:divine_wrath, wrath_end[:caster]])
             end
 
             # Assault brackets (single-target multi-round attacks: flurry,
@@ -959,7 +1102,7 @@ module Lich
                                   end))
             if line_target && !line_redirect && parse_state != :seeking_attack && !flare_owned_target &&
                !(current_event && (current_event[:inbound] || current_event[:foreign_target] ||
-                                   current_event[:foreign_caster]))
+                                   (current_event[:foreign_caster] && current_event[:name] != :volley)))
               # Check if this is a real target switch (different creature)
               if current_target && current_target[:id] != line_target[:id]
                 # Save previous event if it has data
@@ -977,8 +1120,11 @@ module Lich
                   target: line_target,
                   weapon: current_event && current_event[:weapon],
                   parent: current_event && current_event[:parent],
-                  # The same attack on another target is as much nobody's.
+                  # The same attack on another target is as much nobody's,
+                  # or as much a nearby archer's (a volley arrow that missed
+                  # after one that hit).
                   unowned: current_event && current_event[:unowned],
+                  foreign_caster: current_event && current_event[:foreign_caster],
                   # Same attack, another AoE target: it sits at the SAME point
                   # in the spawn tree as the event it split from, so it carries
                   # the same lineage. root_ref resolves to a real event below.
@@ -1212,6 +1358,13 @@ module Lich
                       attack_kind: pending_ambush && pending_ambush[:kind],
                       resolutions: pending_resolutions
                     }
+                    # A missed volley arrow is as much its archer's as one
+                    # that hit (see RUNNING_SPELL_SECONDS).
+                    if round_name == :volley
+                      archer = volley_owner(volley_archer, chunk_at)[:owner]
+                      current_event[:foreign_caster] = true if archer && archer != :self
+                      current_event[:unowned] = true if archer.nil?
+                    end
                     if round_name
                       # lineage as the attack branch would stamp it: first own
                       # event of the blob roots the tree, later ones point at it
@@ -1305,6 +1458,25 @@ module Lich
               #     the next action, not this cast's effect.
               superseded_cast = nil
               superseded_source = nil
+              # Whose gesture this line is the result of: :self, a nearby
+              # player's name, nil when it follows no gesture. The gesture's
+              # own event is still open and has resolved nothing itself (a
+              # flare held over from an earlier chunk may sit on it, so this
+              # is looser than bare_cast?). A gesture of ours held over from
+              # the previous chunk is not one: what it resulted in, if
+              # anything, this chunk says on a line of its own, and a nearby
+              # player's round arriving after it is not ours.
+              cast_by = nil
+              if current_event && current_event[:name] == :cast && current_event[:_attack_born] &&
+                 !current_event[:_held] &&
+                 current_event[:hits].empty? && current_event[:outcomes].empty?
+                cast_by = if current_event[:foreign_caster]
+                            current_event[:attacker] && current_event[:attacker][:name]
+                          elsif !current_event[:inbound] && !current_event[:foreign_target]
+                            :self
+                          end
+              end
+              wrath_caster = nil if attack[:name] == :cast
               if bare_cast?(current_event) &&
                  (attack[:attacker].nil? ||
                   (current_event[:attacker] && attack[:attacker][:name] == current_event[:attacker][:name])) &&
@@ -1397,6 +1569,16 @@ module Lich
                           fury_owner(attack[:target_name], chunk_at)
                         elsif ROOM_SPELLS.include?(attack[:name])
                           caster_owner(attack[:name], chunk_at)
+                        elsif attack[:name] == :divine_wrath && attack[:attacker].nil? && !our_2p
+                          wrath_caster = cast_by if cast_by
+                          wrath_owner(wrath_caster, chunk_at)
+                        elsif attack[:name] == :volley
+                          volley_owner(volley_archer, chunk_at)
+                        elsif attack[:name] == :immolation
+                          burn_owner(attack[:target], chunk_at)
+                        elsif attack[:name] == :tangleweed && (weed = WEED_LASH.match(line))
+                          chunk_weed = weed[:id]
+                          weed_owner(chunk_weed, chunk_at)
                         end
               eff_foreign = (running[:owner] != :self && !running[:owner].nil?) || nil if running
 
@@ -1428,6 +1610,8 @@ module Lich
                 # inside a nearby player's AoE is theirs even though its own
                 # line named nobody.
                 foreign_caster: eff_foreign,
+                # the vine a tangleweed lash came from (see weed_owned)
+                _weed: running && running[:weed],
                 # A DoT/effect TICK line (pestilence boils, web ensnare) that
                 # named the victim but no caster, arriving with no owning cast
                 # of that spell in this blob. Its damage still applies to the
@@ -1616,11 +1800,12 @@ module Lich
                 elsif current_event[:attacker].nil? &&
                       !%i[unknown companion].include?(current_event[:name]) &&
                       !Definitions::Attacks::RUNNING_SPELL_ROUNDS.include?(current_event[:name]) &&
+                      !LATE_STRIKES_OFF_THE_LIST.include?(current_event[:name]) &&
                       !current_event[:_released]
-                  # A running spell's round (Earthen Fury, Sandstorm, Meteor
-                  # Swarm) is a late strike of an earlier cast, ours or a
-                  # nearby caster's, not a new attack of ours: it leaves the
-                  # bracket alone.
+                  # A running spell's round (RUNNING_SPELL_ROUNDS) or a vine's
+                  # lash is a late strike of an earlier cast, ours or a nearby
+                  # caster's, not a new attack of ours: it leaves the bracket
+                  # alone.
                   #
                   # Only OUR OWN attacks are impossible mid-assault. A third
                   # party's are normal and must not disturb the bracket:
@@ -1863,6 +2048,12 @@ module Lich
           # recorded without its via: :cast). Hold it for ONE chunk; the next
           # parse re-opens it (see the top of this method) and either
           # supersedes it or emits it as it stands.
+          # A nearby player's gesture that resolved nothing in its own chunk
+          # is a cast whose result comes later, as a vine's sprouting does.
+          if bare_cast?(current_event) && current_event[:foreign_caster] && current_event[:attacker]
+            caster = current_event[:attacker][:name]
+            spell_opened(:bare_gesture, caster, caster, chunk_at)
+          end
           if bare_cast?(current_event) && !current_event[:_held] && current_event[:attacker].nil?
             @held_cast = current_event
           elsif event_savable?(current_event, include_attack_events: include_attack_events)
@@ -2566,6 +2757,145 @@ module Lich
         def caster_owner(name, at)
           owners = running_spells(name, at).map { |s| s[:owner] }.uniq
           { owner: owners.size == 1 ? owners.first : nil, target: nil }
+        end
+
+        # Whose Divine Wrath a round is. The rounds name no caster and fall
+        # on the whole room, so the spell is keyed by caster. A round that is
+        # the result of a gesture (it follows the gesture with no other
+        # attack between) is that caster's cast, and opens or renews their
+        # spell; so are the other creatures' rounds after it in the chunk.
+        # A round that follows no gesture is a later round: ours when ours is
+        # running, since nothing on the line tells ours from a nearby
+        # cleric's; else the one nearby cleric's; else a nearby player's,
+        # whichever; nobody's when none is running.
+        #
+        # @param caster [Symbol, String, nil] :self or the player whose
+        #   gesture this chunk's rounds follow
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | :foreign | nil, target: nil}
+        def wrath_owner(caster, at)
+          if caster
+            spell_opened(:divine_wrath, caster, caster, at)
+            return { owner: caster, target: nil }
+          end
+          shared_owner(:divine_wrath, at)
+        end
+
+        # Whether a line must reach the processor only because a later
+        # sprout's owner is read from it: our own preparation and roundtime
+        # lines, and the sprout itself (its first lash may find no creature).
+        # The tracker's chunk gates ask this.
+        #
+        # @param line [String]
+        # @return [Boolean]
+        def cast_memory_line?(line)
+          line.include?(OWN_PREPARE_TAG) || line.include?(OWN_CAST_DONE) || line.include?('suddenly sprouts from the ground')
+        end
+
+        # A vine sprouted: whose is it? Ours when our own Tangleweed cast
+        # finished in the last few seconds. Else the nearby player whose
+        # gesture last resolved nothing in its own chunk, which is how a
+        # Tangleweed cast looks from beside it. Else nobody's, until the
+        # vine feeds its owner (see weed_owned).
+        #
+        # @param weed [String] the vine's id
+        # @param at [Float] the chunk's time
+        # @return [void]
+        def weed_sprouted(weed, at)
+          gestures = running_spells(:bare_gesture, at)
+          owner = if @running_spells.delete(%i[tangleweed_cast self])
+                    :self
+                  elsif (last = gestures.max_by { |s| s[:at] })
+                    @running_spells.delete([:bare_gesture, last[:owner]])
+                    last[:owner]
+                  end
+          spell_opened(:tangleweed, weed, owner, at)
+        end
+
+        # Whose vine a lash is from, renewing the vine's entry.
+        #
+        # @param weed [String] the vine's id
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | nil, target: nil, weed: String}
+        def weed_owner(weed, at)
+          running_spells(:tangleweed, at)
+          vine = @running_spells[[:tangleweed, weed]]
+          vine[:at] = at if vine
+          { owner: vine && vine[:owner], target: nil, weed: weed }
+        end
+
+        # A vine fed its owner: that settles whose it is, for its lashes
+        # already parsed in this chunk as well as those to come.
+        #
+        # @param weed [String] the vine's id
+        # @param owner [Symbol, String] :self or the player it fed
+        # @param at [Float] the chunk's time
+        # @param chunk_events [Array<Hash>] this chunk's events so far
+        # @return [void]
+        def weed_owned(weed, owner, at, chunk_events)
+          spell_opened(:tangleweed, weed, owner, at)
+          chunk_events.each do |event|
+            next unless event[:_weed] == weed
+
+            event[:unowned] = nil
+            event[:foreign_caster] = owner == :self ? nil : true
+          end
+        end
+
+        # Whose Immolation a flare-up is: whoever set that creature burning.
+        # The flames last as long as they keep flaring, so a flare-up renews
+        # the entry; one on a creature nobody was seen to set burning is
+        # nobody's.
+        #
+        # @param target [Hash, nil] the creature the flare-up line links
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | nil, target: Hash | nil}
+        def burn_owner(target, at)
+          running_spells(:immolation, at)
+          burning = target && target[:id] && @running_spells[[:immolation, target[:id]]]
+          return { owner: nil, target: nil } unless burning
+
+          burning[:at] = at
+          { owner: burning[:owner], target: burning[:target] }
+        end
+
+        # Whose Volley a round is. The bow-raise is the only line that names
+        # the archer, so rounds after one in its own chunk are that archer's;
+        # a round in a later chunk falls back to the volleys still running.
+        # A round with none running is of a volley whose bow-raise we never
+        # saw (it was falling when we walked in): it is put on record under
+        # nobody's name, so that its closing line ends it and not a volley
+        # of ours raised while it still falls.
+        #
+        # @param archer [Symbol, String, nil] :self or the player whose
+        #   bow-raise this chunk's rounds follow
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | :foreign | nil, target: nil}
+        def volley_owner(archer, at)
+          return { owner: archer, target: nil } if archer
+
+          spell_opened(:volley, :unseen, nil, at) if running_spells(:volley, at).empty?
+          shared_owner(:volley, at)
+        end
+
+        # Whose round of a caster-keyed spell this is when every caster's
+        # opening is known (Divine Wrath, Volley) but neither the round nor
+        # its chunk names one: ours when ours is running, since nothing on
+        # the line tells ours from a nearby player's; else the one nearby
+        # player's; else a nearby player's, whichever; nobody's when none is
+        # running.
+        #
+        # @param name [Symbol] a RUNNING_SPELL_SECONDS key
+        # @param at [Float] the chunk's time
+        # @return [Hash] {owner: :self | String | :foreign | nil, target: nil}
+        def shared_owner(name, at)
+          live = running_spells(name, at)
+          owner = if live.empty? then nil
+                  elsif live.any? { |s| s[:owner] == :self } then :self
+                  else
+                    live.size == 1 ? live.first[:owner] : :foreign
+                  end
+          { owner: owner, target: nil }
         end
 
         # The room's creature an unlinked target name refers to, when exactly

@@ -50,6 +50,8 @@ module Lich
               /As (?<target>.+?) comes too close to a tendril of black mist, the mist suddenly expands into a large black cloud, which rapidly surrounds .+?, obliterating .+? from view\./,
               # Not present on GSWiki as of this writing - log-sourced only.
               /A shadowy figure briefly materializes behind (?<target>[^,]+), and a silent scream courses over .+? visage\./,
+              # a creature with no face (a golem) shudders instead
+              /A shadowy figure briefly materializes behind (?<target>[^,]+), and .+? silently shudders\./,
               /The ethereal barbed whip that lies loosely coiled around you uncoils at terrifying speed\. It snaps out toward (?<target>[^!]+)!/,
               /Suddenly, (?<target>.+?) tries to bolt away, but instead smashes into a wall of spectral force hidden within the shadows!/,
               /Divine will surges through you, and you command the scimitar to strike at (?<target>[^.]+)\./,
@@ -80,6 +82,11 @@ module Lich
               /The earth cracks beneath (?<target>[^,]+), releasing a column of frigid air!/,
               /Icy stalagmites burst from the ground beneath (?<target>[^!]+)!/
             ].freeze),
+            # Immolation (519): the later flare-up of a burning creature, 10
+            # seconds after the cast and every 10 after that while the flames
+            # last (GS4 logs 2026-11: 140 flare-ups over 660 casts). The cast
+            # itself is the gesture's own event.
+            AttackDef.new(:immolation, [/The flames surrounding (?<target>.+?) flare up violently\.\.\./].freeze),
             # Sandstorm (914), one line per creature. A damage round prints the
             # creature's name as plain text; a miss may carry a link (GS4 logs
             # 2026-11: ~55k each of buffets and scours, ~5k misses).

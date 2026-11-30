@@ -1,0 +1,189 @@
+# frozen_string_literal: true
+
+require_relative '../../../spec_helper'
+require 'gemstone/combat/parser'
+require 'gemstone/combat/processor'
+
+# Whose Tangleweed (610) a lash is. The vine sprouts a chunk or more after
+# its cast, lashes every 8 seconds for minutes, and no line of it but the
+# one that feeds its owner says whose it is; its name is the caster's own
+# choice. Lines are from GS4 logs, the players' names replaced.
+RSpec.describe Lich::Gemstone::Combat::Processor do
+  before do
+    stub_const('Lich::Gemstone::Combat::Tracker', Module.new)
+    allow(Lich::Gemstone::Combat::Tracker).to receive(:settings).and_return(
+      track_statuses: false, track_ucs: false, emit_attacks: true, track_damage: true, track_wounds: false
+    )
+    allow(Lich::Gemstone::Combat::Tracker).to receive(:debug?).and_return(false)
+    stub_const('Lich::Common::Events', Module.new)
+    allow(Lich::Common::Events).to receive(:emit)
+    allow(Lich::Common::Events).to receive(:any_for?).with('combat.attack').and_return(false)
+    %i[@death_watch @death_announced @held_cast @held_pre_flares @deferred_emits @running_spells @spell_victims_dead @running_room].each do |iv|
+      described_class.instance_variable_set(iv, nil)
+    end
+  end
+
+  def bolded(id, noun, name, article = 'a') = %(<pushBold/>#{article} <a exist="#{id}" noun="#{noun}">#{name}</a><popBold/>)
+  def prompt(t) = %(<prompt time="#{t}">&gt;</prompt>)
+  def events(lines) = described_class.parse_events(lines, include_attack_events: true)
+  def whose(e) = e[:foreign_caster] ? :theirs : (e[:unowned] ? :nobodys : :ours)
+  def lashes(lines) = events(lines).select { |e| e[:name] == :tangleweed }.map { |e| [e[:target][:id], e[:hits].sum { |h| h[:damage] }, whose(e)] }
+
+  let(:berserker) { bolded(248_660_560, 'berserker', 'tattooed gigas berserker') }
+  let(:her) { '<pushBold/><a exist="248660560" noun="berserker">her</a><popBold/>' }
+  let(:ranger) { '<a exist="-10000001" noun="Ranger">Ranger</a>' }
+  let(:wizard) { '<a exist="-10000002" noun="Wizard">Wizard</a>' }
+
+  def sprout(id, noun = 'briar', name = 'violently lashing emerald briar')
+    %(A <a exist="#{id}" noun="#{noun}">#{name}</a> bestrewn with unnaturally sharp spikes suddenly sprouts from the ground and begins to thrash about violently!)
+  end
+
+  def lash(id, noun = 'briar', name = 'lashing emerald briar')
+    ['[SMR result: 306 (Open d100: 169, Bonus: 38)]',
+     %(The <a exist="#{id}" noun="#{noun}">#{name}</a> lashes out violently at #{berserker}, dragging #{her} to the ground!),
+     '   ... 25 points of damage!',
+     '   Solid leg grapple, pulls muscles to their limits!']
+  end
+
+  let(:our_prepare) { "<spell exist='spell'>Tangleweed</spell>A haze of black mist gathers around you as you prepare Tangleweed..." }
+  let(:feeds_us) { 'A runner from your <a exist="248666702" noun="briar">briar</a> brushes against you and you feel strengthened by the contact.' }
+  let(:feeds_them) do
+    'A <a exist="248666702" noun="briar">briar</a> runner brushes against <a exist="-10000001" noun="Ranger">Ranger</a> ' \
+      'and <a exist="-10000001" noun="Ranger">he</a> appears strengthened by the contact.'
+  end
+  let(:their_gesture) { "#{ranger} gestures at #{berserker}." }
+  let(:hit) { [[248_660_560, 25]] }
+
+  # An evoked cast prints no gesture: preparation, roundtime, then the sprout.
+  def our_cast(at)
+    events([our_prepare, 'Your spell is ready.', prompt(at)])
+    events(['Cast Roundtime 1 Second.', prompt(at)])
+  end
+
+  it 'makes the vine that sprouts after our own cast ours, and its lashes minutes later (real lines)' do
+    our_cast(100)
+    first = lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])
+    later = lashes([*lash(248_666_702), prompt(245)])
+    expect([first, later]).to eq([hit.map { |e| [*e, :ours] }] * 2)
+  end
+
+  # The spell's tag opens every preparation line, so the words after it do
+  # not matter: the standard ones (PREP PHRASES OFF), and a message of the
+  # player's own that never names the spell (these words are made up).
+  ["<spell exist='spell'>Tangleweed</spell>You gesture while calling upon the lesser spirits to aid you with the Tangleweed spell...",
+   "<spell exist='spell'>Tangleweed</spell>You murmur to the roots beneath your feet, coaxing them toward the surface..."].each do |prepare|
+    it "makes the vine ours whatever our preparation's words: #{prepare[39, 30]}..." do
+      events([prepare, 'Your spell is ready.', prompt(100)])
+      events(['Cast Roundtime 1 Second.', prompt(100)])
+      expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :ours] })
+    end
+  end
+
+  it 'does not take a line that only says the words for a preparation of ours' do
+    events(['A haze of black mist gathers around Ranger as you prepare Tangleweed...', prompt(100)])
+    events(['Cast Roundtime 1 Second.', prompt(100)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
+  it 'keeps our preparation when we move before casting it' do
+    events(["<nav rm='7503309'/>", prompt(99)])
+    events([our_prepare, 'Your spell is ready.', prompt(100)])
+    events(["<nav rm='7503310'/>", prompt(102)])
+    events(['Cast Roundtime 1 Second.', prompt(103)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(104)])).to eq(hit.map { |e| [*e, :ours] })
+  end
+
+  it 'still knows the sprout is ours when other chunks come between the cast and it' do
+    our_cast(100)
+    events(["#{wizard} brings a hand up to <a exist=\"-10000002\" noun=\"Wizard\">his</a> lips and forms a sign.", prompt(100)])
+    events(['You feel more refreshed.', prompt(101)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :ours] })
+  end
+
+  it "makes the vine that sprouts after a nearby player's bare gesture theirs (real lines)" do
+    events([their_gesture, prompt(100)])
+    first = lashes([sprout(248_666_702), *lash(248_666_702), prompt(100)])
+    later = lashes([*lash(248_666_702), prompt(108)])
+    expect([first, later]).to eq([hit.map { |e| [*e, :theirs] }] * 2)
+  end
+
+  it "does not take a gesture that carried its own spell for the vine's cast" do
+    warded = ["#{wizard} gestures at #{berserker}.",
+              "#{bolded(248_660_560, 'berserker', 'tattooed gigas berserker', 'A')} is suddenly surrounded by a circle of flickering flames.",
+              '  CS: +466 - TD: +426 + CvA: +25 + d100: +12 == +77', '  Warded off!']
+    events([*warded, prompt(100)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(100)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
+  it 'does not make a sprout ours after a cast of some other spell' do
+    events(["<spell exist='spell'>Camouflage</spell>A haze of black mist gathers around you as you prepare Camouflage...", prompt(100)])
+    events(['Cast Roundtime 3 Seconds.', prompt(100)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
+  it 'lets one preparation cover one cast' do
+    our_cast(100)
+    events([sprout(248_666_702), *lash(248_666_702), prompt(101)])
+    events(['Cast Roundtime 3 Seconds.', prompt(110)])
+    expect(lashes([sprout(248_700_000), *lash(248_700_000), prompt(111)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
+  it "files a lash from a vine never seen sprouting as nobody's" do
+    expect(lashes([*lash(248_666_702), prompt(100)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
+  it 'makes a vine ours once it feeds us, that lash included (real lines)' do
+    first = lashes([*lash(248_666_702), feeds_us, prompt(100)])
+    later = lashes([*lash(248_666_702), prompt(108)])
+    expect([first, later]).to eq([hit.map { |e| [*e, :ours] }] * 2)
+  end
+
+  it "makes a vine a nearby player's once it feeds them, whatever the sprout said (real lines)" do
+    events(["#{wizard} gestures at #{berserker}.", prompt(100)])
+    events([sprout(248_666_702), *lash(248_666_702), prompt(100)])
+    fed = lashes([*lash(248_666_702), feeds_them, prompt(108)])
+    expect(fed).to eq(hit.map { |e| [*e, :theirs] })
+    expect(described_class.instance_variable_get(:@running_spells)[[:tangleweed, '248666702']][:owner]).to eq('Ranger')
+  end
+
+  it 'tells two vines of the same name apart by their ids' do
+    our_cast(100)
+    events([sprout(248_666_702), *lash(248_666_702), prompt(101)])
+    events([their_gesture, prompt(102)])
+    events([sprout(248_700_000), *lash(248_700_000), prompt(102)])
+    expect(lashes([*lash(248_666_702), *lash(248_700_000), prompt(110)]))
+      .to eq([[248_660_560, 25, :ours], [248_660_560, 25, :theirs]])
+  end
+
+  it "knows a vine by its id whatever the caster named it" do
+    our_cast(100)
+    events([sprout(248_666_702, 'tendrils', 'some delicate green tendrils covered with tiny barbed hooks'), prompt(101)])
+    expect(lashes([*lash(248_666_702, 'tendrils', 'delicate green tendrils'), prompt(109)])).to eq(hit.map { |e| [*e, :ours] })
+  end
+
+  it 'keeps the vine ours when its creature dies and it turns on another (real lines)' do
+    warg = bolded(602_168_446, 'warg', 'niveous giant warg')
+    our_cast(100)
+    events([sprout(248_666_702), *lash(248_666_702), prompt(101)])
+    events(["#{bolded(248_660_560, 'berserker', 'tattooed gigas berserker', 'A')} rolls over onto " + "#{her} side with a whimper before surrendering to death.", prompt(105)])
+    next_lash = ['[SMR result: 219 (Open d100: 92, Bonus: 37)]',
+                 "The <a exist=\"248666702\" noun=\"briar\">lashing emerald briar</a> lashes out violently at #{warg}, " + 'dragging <pushBold/><a exist="602168446" noun="warg">it</a><popBold/> to the ground!',
+                 '   ... 20 points of damage!']
+    expect(lashes([*next_lash, prompt(109)])).to eq([[602_168_446, 20, :ours]])
+  end
+
+  it 'forgets the vine when it dissolves' do
+    our_cast(100)
+    events([sprout(248_666_702), *lash(248_666_702), prompt(101)])
+    events(['The <a exist="248666702" noun="briar">lashing emerald briar</a> suddenly stops moving, drops to the ground, and dissolves away.', prompt(150)])
+    expect(lashes([*lash(248_666_702), prompt(151)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
+  it 'keeps our vine ours across a move out of its room and back' do
+    events(["<nav rm='7503309'/>", prompt(99)])
+    our_cast(100)
+    events([sprout(248_666_702), *lash(248_666_702), prompt(101)])
+    events(["<nav rm='7503310'/>", prompt(105)])
+    expect(lashes(["<nav rm='7503309'/>", *lash(248_666_702), prompt(117)])).to eq(hit.map { |e| [*e, :ours] })
+  end
+end

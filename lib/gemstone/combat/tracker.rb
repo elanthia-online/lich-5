@@ -372,7 +372,8 @@ module Lich
           # @return [Boolean] true if line may contain combat events
           def combat_relevant?(line)
             COMBAT_RELEVANT_PATTERN.match?(line) || COMBAT_RESOLUTION_PATTERN.match?(line) ||
-              Definitions::Attacks.running_round_line?(line) || closing_line?(line)
+              Definitions::Attacks.running_round_line?(line) || closing_line?(line) ||
+              Processor.cast_memory_line?(line)
           end
 
           # Update tracker settings
@@ -568,7 +569,8 @@ module Lich
                   Definitions::Attacks.attackerless_line?(line) ||
                   Definitions::Attacks.running_round_line?(line) ||
                   line.include?('<nav rm=') ||
-                  closing_line?(line)
+                  closing_line?(line) ||
+                  Processor.cast_memory_line?(line)
                 }
                   process(chunk, source: source) unless chunk.empty?
                   respond "[Combat] Processed chunk with creatures (#{chunk.size} lines)" if debug?
