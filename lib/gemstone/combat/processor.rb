@@ -121,6 +121,12 @@ module Lich
         OWN_PREPARE_TAG = '<spell exist='
         OWN_PREPARE = %r{<spell exist=['"]spell['"]>(?<spell>[^<]*)</spell>}.freeze
         OWN_CAST_DONE = 'Cast Roundtime'
+        # An incanted spell's preparation carries no spell tag: the game opens
+        # it with its cast time instead, so the words are all there is
+        # (`<castTime value='...'/>... as you prepare Tangleweed...`).
+        OWN_INCANT_TAG = '<castTime value='
+        # A preparation we let go of: it covers no later cast.
+        OWN_RELEASE = 'You feel the magic of your spell rush away from you.'
 
         # What a move to another room does not forget (see RUNNING_SPELL_SECONDS).
         KEPT_ACROSS_A_MOVE = %i[tangleweed tangleweed_prep].freeze
@@ -1015,7 +1021,16 @@ module Lich
             if line.include?(OWN_PREPARE_TAG) && (prepared = OWN_PREPARE.match(line))
               @running_spells.delete(%i[tangleweed_prep self])
               spell_opened(:tangleweed_prep, :self, :self, chunk_at) if prepared[:spell] == 'Tangleweed'
+            elsif line.include?(OWN_INCANT_TAG) && line.include?('Tangleweed')
+              # Only a cast-time line naming the spell: the evoke chunk's first
+              # line carries the tag too, and must not touch a standing
+              # preparation.
+              spell_opened(:tangleweed_prep, :self, :self, chunk_at)
+            elsif line.include?(OWN_RELEASE)
+              @running_spells.delete(%i[tangleweed_prep self])
             elsif line.include?(OWN_CAST_DONE)
+              # Prune first: a preparation past its window covers no cast.
+              running_spells(:tangleweed_prep, chunk_at)
               spell_opened(:tangleweed_cast, :self, :self, chunk_at) if @running_spells.delete(%i[tangleweed_prep self])
             elsif (weed = WEED_SPROUT.match(line))
               weed_sprouted(weed[:id], chunk_at)
@@ -2789,7 +2804,8 @@ module Lich
         # @param line [String]
         # @return [Boolean]
         def cast_memory_line?(line)
-          line.include?(OWN_PREPARE_TAG) || line.include?(OWN_CAST_DONE) || line.include?('suddenly sprouts from the ground')
+          line.include?(OWN_PREPARE_TAG) || line.include?(OWN_INCANT_TAG) || line.include?(OWN_RELEASE) ||
+            line.include?(OWN_CAST_DONE) || line.include?('suddenly sprouts from the ground')
         end
 
         # A vine sprouted: whose is it? Ours when our own Tangleweed cast

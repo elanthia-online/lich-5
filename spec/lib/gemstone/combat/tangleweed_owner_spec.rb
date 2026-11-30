@@ -121,6 +121,37 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :nobodys] })
   end
 
+  # An incanted spell's preparation carries no spell tag; the game opens it
+  # with its cast time (real lines from a GS4 log, 2026-11-30).
+  let(:our_incant) do
+    "<indicator id='IconHIDDEN' visible='n'/><castTime value='1796022608'/>A haze of black mist gathers around you as you prepare Tangleweed..."
+  end
+
+  it 'makes the vine that sprouts after our incanted Tangleweed ours' do
+    events([our_incant, 'Cast Roundtime 1 Second.', prompt(100)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :ours] })
+  end
+
+  it "keeps an evoked cast ours when the cast chunk's first line carries its cast time (real lines)" do
+    events([our_prepare, 'Your spell is ready.', prompt(100)])
+    events(["<spell>None</spell><castTime value='1796022608'/>You come out of hiding.", 'Cast Roundtime 1 Second.', prompt(100)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(101)])).to eq(hit.map { |e| [*e, :ours] })
+  end
+
+  it 'lets a released preparation cover no later cast' do
+    events([our_prepare, 'Your spell is ready.', prompt(100)])
+    events(['You feel the magic of your spell rush away from you.', prompt(102)])
+    events(["<castTime value='1796022700'/>A haze of black mist gathers around you as you prepare Call Swarm...", 'Cast Roundtime 3 Seconds.', prompt(104)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(105)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
+  it 'lets a preparation past its window cover no cast' do
+    events([our_prepare, 'Your spell is ready.', prompt(100)])
+    later = 100 + described_class::RUNNING_SPELL_SECONDS[:tangleweed_prep] + 1
+    events(['Cast Roundtime 1 Second.', prompt(later)])
+    expect(lashes([sprout(248_666_702), *lash(248_666_702), prompt(later + 1)])).to eq(hit.map { |e| [*e, :nobodys] })
+  end
+
   it 'lets one preparation cover one cast' do
     our_cast(100)
     events([sprout(248_666_702), *lash(248_666_702), prompt(101)])
