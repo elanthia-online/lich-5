@@ -131,8 +131,8 @@ module Lich
     # Whether this start skips the gem check: the --bypass-gemcheck argument
     # (any case), or LICH_BYPASS_GEMCHECK set to anything but empty, 0,
     # false, no or off. Then GemCheck and init.rb's sqlite3 and gtk3 load
-    # repairs neither check, pin nor repair gems: RubyGems loads the newest
-    # installed version of each, and a missing gem raises its LoadError where
+    # repairs neither check, pin nor repair gems: normal RubyGems version
+    # resolution applies, and a missing gem raises its LoadError where
     # it is required. (Lich::Util.install_gem_requirements, which a few
     # built-in loaders use for ffi, os and kramdown, still installs a missing
     # gem.)

@@ -286,7 +286,9 @@ module Lich
             and its repairs, for example while the Gemfile and the Ruby4Lich5 manifest
             disagree during development. A missing or incompatible gem then fails
             where it is loaded, though Lich's built-in loaders still install a missing
-            ffi, os or kramdown. Sessions a launcher starts get the same bypass.
+            ffi, os or kramdown. The flag carries over only to sessions Lich starts
+            directly; for a session Saga starts, set LICH_BYPASS_GEMCHECK instead,
+            which works only if Saga passes its environment to that Lich.
             Do not use it for normal play.
             The GTK GUI starts by default. To suppress it, pass --no-gui or --no-gtk,
             including when using --headless.
