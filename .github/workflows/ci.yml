@@ -23,7 +23,6 @@
 #     .gitattributes
 #     .gitignore
 #     .rubocop.yml
-#     .ruby-version
 #     netlify.toml
 #     README.adoc
 #     release-please-config.json
@@ -156,7 +155,6 @@ jobs:
               '.gitattributes',
               '.gitignore',
               '.rubocop.yml',
-              '.ruby-version',
               'netlify.toml',
               'README.adoc',
               'release-please-config.json',
