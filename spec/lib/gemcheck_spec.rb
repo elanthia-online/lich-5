@@ -277,17 +277,7 @@ RSpec.describe Lich::GemCheck do
             expect(described_class.startup_notes).to contain_exactly(a_string_including('618 jwt:expired', '2026-11-30T12:00:00Z'))
           end
 
-          it 'checks installed gems only when the saved copy predates a gem this Lich declares' do
-            allow(policy).to receive(:check).and_raise(Lich::AcceptedGemPolicy::CoverageError, 'accepted recovery policy does not cover required gem newgem')
-            expect(described_class).to receive(:missing_gems).with([:default]).and_return([])
-            expect(described_class).not_to receive(:alert)
-            expect(recovery).not_to receive(:recover)
-            expect { described_class.verify! }.not_to raise_error
-            expect(described_class.startup_notes).to contain_exactly(a_string_including('618 jwt:expired', 'newgem', 'without checking'))
-          end
-
-          it 'still fails closed on missing coverage in a fetched policy' do
-            allow(policy).to receive(:cached_plan).and_return(nil)
+          it 'fails closed on missing coverage in a saved copy for this Lich version' do
             allow(policy).to receive(:check).and_raise(Lich::AcceptedGemPolicy::CoverageError, 'not covered')
             expect(described_class).to receive(:alert) { |**args| expect(args.fetch(:error)).to be_a(Lich::AcceptedGemPolicy::CoverageError) }
             expect { described_class.verify! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }

@@ -1535,9 +1535,9 @@ RSpec.describe Lich::DependencyRecovery do
       OpenURI::HTTPError.new(status, StringIO.new.tap { |io| io.define_singleton_method(:status) { status.split(' ', 2) } })
     end
 
-    def reader(url: manifest_url, cache: cache_path)
+    def reader(url: manifest_url, cache: cache_path, lich_version: '5.25.0')
       described_class.new(
-        manifest_url: url, gem_home: gem_home, temp_dir: recovery_temp_dir, manifest_cache_path: cache,
+        manifest_url: url, gem_home: gem_home, temp_dir: recovery_temp_dir, manifest_cache_path: cache, lich_version: lich_version,
         sleeper: ->(seconds) { sleeps << seconds },
         http_get: lambda do |requested|
           requests << requested
@@ -1589,7 +1589,7 @@ RSpec.describe Lich::DependencyRecovery do
     it 'saves a manifest that yields a valid plan' do
       prime_cache
       saved = JSON.parse(File.read(cache_path))
-      expect(saved).to include('schema' => 1, 'url' => manifest_url, 'manifest' => manifest, 'sha256' => sha256(manifest))
+      expect(saved).to include('schema' => 1, 'url' => manifest_url, 'lich_version' => '5.25.0', 'manifest' => manifest, 'sha256' => sha256(manifest))
       expect(Time.iso8601(saved.fetch('fetched_at'))).to be_within(60).of(Time.now)
     end
 
@@ -1638,6 +1638,23 @@ RSpec.describe Lich::DependencyRecovery do
       plan = reader(url: other).policy_plan(['sqlite3'])
       expect(plan.error_kind).to eq(:acquisition)
       expect(plan.error).to include('offline')
+    end
+
+    it 'ignores a saved copy from another Lich version, as after an update' do
+      prime_cache
+      2.times { responses << SocketError.new('offline') }
+      plan = reader(lich_version: '5.26.0').policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(plan).not_to be_cached
+
+      2.times { responses << SocketError.new('offline') }
+      expect(reader.policy_plan(['sqlite3'])).to be_cached
+    end
+
+    it 'saves over the copy from an earlier Lich version on the first fetch after an update' do
+      prime_cache
+      expect(reader(lich_version: '5.26.0').policy_plan(['sqlite3'])).to be_success
+      expect(JSON.parse(File.read(cache_path))).to include('lich_version' => '5.26.0')
     end
 
     it 'ignores an altered or corrupt saved copy' do

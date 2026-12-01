@@ -202,7 +202,8 @@ module Lich
     # With a +manifest_cache_path+, a manifest that yields a valid plan is
     # saved there. When a later fetch fails for network reasons only, the plan
     # is built from that saved copy instead (Plan#cached?), with the same
-    # validation. A missing, corrupt or mismatched copy leaves the
+    # validation. A missing, corrupt or mismatched copy (another manifest URL
+    # or Lich version) leaves the
     # acquisition error. Invalid policy never falls back.
     def policy_plan(gem_names)
       manifest, bytes = fetch_manifest_document
@@ -405,13 +406,17 @@ module Lich
     end
 
     # @return [Hash, nil] +:manifest+ and +:fetched_at+, or nil when there is
-    #   no cache, or it is unreadable, for another manifest URL or altered
+    #   no cache, or it is unreadable, altered, or for another manifest URL or
+    #   Lich version
     def read_manifest_cache
       return nil unless @manifest_cache_path && File.file?(@manifest_cache_path)
       return nil if File.size(@manifest_cache_path) > MAX_MANIFEST_BYTES * 2
 
       wrapper = JSON.parse(File.read(@manifest_cache_path, encoding: 'UTF-8'))
       return nil unless wrapper.is_a?(Hash) && wrapper['schema'] == 1 && wrapper['url'] == @manifest_url
+      # A copy saved by another Lich version was accepted for that version's
+      # Gemfile; after an update, plain missing-gem checking is safer.
+      return nil unless wrapper['lich_version'] == @lich_version
 
       text = wrapper['manifest']
       return nil unless text.is_a?(String) && wrapper['sha256'] == "sha256:#{Digest::SHA256.hexdigest(text)}"
@@ -431,7 +436,7 @@ module Lich
       text = bytes.dup.force_encoding(Encoding::UTF_8)
       return unless text.valid_encoding?
 
-      wrapper = { 'schema' => 1, 'url' => @manifest_url, 'fetched_at' => Time.now.utc.iso8601,
+      wrapper = { 'schema' => 1, 'url' => @manifest_url, 'lich_version' => @lich_version, 'fetched_at' => Time.now.utc.iso8601,
                   'sha256' => "sha256:#{Digest::SHA256.hexdigest(text)}", 'manifest' => text }
       FileUtils.mkdir_p(File.dirname(@manifest_cache_path))
       temp = "#{@manifest_cache_path}.#{Process.pid}.tmp"

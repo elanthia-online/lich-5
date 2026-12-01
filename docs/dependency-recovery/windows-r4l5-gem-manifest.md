@@ -198,14 +198,14 @@ installed gems are acceptable. Startup handles it in this order:
    time budget. The retry gets a newly signed release-asset redirect. Client
    errors such as 404 are not retried.
 2. Each start that gets a manifest yielding a valid plan saves it to
-   `DATA_DIR/r4l5-gem-manifest.cache.json` (raw bytes, source URL, SHA-256 and
-   fetch time; written atomically, and a failed write is ignored). When the
-   fetch fails, the saved copy is used if it is for the same manifest URL and
-   its digest matches. It goes through the same validation, and its accepted
+   `DATA_DIR/r4l5-gem-manifest.cache.json` (raw bytes, source URL, Lich
+   version, SHA-256 and fetch time; written atomically, and a failed write is
+   ignored). When the fetch fails, the saved copy is used if it is for the
+   same manifest URL and the same Lich version, and its digest matches. It goes through the same validation, and its accepted
    versions are enforced and activated as usual. The debug log records that
-   the saved copy was used and when it was fetched. A saved copy that does
-   not cover a gem this Lich declares (it predates a Lich update) counts as
-   no usable copy.
+   the saved copy was used and when it was fetched. A copy saved by another
+   Lich version is not used: it was accepted for that version's Gemfile, so
+   the first start after an update during an outage takes step 3.
 3. With no usable saved copy, startup applies the plain missing-gem check,
    as for an unsupported target, and the debug log records that accepted
    versions were not checked.

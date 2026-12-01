@@ -94,12 +94,6 @@ module Lich
         raise if policy.cached_plan
 
         return verify_without_policy!(groups, e)
-      rescue AcceptedGemPolicy::CoverageError => e
-        # A saved copy older than this Lich (an update added a gem) says
-        # nothing about the published policy; treat it as no saved copy.
-        raise unless (cached = policy.cached_plan)
-
-        return verify_without_policy!(groups, AcceptedGemPolicy::AcquisitionError.new("#{cached.acquisition_error} (saved copy: #{e.message})"))
       end
       if (cached = policy.cached_plan)
         note("Accepted gem policy could not be fetched (#{cached.acquisition_error}); " \
