@@ -479,7 +479,7 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
 
     it 'ignores runtime transport, bind, and debug options when resolving instance' do
       %w[--auth-provider=web --bind-address=lan --game-transport=direct --host=example.com:4900
-         --pipe --no-wine --no-gtk --debug].each do |arg|
+         --pipe --no-wine --no-gtk --debug --bypass-gemcheck --Bypass-GemCheck].each do |arg|
         expect(described_class.resolve_instance(['--login', 'Tsetem', arg])).to eq(:__unset), arg
       end
       expect(described_class.resolve_instance(['--GS3', '--bind-address=lan'])).to eq('GS3')

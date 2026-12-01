@@ -237,6 +237,16 @@ incompatible accepted versions. Lich does not download an unlisted dependency
 to conceal a damaged installation. Genuine requirement conflicts remain policy
 compatibility failures and retain maintainer guidance.
 
+### Developer bypass
+
+`--bypass-gemcheck`, or `LICH_BYPASS_GEMCHECK` set to anything but empty, `0`,
+`false`, `no` or `off`, skips the startup gem check on every platform. It also
+skips the sqlite3 and gtk3 load repairs in `lib/init.rb`. Nothing is checked,
+pinned or repaired: RubyGems loads the newest installed version of each gem,
+and a missing gem raises its `LoadError` where it is required. Startup prints a
+warning and records it in the debug log. Use it while changing dependencies
+before the Gemfile and this manifest agree, not for normal play.
+
 ### Package minimum
 
 A package may carry an optional `minimum` next to its `version`:

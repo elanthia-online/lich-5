@@ -27,6 +27,12 @@ module Lich
     CONSENT_TIMEOUT_SECONDS = 120
     BUNDLER_RECOVERY_TIMEOUT_SECONDS = 120
     ALERT_TIMEOUT_SECONDS = 120
+    # Developer escape hatch: skip the startup gem check and the gem repairs
+    # init.rb offers, for example while changing the Gemfile before the
+    # Ruby4Lich5 manifest follows. See bypass_requested?.
+    BYPASS_FLAG = '--bypass-gemcheck'
+    BYPASS_ENV  = 'LICH_BYPASS_GEMCHECK'
+    BYPASS_ENV_OFF = %w[0 false no off].freeze
 
     # Records why a recovery did not run without treating that decision as a
     # manifest or Bundler failure.
@@ -45,6 +51,8 @@ module Lich
     # @param groups [Array<Symbol>] Bundler groups to verify
     # @return [void]
     def verify!(*groups)
+      return note_bypass if bypass_requested?
+
       groups = [:default] if groups.empty?
       configure_gemfile!
 
@@ -118,6 +126,31 @@ module Lich
       raise recovery_error(result) unless result.success?
       raise DependencyRecovery::Error, 'accepted-version repair did not schedule its required restart' unless result.restart_required
       exit_after_scheduled_repair!
+    end
+
+    # Whether this start skips the gem check: the --bypass-gemcheck argument
+    # (any case), or LICH_BYPASS_GEMCHECK set to anything but empty, 0,
+    # false, no or off. Then nothing checks, pins or repairs gems: RubyGems
+    # loads the newest installed version of each, and a missing gem raises
+    # its LoadError where it is required.
+    # @param argv [Array<String>]
+    # @param env [#[]]
+    # @return [Boolean]
+    def bypass_requested?(argv = ARGV, env = ENV)
+      return true if Array(argv).any? { |arg| arg.to_s.casecmp?(BYPASS_FLAG) }
+
+      value = env[BYPASS_ENV].to_s.strip.downcase
+      !value.empty? && !BYPASS_ENV_OFF.include?(value)
+    end
+
+    # Records, for the debug log and the console, that the check was skipped.
+    # @return [void]
+    def note_bypass
+      source = Array(ARGV).any? { |arg| arg.to_s.casecmp?(BYPASS_FLAG) } ? BYPASS_FLAG : BYPASS_ENV
+      message = "Gem check bypassed (#{source}): gem versions are not checked, pinned or repaired."
+      note(message)
+      safe_call { $stderr.puts("warning: #{message}") }
+      nil
     end
 
     # The one place that decides whether a gem repair that finishes after this

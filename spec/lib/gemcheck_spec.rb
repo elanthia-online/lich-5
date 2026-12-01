@@ -45,6 +45,64 @@ RSpec.describe Lich::GemCheck do
     end
   end
 
+  describe '.bypass_requested?' do
+    it 'is false with neither the argument nor the variable' do
+      expect(described_class.bypass_requested?(['--no-gtk'], {})).to be(false)
+    end
+
+    it 'is true for the argument in any case' do
+      expect(described_class.bypass_requested?(['--login', 'Char', '--Bypass-GemCheck'], {})).to be(true)
+    end
+
+    it 'does not match a longer argument that starts the same way' do
+      expect(described_class.bypass_requested?(['--bypass-gemcheck=no'], {})).to be(false)
+    end
+
+    %w[1 true yes on TRUE anything].each do |value|
+      it "is true when LICH_BYPASS_GEMCHECK is #{value.inspect}" do
+        expect(described_class.bypass_requested?([], 'LICH_BYPASS_GEMCHECK' => value)).to be(true)
+      end
+    end
+
+    ['', ' ', '0', 'false', 'No', 'OFF'].each do |value|
+      it "is false when LICH_BYPASS_GEMCHECK is #{value.inspect}" do
+        expect(described_class.bypass_requested?([], 'LICH_BYPASS_GEMCHECK' => value)).to be(false)
+      end
+    end
+
+    it 'reads ARGV and ENV by default' do
+      stub_const('ARGV', ['--bypass-gemcheck'])
+      expect(described_class.bypass_requested?).to be(true)
+    end
+  end
+
+  describe '.verify! when bypassed' do
+    before { described_class.startup_notes.clear }
+    after { described_class.startup_notes.clear }
+
+    { 'the argument'             => [['--bypass-gemcheck'], {}, '--bypass-gemcheck'],
+      'the environment variable' => [[], { 'LICH_BYPASS_GEMCHECK' => '1' }, 'LICH_BYPASS_GEMCHECK'] }.each do |label, (argv, env, source)|
+      it "checks, pins and repairs nothing for #{label}, and says so" do
+        stub_const('ARGV', argv)
+        stub_const('ENV', env)
+        %i[configure_gemfile! verify_windows! missing_gems recover_with_bundler_consent! alert].each do |name|
+          expect(described_class).not_to receive(name)
+        end
+        expect(Lich::DependencyRecovery).not_to receive(:new)
+
+        expect { described_class.verify!(:default, :gtk) }.to output(/warning: Gem check bypassed \(#{source}\)/).to_stderr
+        expect(described_class.startup_notes).to contain_exactly(a_string_including("Gem check bypassed (#{source})", 'not checked, pinned or repaired'))
+      end
+    end
+
+    it 'still starts when standard error cannot be written, as under rubyw' do
+      stub_const('ARGV', ['--bypass-gemcheck'])
+      allow($stderr).to receive(:puts).and_raise(Errno::EBADF)
+      expect { described_class.verify! }.not_to raise_error
+      expect(described_class.startup_notes.length).to eq(1)
+    end
+  end
+
   describe '.verify!' do
     before do
       allow(described_class).to receive(:configure_gemfile!)
