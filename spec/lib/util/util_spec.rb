@@ -61,23 +61,114 @@ RSpec.describe Lich::Util do
       expect(described_class.preserve_quiet_state_tags(chunk)).to eq(%(<output class="mono"/>\n))
     end
 
-    it 'preserves the chunk\'s real left-to-right order across two distinct patterns' do
-      # QUIET_STATE_TAGS only has one confirmed entry today, so this
-      # regression case stubs in a second, unrelated pattern for the
-      # duration of this example to exercise the multi-pattern path before
-      # a real second entry ever lands. Scanning each pattern separately and
-      # concatenating the results groups matches by pattern rather than by
-      # position -- invisible with one pattern, but wrong the moment a
-      # second one is added and both fire on the same chunk, which matters
-      # for tags that are an open/close pair.
-      stub_const(
-        'Lich::Util::QUIET_STATE_TAG_PATTERN',
-        Regexp.union(/<output class="[^"]*"\s*\/>/, /<popBold\s*\/>/)
-      )
-      chunk = %(<output class="mono"/>text<popBold/>more<output class=""/>)
+    it 'keeps pushStream and popStream tags so stream nesting stays balanced' do
+      push = %(<right>Empty</right><clearStream id='inv' ifClosed=''/><pushStream id='inv'/>Your worn items are:)
+      pop = %(<popStream/>\r\n)
+
+      expect(described_class.preserve_quiet_state_tags(push)).to eq(%(<pushStream id='inv'/>\n))
+      expect(described_class.preserve_quiet_state_tags(pop)).to eq(%(<popStream/>\n))
+      expect(described_class.preserve_quiet_state_tags(%(<compDef id='sprite'></compDef><popStream id='room'/>)))
+        .to eq(%(<popStream id='room'/>\n))
+    end
+
+    context 'with the hidden streams of one capture' do
+      let(:hidden_streams) { [] }
+
+      def preserve(chunk) = described_class.preserve_quiet_state_tags(chunk, hidden_streams)
+
+      it 'forwards a pop that closes a push the frontend saw' do
+        expect(preserve(%(<popStream/>\r\n))).to eq(%(<popStream/>\n))
+      end
+
+      it 'forwards nothing for a stream hidden whole' do
+        expect(preserve(%(<pushStream id='inv'/>Your worn items are:\r\n))).to be_nil
+        expect(preserve(%(<popStream/>\r\n))).to be_nil
+        expect(hidden_streams).to be_empty
+      end
+
+      it 'forwards nothing when the server leaves a hidden push unmatched' do
+        # The recorded room update: two room pushes, one pop, then a prompt.
+        expect(preserve(%(<nav rm='7199'/><streamWindow id='room'/><pushStream id='room'/><compDef id='room desc'/>\r\n))).to be_nil
+        expect(preserve(%(<pushStream id='room'/><compDef id='room exits'/><popStream id='room'/>\r\n))).to be_nil
+        expect(preserve(%(<compass><dir value="out"/></compass><prompt time="1">&gt;</prompt>\r\n))).to be_nil
+        expect(hidden_streams).to eq(['room'])
+      end
+
+      it 'matches a hidden pop to its hidden push by id' do
+        preserve(%(<pushStream id='room'/><pushStream id='inv'/>\r\n))
+        expect(preserve(%(<popStream id='room'/>\r\n))).to be_nil
+        expect(hidden_streams).to eq(['inv'])
+      end
+
+      it 'keeps output state tags while dropping hidden stream tags' do
+        expect(preserve(%(<pushStream id='inv'/><output class="mono"/>x<popStream/>\r\n))).to eq(%(<output class="mono"/>\n))
+      end
+    end
+
+    it 'preserves the chunk\'s real left-to-right order across distinct patterns' do
+      # Scanning each pattern separately and concatenating the results would
+      # group matches by pattern rather than by position, which reorders an
+      # open/close pair that shares a chunk with another state tag.
+      chunk = %(<output class="mono"/>text<popStream/>more<pushStream id='inv'/>items<output class=""/>)
 
       expect(described_class.preserve_quiet_state_tags(chunk))
-        .to eq(%(<output class="mono"/><popBold/><output class=""/>\n))
+        .to eq(%(<output class="mono"/><popStream/><pushStream id='inv'/><output class=""/>\n))
+    end
+
+    # What a Wizard or Avalon client receives: each hidden chunk goes through
+    # preserve_quiet_state_tags, then every chunk through Markup.sf_to_wiz.
+    context 'through the Wizard conversion' do
+      around do |example|
+        saved = [$sftowiz_multiline, $link_highlight_start, $link_highlight_end,
+                 $speech_highlight_start, $speech_highlight_end]
+        $sftowiz_multiline = nil
+        $link_highlight_start = $link_highlight_end = ''
+        $speech_highlight_start = $speech_highlight_end = ''
+        example.run
+      ensure
+        $sftowiz_multiline, $link_highlight_start, $link_highlight_end,
+          $speech_highlight_start, $speech_highlight_end = saved
+      end
+
+      # @param chunks [Array<(String, Boolean)>] server chunk and whether quiet hides it
+      def wizard_output(chunks)
+        hidden_streams = []
+        chunks.filter_map do |chunk, hidden|
+          forwarded = hidden ? described_class.preserve_quiet_state_tags(chunk, hidden_streams) : chunk
+          forwarded && Lich::Common::Markup.sf_to_wiz(forwarded)
+        end
+      end
+
+      let(:next_line) { ["You see Bob.\r\n", false] }
+
+      it 'sends nothing for a wholly hidden inventory update' do
+        chunks = [[%(<clearStream id='inv' ifClosed=''/><pushStream id='inv'/>Your worn items are:\r\n), true],
+                  [%(  a <a exist="1" noun="robe">robe</a>\r\n), true],
+                  ["<popStream/>\r\n", true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
+
+      it 'sends nothing for a wholly hidden room stream pair' do
+        chunks = [[%(<pushStream id='room'/><compDef id='room objs'></compDef>\r\n), true],
+                  [%(<compDef id='sprite'></compDef><popStream id='room'/>\r\n), true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
+
+      it 'sends no channel controls for a wholly hidden death notice' do
+        chunks = [[%(<pushStream id="death"/>Bob just bit the dust!<popStream/>\r\n), true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
+
+      it 'closes a visible push whose pop was hidden, adding no blank line' do
+        chunks = [[%(<clearStream id='inv' ifClosed=''/><pushStream id='inv'/>Your worn items are:\r\n), false],
+                  [%(  a <a exist="1" noun="robe">robe</a>\r\n), true],
+                  ["<popStream/>\r\n", true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
     end
   end
 
@@ -182,6 +273,44 @@ RSpec.describe Lich::Util do
     end
 
     def fe_lines = frontend.map(&:rstrip)
+
+    context 'with quiet: true, as a Wizard client receives it' do
+      around do |example|
+        saved = [$sftowiz_multiline, $link_highlight_start, $link_highlight_end,
+                 $speech_highlight_start, $speech_highlight_end]
+        $sftowiz_multiline = nil
+        $link_highlight_start = $link_highlight_end = ''
+        $speech_highlight_start = $speech_highlight_end = ''
+        saved_strip = $strip_xml_multiline
+        $strip_xml_multiline = {} # the recorded room update leaves 'main' holding its unmatched push
+        example.run
+      ensure
+        $sftowiz_multiline, $link_highlight_start, $link_highlight_end,
+          $speech_highlight_start, $speech_highlight_end = saved
+        $strip_xml_multiline = saved_strip
+      end
+
+      def wizard_text = frontend.filter_map { |out| Lich::Common::Markup.sf_to_wiz(out) }
+
+      it 'shows the next game event after hiding a room update that leaves a push unmatched' do
+        room = File.readlines(File.expand_path('../../fixtures/streams/gs_saga_players.xml', __dir__))[10..22]
+        through_prompt = room.take_while { |l| !l.include?('<prompt') } + [room.find { |l| l.include?('<prompt') }]
+        reply_with(through_prompt.map { |l| l.chomp + "\r\n" })
+        capture('look', /<nav /, quiet: true, timeout: 2)
+        deliver("Rhosyn just arrived.\r\n")
+
+        expect(wizard_text).to eq(["Rhosyn just arrived.\r\n"])
+      end
+
+      it 'closes a visible push whose pop the capture hides' do
+        deliver(%(<clearStream id='inv' ifClosed=''/><pushStream id='inv'/>Your worn items are:\r\n))
+        reply_with([%(  a <a exist="1" noun="robe">robe</a>\r\n), "<popStream/>\r\n", prompt])
+        capture('close robe', /exist="/, quiet: true, timeout: 2)
+        deliver("You see Bob.\r\n")
+
+        expect(wizard_text).to eq(["You see Bob.\r\n"])
+      end
+    end
 
     it 'captures a multi-line reply through the end line' do
       reply_with(["Your flags:\r\n", "MonsterBold ON\r\n", prompt])

@@ -87,18 +87,27 @@ module Lich
     # <prompt> a quiet-filtered range ends on leaves the frontend stuck in
     # mono mode until an unrelated, later mono tag happens to close it.
     #
-    # Only the mono/formatting <output> tag is confirmed to hit this in
-    # practice today. The list is deliberately an array of patterns (not a
-    # single regex) so a future confirmed case -- e.g. pushBold/popBold or
-    # pushStream/popStream -- can be added as its own entry without touching
-    # the filtering logic below. Keep each pattern anchored to a single
-    # self-closing `<tag .../>`, with no capturing groups (String#scan
+    # The mono/formatting <output> tag and pushStream/popStream are confirmed
+    # in practice. A quiet range that starts on the item lines of the game's
+    # inventory update drops that update's <popStream/> but not its
+    # <pushStream id='inv'/>, and a frontend left inside the inv stream shows
+    # no more game text (Lich's own Wizard conversion held every later line).
+    # Stream tags are forwarded only as far as they keep the frontend's
+    # nesting matched to what it was shown (see preserve_quiet_state_tags):
+    # a hidden pop that closes a visible push goes through, and a stream
+    # hidden whole sends nothing. The list
+    # is deliberately an array of patterns (not a single regex) so a future
+    # confirmed case -- e.g. pushBold/popBold -- can be added as its own entry
+    # without touching the filtering logic below. Keep each pattern anchored
+    # to a single self-closing `<tag .../>`, with no capturing groups (String#scan
     # returns captured subgroups instead of full matches when a pattern has
     # any, which would silently change what preserve_quiet_state_tags
     # returns), so a scan can't accidentally absorb surrounding text or
     # change shape.
     QUIET_STATE_TAGS = [
-      /<output class="[^"]*"\s*\/>/ # mono/formatting state toggle
+      /<output class="[^"]*"\s*\/>/, # mono/formatting state toggle
+      /<pushStream\b[^>]*\/>/,         # opens a stream window
+      /<popStream\b[^>]*\/>/,          # closes it
     ].freeze
 
     # Combines QUIET_STATE_TAGS into a single alternation, scanned once per
@@ -131,17 +140,54 @@ module Lich
     # nothing to delimit an otherwise content-only segment, and the marker
     # byte fell through to the display as a literal, visible character.
     #
+    # With +hidden_streams+, stream tags are forwarded only when they keep
+    # the frontend's nesting matched to what it has been shown. A hidden
+    # pushStream is never forwarded (normally its stream's text is hidden
+    # too; a capture that ends inside the stream, such as one with an
+    # :ignore end pattern, leaves the rest of it visible) and is
+    # recorded instead; a hidden popStream that closes a recorded push is
+    # dropped with it, and one that closes a push the frontend did see is
+    # forwarded. So a reply hidden whole sends no stream tags at all, even
+    # when the server itself leaves a push unmatched (a room update can carry
+    # two room pushes and one pop), and a visible push whose pop is hidden
+    # still gets closed.
+    #
     # @param chunk [String] the raw stream chunk being suppressed.
+    # @param hidden_streams [Array<String, true>, nil] the ids of hidden
+    #   pushStreams still open, owned by one capture and updated in place;
+    #   nil forwards every stream tag
     # @return [String, nil] the concatenated tag matches, in the order they
     #   appeared, terminated with a newline; or nil if none were found
     #   (signals DownstreamHook to drop the chunk entirely, same as before
     #   this method existed).
-    def self.preserve_quiet_state_tags(chunk)
+    def self.preserve_quiet_state_tags(chunk, hidden_streams = nil)
       tags = chunk.to_s.scan(QUIET_STATE_TAG_PATTERN)
+      tags = tags.select { |tag| forward_quiet_stream_tag?(tag, hidden_streams) } if hidden_streams
       return nil if tags.empty?
 
       "#{tags.join}\n"
     end
+
+    # @param tag [String] one QUIET_STATE_TAGS match from a hidden chunk
+    # @param hidden_streams [Array<String, true>] see preserve_quiet_state_tags
+    # @return [Boolean] whether the frontend should still get +tag+
+    # @api private
+    def self.forward_quiet_stream_tag?(tag, hidden_streams)
+      id = tag[/\bid=(["'])(.*?)\1/, 2]
+      if tag.start_with?('<pushStream')
+        hidden_streams << (id || true)
+        false
+      elsif tag.start_with?('<popStream')
+        return true if hidden_streams.empty?
+
+        index = (id && hidden_streams.rindex(id)) || (hidden_streams.length - 1)
+        hidden_streams.delete_at(index)
+        false
+      else
+        true
+      end
+    end
+    private_class_method :forward_quiet_stream_tag?
 
     # The outcome of {capture_command}.
     #
@@ -237,7 +283,8 @@ module Lich
     #   (nil: unchanged)
     # @param usexml [Boolean] match and return raw XML (true) or stripped text
     # @param quiet [Boolean] hide the reply, start through end line, from the
-    #   frontend (formatting state tags on hidden lines are still forwarded)
+    #   frontend (formatting tags on hidden lines are still forwarded, and
+    #   stream tags where needed to keep the frontend's stream nesting matched)
     # @param use_fput [Boolean] send with fput (true) or put
     # @return [CommandCapture]
     def self.capture_command(command, start_pattern, end_pattern = /<prompt/, include_end: true, timeout: 5, silent: nil, usexml: true, quiet: false, use_fput: true)
@@ -258,6 +305,7 @@ module Lich
       marker = CAPTURE_END_MARKER.dup # replaced on every restart
       phase = :waiting # -> :capturing -> :done, or -> :abandoned on timeout
       suppress_current = false
+      hidden_streams = [] # pushStreams the suppressor hid, see preserve_quiet_state_tags
       # Lines just before the marker that cleanup leaves in the script's
       # buffer: text lines that shared the end line's server string and
       # follow it, or the lines of a string that arrived past the deadline.
@@ -366,7 +414,7 @@ module Lich
           settled.broadcast
           s
         end
-        suppress ? preserve_quiet_state_tags(chunk) : chunk
+        suppress ? preserve_quiet_state_tags(chunk, hidden_streams) : chunk
       end
 
       if script
@@ -520,7 +568,8 @@ module Lich
     #   (nil: unchanged)
     # @param usexml [Boolean] match and return raw XML (true) or stripped text
     # @param quiet [Boolean] hide the reply, start through end line, from the
-    #   frontend (formatting state tags on hidden lines are still forwarded)
+    #   frontend (formatting tags on hidden lines are still forwarded, and
+    #   stream tags where needed to keep the frontend's stream nesting matched)
     # @param use_fput [Boolean] send with fput (true) or put
     # @return [Array<String>] the captured lines (partial or empty on timeout)
     def self.issue_command(command, start_pattern, end_pattern = /<prompt/, include_end: true, timeout: 5, silent: nil, usexml: true, quiet: false, use_fput: true)
