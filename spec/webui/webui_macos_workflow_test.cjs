@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const read = name => fs.readFileSync(path.join(__dirname, '../..', name), 'utf8').replace(/\r\n/g, '\n');
+// The workflow pins the exact Ruby the other CI jobs read from .ruby-version.
+const pinnedRuby = read('.ruby-version').trim().replace(/\./g, '\\.');
 const workflow = read('.github/workflows/macos_webui.yaml');
 const native = workflow.split('\n  macos_native:\n')[1];
 assert.ok(native, 'expected focused macOS native coverage');
@@ -29,7 +31,7 @@ test('macOS runs two real native scenarios and the packaged helper within a boun
     assert.match(action, /^[\w/-]+@[0-9a-f]{40}(?: #.*)?$/);
   }
   assert.match(native, /persist-credentials: false/);
-  assert.match(native, /ruby-version: '4\.0\.9'\n          bundler: none\n          bundler-cache: false/);
+  assert.match(native, new RegExp(`ruby-version: '${pinnedRuby}'\n          bundler: none\n          bundler-cache: false`));
   assert.match(native, /gem install os ffi --no-document/);
   assert.match(native, /NATIVE_HOST: '1'/);
   const rspec = [...native.matchAll(/^\s+rspec (.+)$/gm)].map(match => match[1]);
