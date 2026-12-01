@@ -88,13 +88,13 @@ module Lich
     # x64 is published). This is a coverage gap, not a corrupt manifest.
     class UnsupportedRuntimeError < Error; end
 
-    # A response body shorter than its Content-Length: the connection closed
-    # early. Net::HTTP returns the short body without raising.
+    # A response body that ended early: shorter than its Content-Length, or
+    # empty. Net::HTTP returns such a body without raising.
     class IncompleteTransferError < IOError; end
 
     # Network and transfer failures: the policy could not be fetched, which
     # says nothing about whether it, or the installed gems, are valid. Zlib
-    # errors come from Net::HTTP decoding a compressed body cut short.
+    # errors come from Net::HTTP failing to decode a damaged compressed body.
     ACQUISITION_ERRORS = [OpenURI::HTTPError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError,
                           Net::ProtocolError, Net::HTTPBadResponse, Zlib::Error].freeze
 
@@ -1217,8 +1217,13 @@ module Lich
       uri.open(http_open_options) do |remote|
         final_uri = remote.base_uri
         parse_https_uri!(final_uri.to_s, 'redirected manifest URL') if final_uri
-        bytes = remote.read(MAX_MANIFEST_BYTES + 1)
+        # read returns nil for an empty body: headers and then a closed
+        # connection, or a compressed body cut short (Net::HTTP then returns
+        # nothing rather than raising).
+        bytes = remote.read(MAX_MANIFEST_BYTES + 1) || ''.b
         raise Error, 'manifest exceeds size limit' if bytes.bytesize > MAX_MANIFEST_BYTES
+        raise IncompleteTransferError, 'manifest body was empty' if bytes.empty?
+
         require_complete_body!(bytes, remote)
         bytes
       end
@@ -1226,8 +1231,8 @@ module Lich
 
     # Net::HTTP returns a body cut short by a closed connection without
     # raising. Compares it with Content-Length when that header describes the
-    # returned bytes: an uncompressed, unranged response. (A gzip body is
-    # decoded, and a cut-short one raises a Zlib error instead.)
+    # returned bytes: an uncompressed, unranged response. (A compressed body
+    # cut short arrives empty, which #fetch rejects first.)
     #
     # @param bytes [String] the body as read
     # @param remote [OpenURI::Meta] the response, for its headers

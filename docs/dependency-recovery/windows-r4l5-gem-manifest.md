@@ -197,9 +197,12 @@ installed gems are acceptable. Startup handles it in this order:
 
 1. The fetch is retried once, after a short pause, within the same manifest
    time budget. The retry gets a newly signed release-asset redirect. A body
-   shorter than its `Content-Length`, or a compressed body that fails to
-   decode, counts as a network failure and is retried too. Client errors such
-   as 404 are not retried, and a complete but malformed manifest is invalid
+   that ended early counts as a network failure and is retried too: one
+   shorter than its `Content-Length`, an empty one (headers and then a closed
+   connection, or a compressed body cut short, which Net::HTTP returns as
+   nothing), or a compressed body that fails to decode. An empty published
+   manifest is therefore treated as a failed download. Client errors such as
+   404 are not retried, and a complete but malformed manifest is invalid
    policy.
 2. A start whose live manifest startup accepts (the policy check passes and
    the selected gems activate) saves it to

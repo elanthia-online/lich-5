@@ -4,6 +4,7 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'pp'
+require 'socket'
 require 'rubygems/package'
 require 'stringio'
 require 'tmpdir'
@@ -1762,6 +1763,77 @@ RSpec.describe Lich::DependencyRecovery do
     it 'neither saves nor reads a copy without a cache path' do
       expect(accept(reader(cache: nil))).to be_success
       expect(File).not_to exist(cache_path)
+    end
+
+    context 'with a real HTTP server that ends a response early' do
+      # Plain HTTP on loopback stands in for the release CDN; only the HTTPS
+      # URL check is relaxed, so the real fetch, Net::HTTP and OpenURI run.
+      let(:server) { TCPServer.new('127.0.0.1', 0) }
+      let(:url) { "http://127.0.0.1:#{server.addr[1]}/R4L5-gem-manifest.json" }
+      let(:connections) { [] }
+
+      after { server.close unless server.closed? }
+
+      def gzip(text)
+        StringIO.new.tap do |io|
+          writer = Zlib::GzipWriter.new(io)
+          writer.write(text)
+          writer.close
+        end.string
+      end
+
+      # Answers each connection with the next raw reply, then closes it.
+      def serve(*replies)
+        Thread.new do
+          replies.each do |reply|
+            client = server.accept
+            connections << client.readpartial(4096)
+            client.write(reply)
+            client.close
+          end
+        end
+      end
+
+      def live_reader
+        described_class.new(manifest_url: url, gem_home: gem_home, temp_dir: recovery_temp_dir, manifest_cache_path: cache_path,
+                            lich_version: '5.25.0', sleeper: ->(_) {}).tap do |subject|
+          allow(subject).to receive(:parse_https_uri!) { |value, _label| URI.parse(value.to_s) }
+        end
+      end
+
+      def save_copy
+        saver = reader(url: url)
+        allow(saver).to receive(:parse_https_uri!) { |value, _label| URI.parse(value.to_s) }
+        expect(accept(saver)).to be_success
+      end
+
+      {
+        'headers and then a closed connection'   => ->(_) { "HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n" },
+        'a body shorter than its Content-Length' => ->(body) { "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body[0, 10]}" },
+        'a compressed body cut short'            => lambda do |body|
+          packed = gzip(body)
+          "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: #{packed.bytesize}\r\n\r\n#{packed[0, packed.bytesize / 2]}"
+        end
+      }.each do |label, reply|
+        it "retries #{label}, then plans from the saved copy" do
+          save_copy
+          thread = serve(instance_exec(manifest, &reply), instance_exec(manifest, &reply))
+          plan = live_reader.policy_plan(['sqlite3'])
+          thread.join(5)
+          expect(connections.length).to eq(2)
+          expect(plan).to be_cached
+          expect(plan.acquisition_error).to include('IncompleteTransferError')
+        end
+      end
+
+      it 'uses a complete response from the same server' do
+        thread = serve("HTTP/1.1 200 OK\r\nContent-Length: #{manifest.bytesize}\r\n\r\n#{manifest}")
+        plan = live_reader.policy_plan(['sqlite3'])
+        thread.join(5)
+        expect(plan).to be_success
+        expect(plan).not_to be_cached
+        expect(connections.length).to eq(1)
+      end
     end
 
     it 'does not use the saved copy for a repair plan' do
