@@ -165,6 +165,7 @@ function expectClosed(result, number = 6) {
       [[...guardFiles, 'lib/lich.rb'], 'true'],
       [['spec/example_spec.rb'], 'true'],
       [['Gemfile'], 'true'],
+      [['.ruby-version'], 'true'],
       [['.github/tests/test-other.sh'], 'true'],
       [[], 'true']
     ]) {
