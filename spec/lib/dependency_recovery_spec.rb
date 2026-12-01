@@ -1415,14 +1415,14 @@ RSpec.describe Lich::DependencyRecovery do
     end
 
     it 'reports an unavailable policy without making runtime changes' do
-      subject = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, http_get: ->(_) { raise SocketError, 'offline' })
+      subject = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, http_get: ->(_) { raise SocketError, 'offline' }, sleeper: ->(_) {})
       expect(subject.policy_plan(['sqlite3']).error).to include('offline')
       expect(installed).to be_empty
     end
 
     [Net::ProtocolError, Net::HTTPBadResponse].each do |error_class|
       it "classifies #{error_class} as a policy acquisition failure" do
-        subject = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, http_get: ->(_) { raise error_class, 'proxy failure' })
+        subject = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, http_get: ->(_) { raise error_class, 'proxy failure' }, sleeper: ->(_) {})
         plan = subject.policy_plan(['sqlite3'])
         expect(plan.error_kind).to eq(:acquisition)
         expect(plan.error).to include('proxy failure')
@@ -1517,6 +1517,164 @@ RSpec.describe Lich::DependencyRecovery do
       subject.send(:backup_existing_packages, unit.fetch('packages'), File.join(gem_home, 'backup'), moved, preserve_newer: true)
       expect(moved).to be_empty
       expect(File.read(newer.loaded_from)).to eq('newer registration')
+    end
+  end
+
+  describe 'policy fetch retry and saved manifest' do
+    let(:unit) { gem_unit(name: 'sqlite3', artifact_url: artifact_url, body: artifact_body) }
+    let(:manifest) { manifest_for([unit], ruby_abi: ruby_abi, platform: platform) }
+    let(:cache_dir) { Dir.mktmpdir('lich-manifest-cache') }
+    let(:cache_path) { File.join(cache_dir, 'data', described_class::MANIFEST_CACHE_FILENAME) }
+    let(:sleeps) { [] }
+    let(:responses) { [] }
+    let(:requests) { [] }
+
+    after { FileUtils.remove_entry(cache_dir) if Dir.exist?(cache_dir) }
+
+    def http_error(status)
+      OpenURI::HTTPError.new(status, StringIO.new.tap { |io| io.define_singleton_method(:status) { status.split(' ', 2) } })
+    end
+
+    def reader(url: manifest_url, cache: cache_path)
+      described_class.new(
+        manifest_url: url, gem_home: gem_home, temp_dir: recovery_temp_dir, manifest_cache_path: cache,
+        sleeper: ->(seconds) { sleeps << seconds },
+        http_get: lambda do |requested|
+          requests << requested
+          response = responses.empty? ? manifest : responses.shift
+          raise response if response.is_a?(Exception)
+
+          response
+        end
+      )
+    end
+
+    def prime_cache
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_success
+      requests.clear
+    end
+
+    it 'retries a failed signed release-asset redirect once, then uses the fresh response' do
+      responses << http_error('618 jwt:expired')
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_success
+      expect(plan).not_to be_cached
+      expect(requests.length).to eq(2)
+      expect(sleeps).to eq([described_class::MANIFEST_RETRY_DELAY_SECONDS])
+    end
+
+    it 'retries a dropped connection once' do
+      responses << Errno::ECONNRESET.new
+      expect(reader.policy_plan(['sqlite3'])).to be_success
+      expect(requests.length).to eq(2)
+    end
+
+    it 'does not retry a client error that a retry cannot change' do
+      responses << http_error('404 Not Found')
+      plan = reader(cache: nil).policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(requests.length).to eq(1)
+      expect(sleeps).to be_empty
+    end
+
+    it 'gives up after the second failed attempt' do
+      2.times { responses << SocketError.new('offline') }
+      plan = reader(cache: nil).policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(plan.error).to include('offline')
+      expect(requests.length).to eq(2)
+    end
+
+    it 'saves a manifest that yields a valid plan' do
+      prime_cache
+      saved = JSON.parse(File.read(cache_path))
+      expect(saved).to include('schema' => 1, 'url' => manifest_url, 'manifest' => manifest, 'sha256' => sha256(manifest))
+      expect(Time.iso8601(saved.fetch('fetched_at'))).to be_within(60).of(Time.now)
+    end
+
+    it 'does not save an invalid manifest or replace the saved copy with it' do
+      prime_cache
+      invalid = JSON.parse(manifest)
+      invalid['targets'].first['units'].first['packages'].first['sha256'] = 'invalid'
+      responses << JSON.generate(invalid)
+      expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:invalid)
+      expect(JSON.parse(File.read(cache_path)).fetch('manifest')).to eq(manifest)
+    end
+
+    it 'replaces the saved copy with each newly accepted manifest' do
+      prime_cache
+      newer = JSON.parse(manifest).merge('note' => 'republished')
+      responses << JSON.generate(newer)
+      expect(reader.policy_plan(['sqlite3'])).to be_success
+      expect(JSON.parse(JSON.parse(File.read(cache_path)).fetch('manifest'))).to include('note' => 'republished')
+    end
+
+    it 'plans from the saved copy, validated again, when the manifest cannot be fetched' do
+      prime_cache
+      fetched_at = JSON.parse(File.read(cache_path)).fetch('fetched_at')
+      2.times { responses << http_error('618 jwt:expired') }
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_success
+      expect(plan).to be_cached
+      expect(plan.fetched_at).to eq(fetched_at)
+      expect(plan.acquisition_error).to include('618 jwt:expired')
+      expect(plan.units.map { |entry| entry.fetch('id') }).to eq(['sqlite3'])
+      expect(installed).to be_empty
+    end
+
+    it 'never consults the saved copy for an invalid manifest' do
+      prime_cache
+      responses << '{invalid'
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:invalid)
+      expect(plan).not_to be_cached
+    end
+
+    it 'ignores a saved copy for another manifest URL' do
+      prime_cache
+      other = 'https://mirror.example.test/R4L5-gem-manifest.json'
+      2.times { responses << SocketError.new('offline') }
+      plan = reader(url: other).policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(plan.error).to include('offline')
+    end
+
+    it 'ignores an altered or corrupt saved copy' do
+      prime_cache
+      saved = JSON.parse(File.read(cache_path))
+      File.write(cache_path, JSON.generate(saved.merge('manifest' => saved.fetch('manifest').sub('1.2.3', '9.9.9'))))
+      2.times { responses << SocketError.new('offline') }
+      expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:acquisition)
+
+      File.write(cache_path, '{corrupt')
+      2.times { responses << SocketError.new('offline') }
+      expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:acquisition)
+    end
+
+    it 'ignores a saved copy that no longer validates for this runtime' do
+      other_platform = platform == 'aarch64-mingw-ucrt' ? 'x64-mingw-ucrt' : 'aarch64-mingw-ucrt'
+      responses << manifest_for([unit], ruby_abi: ruby_abi, platform: other_platform)
+      expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:unsupported_runtime)
+      expect(File).not_to exist(cache_path)
+    end
+
+    it 'keeps a valid plan when the copy cannot be saved' do
+      FileUtils.mkdir_p(File.dirname(cache_path))
+      FileUtils.mkdir_p(cache_path) # a directory where the file belongs
+      expect(reader.policy_plan(['sqlite3'])).to be_success
+      expect(Dir.glob("#{cache_path}.*.tmp")).to be_empty
+    end
+
+    it 'neither saves nor reads a copy without a cache path' do
+      expect(reader(cache: nil).policy_plan(['sqlite3'])).to be_success
+      expect(File).not_to exist(cache_path)
+    end
+
+    it 'does not use the saved copy for a repair plan' do
+      prime_cache
+      2.times { responses << SocketError.new('offline') }
+      expect(reader.recovery_plan(['sqlite3'])).not_to be_success
     end
   end
 

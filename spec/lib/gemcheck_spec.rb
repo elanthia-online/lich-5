@@ -125,6 +125,7 @@ RSpec.describe Lich::GemCheck do
         allow(Lich::AcceptedGemPolicy).to receive(:new).with(recovery: recovery).and_return(policy)
         allow(policy).to receive(:check).with(dependencies).and_return(check)
         allow(policy).to receive(:activate!).with(check).and_return(true)
+        allow(policy).to receive(:cached_plan).and_return(nil)
         allow(described_class).to receive(:recovery_units_approved?).and_return(true)
         allow(described_class).to receive(:write_recovery_log)
       end
@@ -220,6 +221,86 @@ RSpec.describe Lich::GemCheck do
           expect(described_class).not_to receive(:recovery_units_approved?)
           expect(described_class).to receive(:alert).with(missing: ['ox'], groups: [:default], error: unsupported)
           expect { described_class.verify! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+        end
+      end
+
+      context 'when the accepted manifest cannot be fetched' do
+        let(:offline) { Lich::AcceptedGemPolicy::AcquisitionError.new('OpenURI::HTTPError: 618 jwt:expired') }
+
+        before { described_class.startup_notes.clear }
+        after { described_class.startup_notes.clear }
+
+        it 'saves the accepted manifest beside Lich data' do
+          stub_const('DATA_DIR', '/lich/data')
+          expect(Lich::DependencyRecovery).to receive(:new)
+            .with(hash_including(manifest_cache_path: File.join('/lich/data', Lich::DependencyRecovery::MANIFEST_CACHE_FILENAME)))
+            .and_return(recovery)
+          described_class.verify!
+        end
+
+        context 'with no usable saved copy' do
+          before do
+            allow(policy).to receive(:check).and_raise(offline)
+            allow(policy).to receive(:cached_plan).and_return(nil)
+          end
+
+          it 'starts without enforcement when no declared gem is missing, and notes it' do
+            expect(described_class).to receive(:missing_gems).with([:default]).and_return([])
+            expect(described_class).not_to receive(:alert)
+            expect(policy).not_to receive(:activate!)
+            expect(recovery).not_to receive(:recover)
+            expect { described_class.verify! }.not_to raise_error
+            expect(described_class.startup_notes).to contain_exactly(a_string_including('618 jwt:expired', 'without checking accepted gem versions'))
+          end
+
+          it 'reports missing gems with the fetch failure and attempts no repair' do
+            allow(described_class).to receive(:missing_gems).and_return(['ox'])
+            expect(recovery).not_to receive(:recover)
+            expect(described_class).not_to receive(:recovery_units_approved?)
+            expect(described_class).to receive(:alert).with(missing: ['ox'], groups: [:default], error: offline)
+            expect { described_class.verify! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+          end
+        end
+
+        context 'with a saved copy' do
+          let(:cached) do
+            Lich::DependencyRecovery::Plan.new(units: units, source: :cached, fetched_at: '2026-11-30T12:00:00Z',
+                                               acquisition_error: 'OpenURI::HTTPError: 618 jwt:expired')
+          end
+
+          before { allow(policy).to receive(:cached_plan).and_return(cached) }
+
+          it 'enforces and activates the saved accepted versions, and notes it' do
+            expect(described_class).not_to receive(:missing_gems)
+            expect(policy).to receive(:activate!).with(check)
+            expect { described_class.verify! }.not_to raise_error
+            expect(described_class.startup_notes).to contain_exactly(a_string_including('618 jwt:expired', '2026-11-30T12:00:00Z'))
+          end
+
+          it 'checks installed gems only when the saved copy predates a gem this Lich declares' do
+            allow(policy).to receive(:check).and_raise(Lich::AcceptedGemPolicy::CoverageError, 'accepted recovery policy does not cover required gem newgem')
+            expect(described_class).to receive(:missing_gems).with([:default]).and_return([])
+            expect(described_class).not_to receive(:alert)
+            expect(recovery).not_to receive(:recover)
+            expect { described_class.verify! }.not_to raise_error
+            expect(described_class.startup_notes).to contain_exactly(a_string_including('618 jwt:expired', 'newgem', 'without checking'))
+          end
+
+          it 'still fails closed on missing coverage in a fetched policy' do
+            allow(policy).to receive(:cached_plan).and_return(nil)
+            allow(policy).to receive(:check).and_raise(Lich::AcceptedGemPolicy::CoverageError, 'not covered')
+            expect(described_class).to receive(:alert) { |**args| expect(args.fetch(:error)).to be_a(Lich::AcceptedGemPolicy::CoverageError) }
+            expect { described_class.verify! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+          end
+
+          it 'stops without a repair when the saved copy needs one' do
+            allow(policy).to receive(:check).and_raise(offline)
+            expect(described_class).not_to receive(:missing_gems)
+            expect(described_class).not_to receive(:recovery_units_approved?)
+            expect(recovery).not_to receive(:recover)
+            expect(described_class).to receive(:alert) { |**args| expect(args.fetch(:error)).to be(offline) }
+            expect { described_class.verify! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+          end
         end
       end
 
@@ -458,7 +539,7 @@ RSpec.describe Lich::GemCheck do
           expect(Lich::BundlerRecovery).to receive(:new).with(hash_including(relaunch: false)).and_raise(stop)
           expect { described_class.recover_with_bundler_consent!(['ox']) }.to raise_error(stop)
         else
-          expect(Lich::DependencyRecovery).to receive(:new).with(relaunch: false).and_raise(stop)
+          expect(Lich::DependencyRecovery).to receive(:new).with(hash_including(relaunch: false)).and_raise(stop)
           call = kind == :windows ? -> { described_class.verify_windows!([:default]) } : -> { described_class.recover_with_consent!(['ox']) }
           expect { call.call }.to raise_error(stop)
         end
@@ -1144,10 +1225,10 @@ RSpec.describe Lich::GemCheck do
       allow(described_class).to receive(:write_log)
     end
 
-    it 'stops an offline healthy installation with retry guidance and no installer link' do
+    it 'stops an offline installation that needs a repair with retry guidance and no installer link' do
       error = Lich::AcceptedGemPolicy::AcquisitionError.new('SocketError: offline')
       body = described_class.build_alert_body([], error)
-      expect(body).to include('Check your network connection and retry', 'Startup requires reachable policy')
+      expect(body).to include('Check your network connection and retry', 'need a repair that requires it')
       expect(body).not_to include("You're missing", 'Missing gems:')
       expect(described_class).to receive(:alert_windows).with(body, download: false)
       described_class.alert(error: error)
@@ -1268,10 +1349,10 @@ RSpec.describe Lich::GemCheck do
       allow(described_class).to receive(:write_log)
     end
 
-    it 'stops an offline healthy installation with retry guidance and no installer link' do
+    it 'stops an offline installation that needs a repair with retry guidance and no installer link' do
       error = Lich::AcceptedGemPolicy::AcquisitionError.new('SocketError: offline')
       body = described_class.build_alert_body([], error)
-      expect(body).to include('Check your network connection and retry', 'Startup requires reachable policy')
+      expect(body).to include('Check your network connection and retry', 'need a repair that requires it')
       expect(body).not_to include("You're missing", 'Missing gems:')
       expect(described_class).to receive(:alert_windows).with(body, download: false)
       described_class.alert(error: error)

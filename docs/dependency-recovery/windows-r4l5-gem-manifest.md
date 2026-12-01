@@ -187,10 +187,33 @@ Timeout stops before runtime writes or helper launch, removes partial staging,
 and reports network retry guidance without an installer link. The next launch
 starts a new workspace, so a persistently slow connection may hit the cap again;
 use a faster connection or request a reviewed budget/package-sizing adjustment.
-Per-connection/read limits also apply. Unavailable service, an unsupported target,
-invalid declarations or invalid policy stops Windows startup with an explicit error. There is no cached
-policy or offline success fallback. A healthy local gem set still requires the
-accepted policy lookup.
+Per-connection/read limits also apply. An unsupported target, invalid
+declarations or invalid policy stops Windows startup with an explicit error.
+
+An unreachable manifest is different: a network failure (for example GitHub's
+release CDN answering `618 jwt:expired`) says nothing about whether the
+installed gems are acceptable. Startup handles it in this order:
+
+1. The fetch is retried once, after a short pause, within the same manifest
+   time budget. The retry gets a newly signed release-asset redirect. Client
+   errors such as 404 are not retried.
+2. Each start that gets a manifest yielding a valid plan saves it to
+   `DATA_DIR/r4l5-gem-manifest.cache.json` (raw bytes, source URL, SHA-256 and
+   fetch time; written atomically, and a failed write is ignored). When the
+   fetch fails, the saved copy is used if it is for the same manifest URL and
+   its digest matches. It goes through the same validation, and its accepted
+   versions are enforced and activated as usual. The debug log records that
+   the saved copy was used and when it was fetched. A saved copy that does
+   not cover a gem this Lich declares (it predates a Lich update) counts as
+   no usable copy.
+3. With no usable saved copy, startup applies the plain missing-gem check,
+   as for an unsupported target, and the debug log records that accepted
+   versions were not checked.
+
+Neither fallback repairs: when a repair is needed, startup stops with the retry
+guidance, since the repair downloads from the same host. Invalid policy never
+falls back to the saved copy, and repair planning (`recovery_plan`, such as the
+sqlite3 load repair) always uses a freshly fetched manifest.
 
 A missing transitive dependency in an otherwise accepted installed gem is a
 local installation failure: repair or reinstall Ruby4Lich5, then retry. It is

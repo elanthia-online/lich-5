@@ -169,6 +169,10 @@ module Lich
       (spec.version > accepted || (equivalent && spec.version == accepted)) && Gem::Platform.match_spec?(spec) && !spec.missing_extensions?
     end
 
+    # @return [DependencyRecovery::Plan, nil] the plan the last #check used
+    #   when it came from the cached manifest (the live fetch failed), else nil
+    attr_reader :cached_plan
+
     # @param ruby_version [String] the Ruby to judge the target against: the
     #   running one at startup, the inventory's +ruby_version+ (the Ruby the
     #   build ships) in a pre-publication check
@@ -180,7 +184,19 @@ module Lich
       @ruby_version = Gem::Version.new(ruby_version)
     end
 
+    # A check from the cached manifest that needs a repair raises
+    # AcquisitionError: the repair downloads from the host that just failed.
     def check(dependencies)
+      @cached_plan = nil
+      result = check_policy(dependencies)
+      if @cached_plan && result.needed.any?
+        raise AcquisitionError, "#{@cached_plan.acquisition_error} (the cached accepted policy from #{@cached_plan.fetched_at} needs a gem repair, which requires the network)"
+      end
+
+      result
+    end
+
+    def check_policy(dependencies)
       dependencies = Array(dependencies)
       raise Error, 'no required startup dependencies were declared' if dependencies.empty?
       plan = @recovery.policy_plan(dependencies.map(&:name))
@@ -192,6 +208,7 @@ module Lich
                end
         raise type, plan.error
       end
+      @cached_plan = plan if plan.cached?
       begin
         minimum_ruby = RecoveryUnitPolicy.minimum_ruby_version(plan.target)
       rescue RecoveryUnitPolicy::Error => e
@@ -301,6 +318,8 @@ module Lich
     rescue Gem::Exception => e
       raise PolicyError, "installed gems cannot satisfy accepted startup policy: #{e.message}"
     end
+
+    private :check_policy
 
     # @param floors [Hash{String => Gem::Version}] per-package startup floors
     # @param accepted [Hash{String => Gem::Version, nil}, nil] accepted package
