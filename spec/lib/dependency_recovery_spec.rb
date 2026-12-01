@@ -4,6 +4,7 @@ require 'fileutils'
 require 'json'
 require 'open3'
 require 'pp'
+require 'socket'
 require 'rubygems/package'
 require 'stringio'
 require 'tmpdir'
@@ -1415,14 +1416,14 @@ RSpec.describe Lich::DependencyRecovery do
     end
 
     it 'reports an unavailable policy without making runtime changes' do
-      subject = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, http_get: ->(_) { raise SocketError, 'offline' })
+      subject = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, http_get: ->(_) { raise SocketError, 'offline' }, sleeper: ->(_) {})
       expect(subject.policy_plan(['sqlite3']).error).to include('offline')
       expect(installed).to be_empty
     end
 
     [Net::ProtocolError, Net::HTTPBadResponse].each do |error_class|
       it "classifies #{error_class} as a policy acquisition failure" do
-        subject = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, http_get: ->(_) { raise error_class, 'proxy failure' })
+        subject = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, http_get: ->(_) { raise error_class, 'proxy failure' }, sleeper: ->(_) {})
         plan = subject.policy_plan(['sqlite3'])
         expect(plan.error_kind).to eq(:acquisition)
         expect(plan.error).to include('proxy failure')
@@ -1517,6 +1518,365 @@ RSpec.describe Lich::DependencyRecovery do
       subject.send(:backup_existing_packages, unit.fetch('packages'), File.join(gem_home, 'backup'), moved, preserve_newer: true)
       expect(moved).to be_empty
       expect(File.read(newer.loaded_from)).to eq('newer registration')
+    end
+  end
+
+  describe 'policy fetch retry and saved manifest' do
+    let(:unit) { gem_unit(name: 'sqlite3', artifact_url: artifact_url, body: artifact_body) }
+    let(:manifest) { manifest_for([unit], ruby_abi: ruby_abi, platform: platform) }
+    let(:cache_dir) { Dir.mktmpdir('lich-manifest-cache') }
+    let(:cache_path) { File.join(cache_dir, 'data', described_class::MANIFEST_CACHE_FILENAME) }
+    let(:sleeps) { [] }
+    let(:responses) { [] }
+    let(:requests) { [] }
+
+    after { FileUtils.remove_entry(cache_dir) if Dir.exist?(cache_dir) }
+
+    def http_error(status)
+      OpenURI::HTTPError.new(status, StringIO.new.tap { |io| io.define_singleton_method(:status) { status.split(' ', 2) } })
+    end
+
+    def reader(url: manifest_url, cache: cache_path, lich_version: '5.25.0')
+      described_class.new(
+        manifest_url: url, gem_home: gem_home, temp_dir: recovery_temp_dir, manifest_cache_path: cache, lich_version: lich_version,
+        sleeper: ->(seconds) { sleeps << seconds },
+        http_get: lambda do |requested|
+          requests << requested
+          response = responses.empty? ? manifest : responses.shift
+          raise response if response.is_a?(Exception)
+
+          response
+        end
+      )
+    end
+
+    # A live plan startup accepted: plan, then save, as GemCheck does after
+    # activation.
+    def accept(subject = reader)
+      plan = subject.policy_plan(['sqlite3'])
+      subject.save_accepted_manifest(plan)
+      plan
+    end
+
+    def prime_cache
+      expect(accept).to be_success
+      requests.clear
+    end
+
+    it 'retries a failed signed release-asset redirect once, then uses the fresh response' do
+      responses << http_error('618 jwt:expired')
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_success
+      expect(plan).not_to be_cached
+      expect(requests.length).to eq(2)
+      expect(sleeps).to eq([described_class::MANIFEST_RETRY_DELAY_SECONDS])
+    end
+
+    it 'retries a dropped connection once' do
+      responses << Errno::ECONNRESET.new
+      expect(reader.policy_plan(['sqlite3'])).to be_success
+      expect(requests.length).to eq(2)
+    end
+
+    it 'does not retry a client error that a retry cannot change' do
+      responses << http_error('404 Not Found')
+      plan = reader(cache: nil).policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(requests.length).to eq(1)
+      expect(sleeps).to be_empty
+    end
+
+    it 'retries a body cut short, then uses the full response' do
+      responses << described_class::IncompleteTransferError.new('manifest body ended after 10 of 20 bytes')
+      plan = reader(cache: nil).policy_plan(['sqlite3'])
+      expect(plan).to be_success
+      expect(requests.length).to eq(2)
+    end
+
+    it 'retries a compressed body that fails to decode' do
+      responses << Zlib::DataError.new('invalid stored block lengths')
+      expect(reader(cache: nil).policy_plan(['sqlite3'])).to be_success
+      expect(requests.length).to eq(2)
+    end
+
+    it 'uses the saved copy when every body is cut short' do
+      prime_cache
+      2.times { responses << described_class::IncompleteTransferError.new('manifest body ended after 10 of 20 bytes') }
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_cached
+      expect(plan.acquisition_error).to include('IncompleteTransferError', '10 of 20')
+    end
+
+    it 'still treats a complete malformed manifest as invalid, without a retry or the saved copy' do
+      prime_cache
+      responses << manifest[0, manifest.length / 2]
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:invalid)
+      expect(plan).not_to be_cached
+      expect(requests.length).to eq(1)
+    end
+
+    it 'gives up after the second failed attempt' do
+      2.times { responses << SocketError.new('offline') }
+      plan = reader(cache: nil).policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(plan.error).to include('offline')
+      expect(requests.length).to eq(2)
+    end
+
+    it 'saves nothing when planning alone' do
+      expect(reader.policy_plan(['sqlite3'])).to be_success
+      expect(File).not_to exist(cache_path)
+    end
+
+    it 'saves the manifest of a live plan startup accepted' do
+      prime_cache
+      saved = JSON.parse(File.read(cache_path))
+      expect(saved).to include('schema' => 1, 'url' => manifest_url, 'lich_version' => '5.25.0', 'manifest' => manifest, 'sha256' => sha256(manifest))
+      expect(Time.iso8601(saved.fetch('fetched_at'))).to be_within(60).of(Time.now)
+    end
+
+    it 'does not save an invalid manifest or replace the saved copy with it' do
+      prime_cache
+      invalid = JSON.parse(manifest)
+      invalid['targets'].first['units'].first['packages'].first['sha256'] = 'invalid'
+      responses << JSON.generate(invalid)
+      expect(accept.error_kind).to eq(:invalid)
+      expect(JSON.parse(File.read(cache_path)).fetch('manifest')).to eq(manifest)
+    end
+
+    it 'keeps the saved copy when startup rejects a newly fetched manifest that planned' do
+      prime_cache
+      rejected = JSON.parse(manifest).merge('note' => 'rejected by startup')
+      responses << JSON.generate(rejected)
+      expect(reader.policy_plan(['sqlite3'])).to be_success # but never accepted, so never saved
+
+      2.times { responses << SocketError.new('offline') }
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_cached
+      expect(JSON.parse(JSON.parse(File.read(cache_path)).fetch('manifest'))).not_to include('note')
+    end
+
+    it 'never saves a cached plan' do
+      prime_cache
+      before = File.read(cache_path)
+      2.times { responses << SocketError.new('offline') }
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_cached
+      reader.save_accepted_manifest(plan)
+      expect(File.read(cache_path)).to eq(before)
+    end
+
+    it 'replaces the saved copy with each newly accepted manifest' do
+      prime_cache
+      newer = JSON.parse(manifest).merge('note' => 'republished')
+      responses << JSON.generate(newer)
+      expect(accept).to be_success
+      expect(JSON.parse(JSON.parse(File.read(cache_path)).fetch('manifest'))).to include('note' => 'republished')
+    end
+
+    it 'plans from the saved copy, validated again, when the manifest cannot be fetched' do
+      prime_cache
+      fetched_at = JSON.parse(File.read(cache_path)).fetch('fetched_at')
+      2.times { responses << http_error('618 jwt:expired') }
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_success
+      expect(plan).to be_cached
+      expect(plan.fetched_at).to eq(fetched_at)
+      expect(plan.acquisition_error).to include('618 jwt:expired')
+      expect(plan.units.map { |entry| entry.fetch('id') }).to eq(['sqlite3'])
+      expect(installed).to be_empty
+    end
+
+    it 'never consults the saved copy for an invalid manifest' do
+      prime_cache
+      responses << '{invalid'
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:invalid)
+      expect(plan).not_to be_cached
+    end
+
+    it 'ignores a saved copy for another manifest URL' do
+      prime_cache
+      other = 'https://mirror.example.test/R4L5-gem-manifest.json'
+      2.times { responses << SocketError.new('offline') }
+      plan = reader(url: other).policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(plan.error).to include('offline')
+    end
+
+    it 'ignores a saved copy from another Lich version, as after an update' do
+      prime_cache
+      2.times { responses << SocketError.new('offline') }
+      plan = reader(lich_version: '5.26.0').policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(plan).not_to be_cached
+
+      2.times { responses << SocketError.new('offline') }
+      expect(reader.policy_plan(['sqlite3'])).to be_cached
+    end
+
+    it 'saves over the copy from an earlier Lich version on the first fetch after an update' do
+      prime_cache
+      expect(accept(reader(lich_version: '5.26.0'))).to be_success
+      expect(JSON.parse(File.read(cache_path))).to include('lich_version' => '5.26.0')
+    end
+
+    it 'ignores an altered or corrupt saved copy' do
+      prime_cache
+      saved = JSON.parse(File.read(cache_path))
+      File.write(cache_path, JSON.generate(saved.merge('manifest' => saved.fetch('manifest').sub('1.2.3', '9.9.9'))))
+      2.times { responses << SocketError.new('offline') }
+      expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:acquisition)
+
+      File.write(cache_path, '{corrupt')
+      2.times { responses << SocketError.new('offline') }
+      expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:acquisition)
+    end
+
+    it 'does not save a live manifest with no target for this runtime' do
+      other_platform = platform == 'aarch64-mingw-ucrt' ? 'x64-mingw-ucrt' : 'aarch64-mingw-ucrt'
+      responses << manifest_for([unit], ruby_abi: ruby_abi, platform: other_platform)
+      expect(accept.error_kind).to eq(:unsupported_runtime)
+      expect(File).not_to exist(cache_path)
+    end
+
+    it 'ignores a saved copy for a different runtime during an outage' do
+      prime_cache
+      expect(File).to exist(cache_path)
+      other_platform = platform == 'aarch64-mingw-ucrt' ? 'x64-mingw-ucrt' : 'aarch64-mingw-ucrt'
+      allow(Gem::Platform).to receive(:local).and_return(Gem::Platform.new(other_platform))
+      2.times { responses << SocketError.new('offline') }
+
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(plan).not_to be_cached
+    end
+
+    it 'keeps a valid plan when the copy cannot be saved' do
+      FileUtils.mkdir_p(File.dirname(cache_path))
+      FileUtils.mkdir_p(cache_path) # a directory where the file belongs
+      expect(accept).to be_success
+      expect(Dir.glob("#{cache_path}.*.tmp")).to be_empty
+    end
+
+    it 'neither saves nor reads a copy without a cache path' do
+      expect(accept(reader(cache: nil))).to be_success
+      expect(File).not_to exist(cache_path)
+    end
+
+    context 'with a real HTTP server that ends a response early' do
+      # Plain HTTP on loopback stands in for the release CDN; only the HTTPS
+      # URL check is relaxed, so the real fetch, Net::HTTP and OpenURI run.
+      let(:server) { TCPServer.new('127.0.0.1', 0) }
+      let(:url) { "http://127.0.0.1:#{server.addr[1]}/R4L5-gem-manifest.json" }
+      let(:connections) { [] }
+
+      after { server.close unless server.closed? }
+
+      def gzip(text)
+        StringIO.new.tap do |io|
+          writer = Zlib::GzipWriter.new(io)
+          writer.write(text)
+          writer.close
+        end.string
+      end
+
+      # Answers each connection with the next raw reply, then closes it.
+      def serve(*replies)
+        Thread.new do
+          replies.each do |reply|
+            client = server.accept
+            connections << client.readpartial(4096)
+            client.write(reply)
+            client.close
+          end
+        end
+      end
+
+      def live_reader
+        described_class.new(manifest_url: url, gem_home: gem_home, temp_dir: recovery_temp_dir, manifest_cache_path: cache_path,
+                            lich_version: '5.25.0', sleeper: ->(_) {}).tap do |subject|
+          allow(subject).to receive(:parse_https_uri!) { |value, _label| URI.parse(value.to_s) }
+        end
+      end
+
+      def save_copy
+        saver = reader(url: url)
+        allow(saver).to receive(:parse_https_uri!) { |value, _label| URI.parse(value.to_s) }
+        expect(accept(saver)).to be_success
+      end
+
+      {
+        'headers and then a closed connection'   => ->(_) { "HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n" },
+        'a body shorter than its Content-Length' => ->(body) { "HTTP/1.1 200 OK\r\nContent-Length: #{body.bytesize}\r\n\r\n#{body[0, 10]}" },
+        'a compressed body cut short'            => lambda do |body|
+          packed = gzip(body)
+          "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: #{packed.bytesize}\r\n\r\n#{packed[0, packed.bytesize / 2]}"
+        end
+      }.each do |label, reply|
+        it "retries #{label}, then plans from the saved copy" do
+          save_copy
+          thread = serve(instance_exec(manifest, &reply), instance_exec(manifest, &reply))
+          plan = live_reader.policy_plan(['sqlite3'])
+          thread.join(5)
+          expect(connections.length).to eq(2)
+          expect(plan).to be_cached
+          expect(plan.acquisition_error).to include('IncompleteTransferError')
+        end
+      end
+
+      it 'uses a complete response from the same server' do
+        thread = serve("HTTP/1.1 200 OK\r\nContent-Length: #{manifest.bytesize}\r\n\r\n#{manifest}")
+        plan = live_reader.policy_plan(['sqlite3'])
+        thread.join(5)
+        expect(plan).to be_success
+        expect(plan).not_to be_cached
+        expect(connections.length).to eq(1)
+      end
+    end
+
+    it 'does not use the saved copy for a repair plan' do
+      prime_cache
+      2.times { responses << SocketError.new('offline') }
+      expect(reader.recovery_plan(['sqlite3'])).not_to be_success
+    end
+  end
+
+  describe 'manifest body completeness' do
+    let(:subject) { described_class.new(manifest_url: 'https://example.test/m.json', gem_home: gem_home, temp_dir: recovery_temp_dir) }
+
+    def response(body, headers)
+      StringIO.new(body).tap do |io|
+        OpenURI::Meta.init(io)
+        headers.each { |name, value| io.meta_add_field(name, value) }
+        io.base_uri = URI('https://example.test/m.json')
+      end
+    end
+
+    def fetch_with(remote)
+      allow_any_instance_of(URI::HTTPS).to receive(:open).and_yield(remote)
+      subject.send(:fetch, 'https://example.test/m.json')
+    end
+
+    it 'raises an incomplete transfer when fewer bytes arrive than Content-Length announces' do
+      expect { fetch_with(response('{"schema":', 'content-length' => '40')) }
+        .to raise_error(described_class::IncompleteTransferError, /10 of 40 bytes/)
+    end
+
+    it 'accepts a body that matches its Content-Length' do
+      expect(fetch_with(response('{"schema":1}', 'content-length' => '12'))).to eq('{"schema":1}')
+    end
+
+    it 'accepts a body without a Content-Length, or with one that does not describe it' do
+      expect(fetch_with(response('{"a":1}', {}))).to eq('{"a":1}')
+      expect(fetch_with(response('{"a":1}', 'content-length' => '99', 'content-encoding' => 'gzip'))).to eq('{"a":1}')
+      expect(fetch_with(response('{"a":1}', 'content-length' => '99', 'content-range' => 'bytes 0-6/99'))).to eq('{"a":1}')
+    end
+
+    it 'checks an identity-encoded body' do
+      expect { fetch_with(response('{"a"', 'content-length' => '7', 'content-encoding' => 'identity')) }
+        .to raise_error(described_class::IncompleteTransferError)
     end
   end
 

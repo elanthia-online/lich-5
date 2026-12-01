@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require 'digest'
+require 'json'
 require 'open3'
+require 'stringio'
 require 'rbconfig'
 require 'tmpdir'
 require 'fileutils'
@@ -283,11 +286,69 @@ RSpec.describe Lich::AcceptedGemPolicy do
     end
   end
 
+  context 'with a plan from the saved manifest' do
+    let(:plan) do
+      Lich::DependencyRecovery::Plan.new(units: [unit], target: target, source: :cached, fetched_at: '2026-11-30T12:00:00Z',
+                                         acquisition_error: 'OpenURI::HTTPError: 618 jwt:expired')
+    end
+
+    it 'checks and activates exactly as with a fetched plan, and exposes the saved plan' do
+      installed['sqlite3'] = [spec('sqlite3', '2.10.1'), spec('sqlite3', '2.10.2')]
+      check = policy.check(dependencies)
+      expect(check.needed).to be_empty
+      expect(policy.cached_plan).to be(plan)
+      policy.activate!(check)
+      expect(active.fetch('sqlite3').version.to_s).to eq('2.10.2')
+    end
+
+    it 'raises an acquisition failure instead of planning a repair it cannot download' do
+      installed['sqlite3'] = [spec('sqlite3', '2.10.1')]
+      expect { policy.check(dependencies) }.to raise_error(described_class::AcquisitionError, /618 jwt:expired.*2026-11-30T12:00:00Z.*repair/)
+      expect(policy.cached_plan).to be(plan)
+    end
+  end
+
+  it 'reports no saved plan after a check of a fetched plan' do
+    installed['sqlite3'] = [spec('sqlite3', '2.10.2')]
+    policy.check(dependencies)
+    expect(policy.cached_plan).to be_nil
+  end
+
   it 'preserves an acquisition failure category from the actual policy reader' do
-    reader = Lich::DependencyRecovery.new(http_get: ->(_url) { raise SocketError, 'fixture offline' })
+    reader = Lich::DependencyRecovery.new(http_get: ->(_url) { raise SocketError, 'fixture offline' }, sleeper: ->(_) {})
     actual = described_class.new(recovery: reader, find_specs: ->(_name) { [spec('sqlite3', '2.10.2')] }, loaded_specs: {})
     expect(reader).not_to receive(:recover)
     expect { actual.check(dependencies) }.to raise_error(described_class::AcquisitionError, /fixture offline/)
+  end
+
+  it 'checks against the copy an earlier start saved when the actual reader cannot fetch the manifest' do
+    Dir.mktmpdir('lich-policy-cache') do |dir|
+      body = 'sqlite3 gem'
+      artifact = { 'url' => 'https://example.test/sqlite3.gem', 'filename' => 'sqlite3-2.10.2.gem',
+                   'sha256' => "sha256:#{Digest::SHA256.hexdigest(body)}", 'archive' => 'gem' }
+      served = { 'ruby_abi' => RUBY_VERSION.split('.').first(2).join('.'), 'platform' => Gem::Platform.local.to_s,
+                 'units' => [unit.merge('artifact' => artifact)] }
+      manifest = JSON.generate('schema' => 1, 'targets' => [served])
+      online = true
+      reader = Lich::DependencyRecovery.new(
+        manifest_cache_path: File.join(dir, Lich::DependencyRecovery::MANIFEST_CACHE_FILENAME), sleeper: ->(_) {},
+        http_get: ->(_url) { online ? manifest : raise(OpenURI::HTTPError.new('618 jwt:expired', StringIO.new)) }
+      )
+      installed['sqlite3'] = [spec('sqlite3', '2.10.2')]
+      first = described_class.new(recovery: reader, find_specs: ->(name) { installed.fetch(name, []) }, loaded_specs: {})
+      accepted = first.check(dependencies)
+      expect(accepted.needed).to be_empty
+      expect(first.cached_plan).to be_nil
+      reader.save_accepted_manifest(accepted.plan) # as GemCheck does after activation
+
+      online = false
+      second = described_class.new(recovery: reader, find_specs: ->(name) { installed.fetch(name, []) }, loaded_specs: {})
+      expect(second.check(dependencies).needed).to be_empty
+      expect(second.cached_plan.acquisition_error).to include('618 jwt:expired')
+
+      installed['sqlite3'] = [spec('sqlite3', '2.10.1')]
+      expect { second.check(dependencies) }.to raise_error(described_class::AcquisitionError, /needs a gem repair/)
+    end
   end
 
   it 'preserves a malformed-policy failure category from the actual reader' do

@@ -187,10 +187,44 @@ Timeout stops before runtime writes or helper launch, removes partial staging,
 and reports network retry guidance without an installer link. The next launch
 starts a new workspace, so a persistently slow connection may hit the cap again;
 use a faster connection or request a reviewed budget/package-sizing adjustment.
-Per-connection/read limits also apply. Unavailable service, an unsupported target,
-invalid declarations or invalid policy stops Windows startup with an explicit error. There is no cached
-policy or offline success fallback. A healthy local gem set still requires the
-accepted policy lookup.
+Per-connection/read limits also apply. Invalid declarations or invalid policy
+stop Windows startup with an explicit error. A valid manifest without a target
+for this Ruby and platform uses the plain missing-gem check.
+
+An unreachable manifest is different: a network failure (for example GitHub's
+release CDN answering `618 jwt:expired`) says nothing about whether the
+installed gems are acceptable. Startup handles it in this order:
+
+1. The fetch is retried once, after a short pause, within the same manifest
+   time budget. The retry gets a newly signed release-asset redirect. A body
+   that ended early counts as a network failure and is retried too: one
+   shorter than its `Content-Length`, an empty one (headers and then a closed
+   connection, or a compressed body cut short, which Net::HTTP returns as
+   nothing), or a compressed body that fails to decode. An empty published
+   manifest is therefore treated as a failed download. Client errors such as
+   404 are not retried, and a complete but malformed manifest is invalid
+   policy.
+2. A start whose live manifest startup accepts (the policy check passes and
+   the selected gems activate) saves it to
+   `DATA_DIR/r4l5-gem-manifest.cache.json`: raw bytes, source URL, Lich
+   version, SHA-256 and fetch time, written atomically; a failed write is
+   ignored. A manifest that startup rejects, or that needs a repair, never
+   replaces the saved copy; after a repair, the next start saves it. When the
+   fetch fails, the saved copy is used if it is for the same manifest URL and
+   the same Lich version, and its digest matches. It goes through the same
+   validation, and its accepted versions are enforced and activated as usual.
+   The log records that the saved copy was checked and when it was fetched,
+   including when that check stops startup. A copy saved by another Lich
+   version is not used: it was accepted for that version's Gemfile, so the
+   first start after an update during an outage takes step 3.
+3. With no usable saved copy, startup applies the plain missing-gem check,
+   as for an unsupported target, and the debug log records that accepted
+   versions were not checked.
+
+Neither fallback repairs. A repair is planned only from a live manifest, so
+when one is needed, startup stops with the retry guidance. Invalid policy never
+falls back to the saved copy, and repair planning (`recovery_plan`, such as the
+sqlite3 load repair) always uses a freshly fetched manifest.
 
 A missing transitive dependency in an otherwise accepted installed gem is a
 local installation failure: repair or reinstall Ruby4Lich5, then retry. It is
@@ -374,9 +408,10 @@ before on every Lich release.
 
 ## Supported-client policy retention
 
-Because Windows startup requires reachable accepted policy, promotion must
-preserve startup compatibility for every explicitly supported client revision,
-including its roots, manifest schema, target ABI/platform and requirements.
+Promotion must preserve startup compatibility for every explicitly supported
+client revision, including clients that require reachable accepted policy.
+Preserve each client's roots, manifest schema, target ABI/platform and
+requirements.
 A new client declaration or dependency floor must not silently withdraw policy
 coverage or invalidate requirements for a still-supported older client. Retain
 that client's compatible policy and recovery coverage until maintainers explicitly
