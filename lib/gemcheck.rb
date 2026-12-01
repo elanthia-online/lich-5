@@ -130,24 +130,48 @@ module Lich
 
     # Whether this start skips the gem check: the --bypass-gemcheck argument
     # (any case), or LICH_BYPASS_GEMCHECK set to anything but empty, 0,
-    # false, no or off. Then nothing checks, pins or repairs gems: RubyGems
-    # loads the newest installed version of each, and a missing gem raises
-    # its LoadError where it is required.
+    # false, no or off. Then GemCheck and init.rb's sqlite3 and gtk3 load
+    # repairs neither check, pin nor repair gems: RubyGems loads the newest
+    # installed version of each, and a missing gem raises its LoadError where
+    # it is required. (Lich::Util.install_gem_requirements, which a few
+    # built-in loaders use for ffi, os and kramdown, still installs a missing
+    # gem.)
     # @param argv [Array<String>]
     # @param env [#[]]
     # @return [Boolean]
     def bypass_requested?(argv = ARGV, env = ENV)
-      return true if Array(argv).any? { |arg| arg.to_s.casecmp?(BYPASS_FLAG) }
+      return true if bypass_flag_given?(argv)
 
       value = env[BYPASS_ENV].to_s.strip.downcase
       !value.empty? && !BYPASS_ENV_OFF.include?(value)
     end
 
+    # @param argv [Array<String>]
+    # @return [Boolean] whether +argv+ holds the --bypass-gemcheck argument
+    def bypass_flag_given?(argv = ARGV)
+      Array(argv).any? { |arg| bypass_flag?(arg) }
+    end
+
+    # @param arg [String] one command-line argument
+    # @return [Boolean] whether +arg+ is --bypass-gemcheck, in any case
+    def bypass_flag?(arg)
+      arg.to_s.casecmp?(BYPASS_FLAG)
+    end
+
+    # The startup arguments that choose what Lich does. --bypass-gemcheck is
+    # only a modifier, so a launch with nothing else still opens the default
+    # GUI launcher (see main.rb).
+    # @param argv [Array<String>]
+    # @return [Array<String>] +argv+ without --bypass-gemcheck
+    def launch_args(argv = ARGV)
+      Array(argv).reject { |arg| bypass_flag?(arg) }
+    end
+
     # Records, for the debug log and the console, that the check was skipped.
     # @return [void]
     def note_bypass
-      source = Array(ARGV).any? { |arg| arg.to_s.casecmp?(BYPASS_FLAG) } ? BYPASS_FLAG : BYPASS_ENV
-      message = "Gem check bypassed (#{source}): gem versions are not checked, pinned or repaired."
+      source = bypass_flag_given? ? BYPASS_FLAG : BYPASS_ENV
+      message = "Gem check bypassed (#{source}): GemCheck does not check, pin or repair gems."
       note(message)
       safe_call { $stderr.puts("warning: #{message}") }
       nil

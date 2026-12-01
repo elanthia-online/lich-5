@@ -1,5 +1,6 @@
 --require ./spec/support/terminal_fence
 --require ./spec/support/frontend_mock
 --require ./spec/support/real_keychain_fence
+--require ./spec/support/gemcheck_bypass_fence
 --format progress
 --format ParallelTests::RSpec::RuntimeLogger --out tmp/parallel_runtime_rspec.log

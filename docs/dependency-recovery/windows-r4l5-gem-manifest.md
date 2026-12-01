@@ -241,11 +241,15 @@ compatibility failures and retain maintainer guidance.
 
 `--bypass-gemcheck`, or `LICH_BYPASS_GEMCHECK` set to anything but empty, `0`,
 `false`, `no` or `off`, skips the startup gem check on every platform. It also
-skips the sqlite3 and gtk3 load repairs in `lib/init.rb`. Nothing is checked,
-pinned or repaired: RubyGems loads the newest installed version of each gem,
-and a missing gem raises its `LoadError` where it is required. Startup prints a
-warning and records it in the debug log. Use it while changing dependencies
-before the Gemfile and this manifest agree, not for normal play.
+skips the sqlite3 and gtk3 load repairs in `lib/init.rb`. Neither checks, pins
+or repairs gems: RubyGems loads the newest installed version of each gem, and a
+missing gem raises its `LoadError` where it is required. The few built-in
+loaders that use `Lich::Util.install_gem_requirements` (for `ffi`, `os` and
+`kramdown`) still install a missing gem. A launch with only the flag still opens
+the GUI launcher, and sessions a launcher starts get the flag too; the variable
+reaches them through the environment. Startup prints a warning and records it in
+the debug log. Use it while changing dependencies before the Gemfile and this
+manifest agree, not for normal play.
 
 ### Package minimum
 

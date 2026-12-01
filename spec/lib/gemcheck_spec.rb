@@ -76,6 +76,24 @@ RSpec.describe Lich::GemCheck do
     end
   end
 
+  describe '.launch_args' do
+    it 'drops the bypass flag, so a launch with only it still opens the default GUI launcher' do
+      expect(described_class.launch_args(['--BYPASS-GEMCHECK'])).to be_empty
+    end
+
+    it 'keeps every other argument in order' do
+      expect(described_class.launch_args(['--login', 'Char', '--bypass-gemcheck', '--gs3'])).to eq(['--login', 'Char', '--gs3'])
+    end
+  end
+
+  describe '.bypass_flag_given?' do
+    it 'sees only the argument, not the variable' do
+      stub_const('ENV', { 'LICH_BYPASS_GEMCHECK' => '1' })
+      expect(described_class.bypass_flag_given?([])).to be(false)
+      expect(described_class.bypass_flag_given?(['--bypass-gemcheck'])).to be(true)
+    end
+  end
+
   describe '.verify! when bypassed' do
     before { described_class.startup_notes.clear }
     after { described_class.startup_notes.clear }
@@ -91,7 +109,7 @@ RSpec.describe Lich::GemCheck do
         expect(Lich::DependencyRecovery).not_to receive(:new)
 
         expect { described_class.verify!(:default, :gtk) }.to output(/warning: Gem check bypassed \(#{source}\)/).to_stderr
-        expect(described_class.startup_notes).to contain_exactly(a_string_including("Gem check bypassed (#{source})", 'not checked, pinned or repaired'))
+        expect(described_class.startup_notes).to contain_exactly(a_string_including("Gem check bypassed (#{source})", 'GemCheck does not check, pin or repair gems'))
       end
     end
 

@@ -282,10 +282,12 @@ module Lich
                                 LICH_BYPASS_GEMCHECK=1)
 
           Notes:
-            --bypass-gemcheck (or LICH_BYPASS_GEMCHECK=1) skips checking, pinning and
-            repairing gems, for example while the Gemfile and the Ruby4Lich5 manifest
+            --bypass-gemcheck (or LICH_BYPASS_GEMCHECK=1) skips the startup gem check
+            and its repairs, for example while the Gemfile and the Ruby4Lich5 manifest
             disagree during development. A missing or incompatible gem then fails
-            where it is loaded. Do not use it for normal play.
+            where it is loaded, though Lich's built-in loaders still install a missing
+            ffi, os or kramdown. Sessions a launcher starts get the same bypass.
+            Do not use it for normal play.
             The GTK GUI starts by default. To suppress it, pass --no-gui or --no-gtk,
             including when using --headless.
             Prefer --headless PORT or --headless auto for new headless launches.
