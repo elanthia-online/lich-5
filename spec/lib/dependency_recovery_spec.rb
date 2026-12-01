@@ -1549,9 +1549,16 @@ RSpec.describe Lich::DependencyRecovery do
       )
     end
 
+    # A live plan startup accepted: plan, then save, as GemCheck does after
+    # activation.
+    def accept(subject = reader)
+      plan = subject.policy_plan(['sqlite3'])
+      subject.save_accepted_manifest(plan)
+      plan
+    end
+
     def prime_cache
-      plan = reader.policy_plan(['sqlite3'])
-      expect(plan).to be_success
+      expect(accept).to be_success
       requests.clear
     end
 
@@ -1578,6 +1585,36 @@ RSpec.describe Lich::DependencyRecovery do
       expect(sleeps).to be_empty
     end
 
+    it 'retries a body cut short, then uses the full response' do
+      responses << described_class::IncompleteTransferError.new('manifest body ended after 10 of 20 bytes')
+      plan = reader(cache: nil).policy_plan(['sqlite3'])
+      expect(plan).to be_success
+      expect(requests.length).to eq(2)
+    end
+
+    it 'retries a compressed body that fails to decode' do
+      responses << Zlib::DataError.new('invalid stored block lengths')
+      expect(reader(cache: nil).policy_plan(['sqlite3'])).to be_success
+      expect(requests.length).to eq(2)
+    end
+
+    it 'uses the saved copy when every body is cut short' do
+      prime_cache
+      2.times { responses << described_class::IncompleteTransferError.new('manifest body ended after 10 of 20 bytes') }
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_cached
+      expect(plan.acquisition_error).to include('IncompleteTransferError', '10 of 20')
+    end
+
+    it 'still treats a complete malformed manifest as invalid, without a retry or the saved copy' do
+      prime_cache
+      responses << manifest[0, manifest.length / 2]
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:invalid)
+      expect(plan).not_to be_cached
+      expect(requests.length).to eq(1)
+    end
+
     it 'gives up after the second failed attempt' do
       2.times { responses << SocketError.new('offline') }
       plan = reader(cache: nil).policy_plan(['sqlite3'])
@@ -1586,7 +1623,12 @@ RSpec.describe Lich::DependencyRecovery do
       expect(requests.length).to eq(2)
     end
 
-    it 'saves a manifest that yields a valid plan' do
+    it 'saves nothing when planning alone' do
+      expect(reader.policy_plan(['sqlite3'])).to be_success
+      expect(File).not_to exist(cache_path)
+    end
+
+    it 'saves the manifest of a live plan startup accepted' do
       prime_cache
       saved = JSON.parse(File.read(cache_path))
       expect(saved).to include('schema' => 1, 'url' => manifest_url, 'lich_version' => '5.25.0', 'manifest' => manifest, 'sha256' => sha256(manifest))
@@ -1598,15 +1640,37 @@ RSpec.describe Lich::DependencyRecovery do
       invalid = JSON.parse(manifest)
       invalid['targets'].first['units'].first['packages'].first['sha256'] = 'invalid'
       responses << JSON.generate(invalid)
-      expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:invalid)
+      expect(accept.error_kind).to eq(:invalid)
       expect(JSON.parse(File.read(cache_path)).fetch('manifest')).to eq(manifest)
+    end
+
+    it 'keeps the saved copy when startup rejects a newly fetched manifest that planned' do
+      prime_cache
+      rejected = JSON.parse(manifest).merge('note' => 'rejected by startup')
+      responses << JSON.generate(rejected)
+      expect(reader.policy_plan(['sqlite3'])).to be_success # but never accepted, so never saved
+
+      2.times { responses << SocketError.new('offline') }
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_cached
+      expect(JSON.parse(JSON.parse(File.read(cache_path)).fetch('manifest'))).not_to include('note')
+    end
+
+    it 'never saves a cached plan' do
+      prime_cache
+      before = File.read(cache_path)
+      2.times { responses << SocketError.new('offline') }
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan).to be_cached
+      reader.save_accepted_manifest(plan)
+      expect(File.read(cache_path)).to eq(before)
     end
 
     it 'replaces the saved copy with each newly accepted manifest' do
       prime_cache
       newer = JSON.parse(manifest).merge('note' => 'republished')
       responses << JSON.generate(newer)
-      expect(reader.policy_plan(['sqlite3'])).to be_success
+      expect(accept).to be_success
       expect(JSON.parse(JSON.parse(File.read(cache_path)).fetch('manifest'))).to include('note' => 'republished')
     end
 
@@ -1653,7 +1717,7 @@ RSpec.describe Lich::DependencyRecovery do
 
     it 'saves over the copy from an earlier Lich version on the first fetch after an update' do
       prime_cache
-      expect(reader(lich_version: '5.26.0').policy_plan(['sqlite3'])).to be_success
+      expect(accept(reader(lich_version: '5.26.0'))).to be_success
       expect(JSON.parse(File.read(cache_path))).to include('lich_version' => '5.26.0')
     end
 
@@ -1669,22 +1733,34 @@ RSpec.describe Lich::DependencyRecovery do
       expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:acquisition)
     end
 
-    it 'ignores a saved copy that no longer validates for this runtime' do
+    it 'does not save a live manifest with no target for this runtime' do
       other_platform = platform == 'aarch64-mingw-ucrt' ? 'x64-mingw-ucrt' : 'aarch64-mingw-ucrt'
       responses << manifest_for([unit], ruby_abi: ruby_abi, platform: other_platform)
-      expect(reader.policy_plan(['sqlite3']).error_kind).to eq(:unsupported_runtime)
+      expect(accept.error_kind).to eq(:unsupported_runtime)
       expect(File).not_to exist(cache_path)
+    end
+
+    it 'ignores a saved copy for a different runtime during an outage' do
+      prime_cache
+      expect(File).to exist(cache_path)
+      other_platform = platform == 'aarch64-mingw-ucrt' ? 'x64-mingw-ucrt' : 'aarch64-mingw-ucrt'
+      allow(Gem::Platform).to receive(:local).and_return(Gem::Platform.new(other_platform))
+      2.times { responses << SocketError.new('offline') }
+
+      plan = reader.policy_plan(['sqlite3'])
+      expect(plan.error_kind).to eq(:acquisition)
+      expect(plan).not_to be_cached
     end
 
     it 'keeps a valid plan when the copy cannot be saved' do
       FileUtils.mkdir_p(File.dirname(cache_path))
       FileUtils.mkdir_p(cache_path) # a directory where the file belongs
-      expect(reader.policy_plan(['sqlite3'])).to be_success
+      expect(accept).to be_success
       expect(Dir.glob("#{cache_path}.*.tmp")).to be_empty
     end
 
     it 'neither saves nor reads a copy without a cache path' do
-      expect(reader(cache: nil).policy_plan(['sqlite3'])).to be_success
+      expect(accept(reader(cache: nil))).to be_success
       expect(File).not_to exist(cache_path)
     end
 
@@ -1692,6 +1768,43 @@ RSpec.describe Lich::DependencyRecovery do
       prime_cache
       2.times { responses << SocketError.new('offline') }
       expect(reader.recovery_plan(['sqlite3'])).not_to be_success
+    end
+  end
+
+  describe 'manifest body completeness' do
+    let(:subject) { described_class.new(manifest_url: 'https://example.test/m.json', gem_home: gem_home, temp_dir: recovery_temp_dir) }
+
+    def response(body, headers)
+      StringIO.new(body).tap do |io|
+        OpenURI::Meta.init(io)
+        headers.each { |name, value| io.meta_add_field(name, value) }
+        io.base_uri = URI('https://example.test/m.json')
+      end
+    end
+
+    def fetch_with(remote)
+      allow_any_instance_of(URI::HTTPS).to receive(:open).and_yield(remote)
+      subject.send(:fetch, 'https://example.test/m.json')
+    end
+
+    it 'raises an incomplete transfer when fewer bytes arrive than Content-Length announces' do
+      expect { fetch_with(response('{"schema":', 'content-length' => '40')) }
+        .to raise_error(described_class::IncompleteTransferError, /10 of 40 bytes/)
+    end
+
+    it 'accepts a body that matches its Content-Length' do
+      expect(fetch_with(response('{"schema":1}', 'content-length' => '12'))).to eq('{"schema":1}')
+    end
+
+    it 'accepts a body without a Content-Length, or with one that does not describe it' do
+      expect(fetch_with(response('{"a":1}', {}))).to eq('{"a":1}')
+      expect(fetch_with(response('{"a":1}', 'content-length' => '99', 'content-encoding' => 'gzip'))).to eq('{"a":1}')
+      expect(fetch_with(response('{"a":1}', 'content-length' => '99', 'content-range' => 'bytes 0-6/99'))).to eq('{"a":1}')
+    end
+
+    it 'checks an identity-encoded body' do
+      expect { fetch_with(response('{"a"', 'content-length' => '7', 'content-encoding' => 'identity')) }
+        .to raise_error(described_class::IncompleteTransferError)
     end
   end
 

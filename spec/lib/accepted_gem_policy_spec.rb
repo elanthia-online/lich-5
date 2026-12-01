@@ -336,8 +336,10 @@ RSpec.describe Lich::AcceptedGemPolicy do
       )
       installed['sqlite3'] = [spec('sqlite3', '2.10.2')]
       first = described_class.new(recovery: reader, find_specs: ->(name) { installed.fetch(name, []) }, loaded_specs: {})
-      expect(first.check(dependencies).needed).to be_empty
+      accepted = first.check(dependencies)
+      expect(accepted.needed).to be_empty
       expect(first.cached_plan).to be_nil
+      reader.save_accepted_manifest(accepted.plan) # as GemCheck does after activation
 
       online = false
       second = described_class.new(recovery: reader, find_specs: ->(name) { installed.fetch(name, []) }, loaded_specs: {})

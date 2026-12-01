@@ -184,18 +184,37 @@ module Lich
       @ruby_version = Gem::Version.new(ruby_version)
     end
 
-    # A check from the cached manifest that needs a repair raises
-    # AcquisitionError: the repair downloads from the host that just failed.
+    # Checks the installed gems against the accepted policy for
+    # +dependencies+ and selects the versions to activate. When the live
+    # manifest could not be fetched, the recovery's saved copy is used and
+    # #cached_plan returns it; a check from that copy that needs a repair
+    # raises AcquisitionError, since a repair is planned only from a live
+    # manifest.
+    #
+    # @param dependencies [Array<Gem::Dependency>] required startup roots
+    # @return [Check] +needed+ empty when #activate! can run, else the repair
+    # @raise [AcquisitionError] when the policy could not be fetched and no
+    #   saved copy is usable, or the saved copy needs a repair
+    # @raise [UnsupportedRuntimeError] when the manifest has no target for
+    #   this Ruby and platform
+    # @raise [PolicyError] for invalid, uncovered or unsatisfiable policy
+    # @raise [LocalInstallationError] for a local Ruby or gem problem, such as
+    #   RubyTooOldError or RubyInventoryFloorError
     def check(dependencies)
       @cached_plan = nil
       result = check_policy(dependencies)
       if @cached_plan && result.needed.any?
-        raise AcquisitionError, "#{@cached_plan.acquisition_error} (the cached accepted policy from #{@cached_plan.fetched_at} needs a gem repair, which requires the network)"
+        raise AcquisitionError, "#{@cached_plan.acquisition_error} (the saved accepted policy from #{@cached_plan.fetched_at} needs a gem repair, which requires the live policy)"
       end
 
       result
     end
 
+    # The body of #check, without the saved-copy repair refusal.
+    #
+    # @param dependencies [Array<Gem::Dependency>] required startup roots
+    # @return [Check]
+    # @api private
     def check_policy(dependencies)
       dependencies = Array(dependencies)
       raise Error, 'no required startup dependencies were declared' if dependencies.empty?

@@ -126,6 +126,7 @@ RSpec.describe Lich::GemCheck do
         allow(policy).to receive(:check).with(dependencies).and_return(check)
         allow(policy).to receive(:activate!).with(check).and_return(true)
         allow(policy).to receive(:cached_plan).and_return(nil)
+        allow(recovery).to receive(:save_accepted_manifest)
         allow(described_class).to receive(:recovery_units_approved?).and_return(true)
         allow(described_class).to receive(:write_recovery_log)
       end
@@ -230,7 +231,32 @@ RSpec.describe Lich::GemCheck do
         before { described_class.startup_notes.clear }
         after { described_class.startup_notes.clear }
 
-        it 'saves the accepted manifest beside Lich data' do
+        it 'saves the live manifest only after its accepted versions activate' do
+          expect(policy).to receive(:activate!).with(check).ordered
+          expect(recovery).to receive(:save_accepted_manifest).with(plan).ordered
+          described_class.verify!
+        end
+
+        it 'does not save a manifest whose activation fails' do
+          allow(policy).to receive(:activate!).and_raise(Lich::AcceptedGemPolicy::Error, 'sqlite3 activated a different version')
+          allow(described_class).to receive(:alert)
+          expect(recovery).not_to receive(:save_accepted_manifest)
+          expect { described_class.verify! }.to raise_error(SystemExit)
+        end
+
+        it 'does not save a manifest that startup rejects or that needs a repair' do
+          allow(policy).to receive(:check).and_raise(Lich::AcceptedGemPolicy::CoverageError, 'not covered')
+          allow(described_class).to receive(:alert)
+          expect(recovery).not_to receive(:save_accepted_manifest)
+          expect { described_class.verify! }.to raise_error(SystemExit)
+
+          allow(policy).to receive(:check).and_return(check)
+          check.needed = ['sqlite3']
+          allow(recovery).to receive(:recover).and_return(Lich::DependencyRecovery::Result.new(installed_gems: [], restart_required: true))
+          expect { described_class.verify! }.to raise_error(SystemExit)
+        end
+
+        it 'keeps the saved manifest beside Lich data' do
           stub_const('DATA_DIR', '/lich/data')
           expect(Lich::DependencyRecovery).to receive(:new)
             .with(hash_including(manifest_cache_path: File.join('/lich/data', Lich::DependencyRecovery::MANIFEST_CACHE_FILENAME)))
@@ -274,13 +300,28 @@ RSpec.describe Lich::GemCheck do
             expect(described_class).not_to receive(:missing_gems)
             expect(policy).to receive(:activate!).with(check)
             expect { described_class.verify! }.not_to raise_error
-            expect(described_class.startup_notes).to contain_exactly(a_string_including('618 jwt:expired', '2026-11-30T12:00:00Z'))
+            expect(described_class.startup_notes).to contain_exactly(a_string_including('618 jwt:expired', 'against the copy saved 2026-11-30T12:00:00Z'))
           end
 
-          it 'fails closed on missing coverage in a saved copy for this Lich version' do
+          it 'fails closed on missing coverage in a saved copy for this Lich version, and notes the saved copy' do
             allow(policy).to receive(:check).and_raise(Lich::AcceptedGemPolicy::CoverageError, 'not covered')
-            expect(described_class).to receive(:alert) { |**args| expect(args.fetch(:error)).to be_a(Lich::AcceptedGemPolicy::CoverageError) }
+            expect(described_class).to receive(:alert) do |**args|
+              expect(args.fetch(:error)).to be_a(Lich::AcceptedGemPolicy::CoverageError)
+              expect(described_class.startup_notes).to contain_exactly(a_string_including('618 jwt:expired', 'copy saved 2026-11-30T12:00:00Z'))
+            end
             expect { described_class.verify! }.to raise_error(SystemExit) { |error| expect(error.status).to eq(1) }
+          end
+
+          it 'writes the outage and the saved copy into the failure log when its check raises' do
+            stub_const('RUBY_PLATFORM', 'x64-mingw-ucrt')
+            allow(policy).to receive(:check).and_raise(Lich::AcceptedGemPolicy::RubyTooOldError.new('4.0.10', '4.0.9'))
+            allow(described_class).to receive(:alert).and_call_original
+            allow(described_class).to receive(:alert_windows)
+            allow(described_class).to receive(:write_log).and_call_original
+            log = File.join(TEMP_DIR, described_class::LOG_FILENAME)
+            FileUtils.rm_f(log)
+            expect { described_class.verify! }.to raise_error(SystemExit)
+            expect(File.read(log)).to include('RubyTooOldError', '618 jwt:expired', 'copy saved 2026-11-30T12:00:00Z')
           end
 
           it 'stops without a repair when the saved copy needs one' do

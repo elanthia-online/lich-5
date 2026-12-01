@@ -81,8 +81,13 @@ module Lich
     #
     # When the accepted manifest cannot be fetched (GitHub unreachable),
     # startup uses the last accepted manifest saved in DATA_DIR, and without
-    # one, the plain missing-gem check. Either fallback never repairs: the
-    # repair downloads from the same host. Invalid policy still fails closed.
+    # one, the plain missing-gem check. Either fallback never repairs: a
+    # repair is planned only from a live manifest. Invalid policy still fails
+    # closed. A live manifest is saved only once its gems activate, so one
+    # startup rejects never replaces the saved copy.
+    #
+    # @param groups [Array<Symbol>] Bundler groups to verify
+    # @return [void]
     def verify_windows!(groups)
       recovery = DependencyRecovery.new(relaunch: relaunch_after_repair?, manifest_cache_path: manifest_cache_path)
       policy = AcceptedGemPolicy.new(recovery: recovery)
@@ -94,15 +99,17 @@ module Lich
         raise if policy.cached_plan
 
         return verify_without_policy!(groups, e)
-      end
-      if (cached = policy.cached_plan)
-        note("Accepted gem policy could not be fetched (#{cached.acquisition_error}); " \
-             "started with the copy fetched #{cached.fetched_at}.")
+      ensure
+        # Also when the saved copy's check raises, so the failure log shows
+        # which policy the error came from.
+        note_cached_policy(policy.cached_plan) if policy.cached_plan
       end
       if check.needed.empty?
         note_recommended(check) unless Array(check.recommended).empty?
         note_relaxed_floors(check) unless Array(check.relaxed_floors).empty?
-        return policy.activate!(check)
+        policy.activate!(check)
+        recovery.save_accepted_manifest(check.plan)
+        return true
       end
       exit 1 unless recovery_units_approved?(check.plan.units, groups)
 
@@ -186,6 +193,17 @@ module Lich
 
       alert(missing: missing, groups: groups, error: error)
       exit 1
+    end
+
+    # Records that startup checked the installed gems against the saved
+    # manifest because the live one could not be fetched.
+    #
+    # @param plan [DependencyRecovery::Plan] the cached plan
+    # @return [void]
+    # @api private
+    def note_cached_policy(plan)
+      note("Accepted gem policy could not be fetched (#{plan.acquisition_error}); " \
+           "checked the installed gems against the copy saved #{plan.fetched_at}.")
     end
 
     # @return [String, nil] where startup saves the last accepted manifest
