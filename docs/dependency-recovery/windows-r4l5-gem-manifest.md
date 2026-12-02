@@ -199,11 +199,15 @@ installed gems are acceptable. Startup handles it in this order:
    time budget. The retry gets a newly signed release-asset redirect. A body
    that ended early counts as a network failure and is retried too: one
    shorter than its `Content-Length`, an empty one (headers and then a closed
-   connection, or a compressed body cut short, which Net::HTTP returns as
-   nothing), or a compressed body that fails to decode. An empty published
-   manifest is therefore treated as a failed download. Client errors such as
-   404 are not retried, and a complete but malformed manifest is invalid
-   policy.
+   connection), or a compressed body that is damaged or cut short. The fetch
+   asks for the manifest uncompressed (`Accept-Encoding: identity`); a body a
+   server compresses anyway (gzip or deflate) arrives as sent, is checked
+   against its `Content-Length` and is then decoded in full, so a cut stream
+   fails to decode rather than yielding part of the JSON. A body in an
+   encoding Lich cannot decode also counts as a failed download. An empty
+   published manifest is therefore treated as a failed download. Client errors
+   such as 404 are not retried, and a complete but malformed manifest is
+   invalid policy.
 2. A start whose live manifest startup accepts (the policy check passes and
    the selected gems activate) saves it to
    `DATA_DIR/r4l5-gem-manifest.cache.json`: raw bytes, source URL, Lich
