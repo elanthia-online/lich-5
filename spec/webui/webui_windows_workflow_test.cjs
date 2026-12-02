@@ -6,6 +6,8 @@ const { windowsSpecPaths } = require('./workflow_classification_source.cjs');
 
 const root = path.join(__dirname, '../..');
 const read = name => fs.readFileSync(path.join(root, name), 'utf8').replace(/\r\n/g, '\n');
+// The workflow pins the exact Ruby the other CI jobs read from .ruby-version.
+const pinnedRuby = read('.ruby-version').trim().replace(/\./g, '\\.');
 const workflow = read('.github/workflows/windows_webui.yaml');
 const selected = windowsSpecPaths(workflow);
 const renderer = read('.github/workflows/webui_tests.yaml').split('\n  browser:\n')[0];
@@ -50,7 +52,7 @@ test('WebUI workflows share one pinned Ruby setup action revision', () => {
 });
 
 test('Windows uses production runtime preparation before separate discoverable RSpec tooling', () => {
-  assert.match(workflow, /ruby-version: '4\.0\.9'\n          windows-toolchain: none\n          bundler: none\n          bundler-cache: false/);
+  assert.match(workflow, new RegExp(`ruby-version: '${pinnedRuby}'\n          windows-toolchain: none\n          bundler: none\n          bundler-cache: false`));
   assert.doesNotMatch(workflow, /BUNDLE_WITHOUT|bundle exec|GEM_HOME=/);
   const prepare = workflow.indexOf('run: ./.github/scripts/windows_runtime_prepare.ps1');
   const tooling = workflow.indexOf('gem install rspec --version 3.13.2 --no-document --install-dir $toolHome');
