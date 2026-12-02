@@ -272,6 +272,26 @@ module Lich
                             /(?<target>.+?) is enraged by your attack\!/
                           ].freeze),
 
+            # CMAN Swiftkick (#2484). The caster sees "seems", bystanders
+            # "appears". The target group only admits an article-led
+            # creature name (bolded in the XML feed): when a creature kicks
+            # a player, the line's only bolded link is the ATTACKER, so a
+            # pattern that admitted the player target would enrage the
+            # creature that kicked. "You feel enraged!" (a creature kicking
+            # us) is left out for the same reason - the line starts with the
+            # bolded creature, not "You".
+            # Removal: 12 of 12 enrages in the 2026-12-02 log corpus ended
+            # with this line (1 creature, 11 player-side), 3.6-9.8s after
+            # the kick. The creature's pronoun arrives wrapped in its own link.
+            StatusDef.new(:enraged,
+                          [
+                            /You swiftly place your kick!  (?<target>(?:<pushBold\/>)?(?:The|An?) .+?) seems enraged!/,
+                            /delivers a well placed kick!  (?<target>(?:<pushBold\/>)?(?:The|An?) .+?) appears enraged!/
+                          ].freeze,
+                          [
+                            /(?<target>(?:<pushBold\/>)?(?:The|An?) .+?) calms down slightly, catching #{MK_PRE}(?:his|her|its)#{MK_POST} breath\./
+                          ].freeze),
+
             StatusDef.new(:natures_decay,
                           [
                             /An earthy, sweet aroma clings to (?<target>.+?) in a murky haze, accompanied by soot brown specks of leaf mold\./,

@@ -78,6 +78,10 @@ module Lich
         'calm'         => 15,  # 15 seconds typical
         'mass_calm'    => 15,  # 15 seconds typical
         'sleep'        => 8,   # 8 seconds typical (can wake early)
+        # CMAN Swiftkick (#2484). Normally cleared by its "calms down
+        # slightly" message (observed 3.6-9.8s after the kick); the timer
+        # only covers a creature that leaves view still enraged.
+        'enraged'      => 15,
         # Crit-derived states. 'roundtime' is set with an explicit duration by
         # the combat processor (critical tables report it in seconds); these
         # defaults apply when a source supplies no duration of its own.
