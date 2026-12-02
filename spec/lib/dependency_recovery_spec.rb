@@ -1953,9 +1953,39 @@ RSpec.describe Lich::DependencyRecovery do
       expect(described_class::UnsupportedEncodingError.ancestors).to include(IOError)
     end
 
-    it 'limits the decoded size of a compressed body' do
-      packed = Zlib.gzip(' ' * (described_class::MAX_MANIFEST_BYTES + 1))
-      expect { fetch_with(response(packed, 'content-encoding' => 'gzip')) }.to raise_error(described_class::Error, /size limit/)
+    it 'limits the decoded size of a gzip or deflate body' do
+      oversize = ' ' * (described_class::MAX_MANIFEST_BYTES + 1)
+      expect { fetch_with(response(Zlib.gzip(oversize), 'content-encoding' => 'gzip')) }.to raise_error(described_class::Error, /size limit/)
+      expect { fetch_with(response(Zlib::Deflate.deflate(oversize), 'content-encoding' => 'deflate')) }.to raise_error(described_class::Error, /size limit/)
+    end
+
+    # A deflate body is inflated in chunks: one that decodes far past the
+    # limit stops near it instead of building the whole string first.
+    it 'stops inflating a deflate body once it passes the limit' do
+      packed = Zlib::Deflate.deflate(' ' * (20 * described_class::MAX_MANIFEST_BYTES))
+      yielded = 0
+      allow_any_instance_of(Zlib::Inflate).to receive(:inflate).and_wrap_original do |original, data, &block|
+        original.call(data) { |chunk| yielded += chunk.bytesize; block&.call(chunk) }
+      end
+      expect { fetch_with(response(packed, 'content-encoding' => 'deflate')) }.to raise_error(described_class::Error, /size limit/)
+      expect(yielded).to be > described_class::MAX_MANIFEST_BYTES
+      expect(yielded).to be < 2 * described_class::MAX_MANIFEST_BYTES
+    end
+
+    it 'raises a Zlib error for a deflate body cut short' do
+      packed = Zlib::Deflate.deflate(JSON.generate('padding' => Array.new(2_000) { |index| Digest::SHA256.hexdigest(index.to_s) }))
+      [packed.bytesize / 2, packed.bytesize - 2].each do |kept|
+        expect { fetch_with(response(packed[0, kept], 'content-encoding' => 'deflate')) }.to raise_error(Zlib::Error)
+      end
+    end
+
+    # Like an uncompressed empty body, these are failed downloads, which the
+    # retry and the saved copy handle, not invalid policy.
+    it 'raises an incomplete transfer for a compressed body that decodes to nothing' do
+      expect { fetch_with(response(Zlib.gzip(''), 'content-encoding' => 'gzip')) }
+        .to raise_error(described_class::IncompleteTransferError, /decoded to nothing/)
+      expect { fetch_with(response(Zlib::Deflate.deflate(''), 'content-encoding' => 'deflate')) }
+        .to raise_error(described_class::IncompleteTransferError, /decoded to nothing/)
     end
 
     it 'checks an identity-encoded body' do

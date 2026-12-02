@@ -1247,6 +1247,7 @@ module Lich
     # @param remote [OpenURI::Meta] the response, for its Content-Encoding
     # @return [String] the decoded manifest
     # @raise [UnsupportedEncodingError] for an encoding other than gzip or deflate
+    # @raise [IncompleteTransferError] when the body decodes to nothing
     # @raise [Zlib::Error] when the compressed body is damaged or incomplete
     # @api private
     def decode_manifest(bytes, remote)
@@ -1255,16 +1256,43 @@ module Lich
         decoded = case coding
                   when 'gzip', 'x-gzip'
                     reader = Zlib::GzipReader.new(StringIO.new(body))
-                    reader.read(MAX_MANIFEST_BYTES + 1).tap { reader.finish }
+                    (reader.read(MAX_MANIFEST_BYTES + 1) || ''.b).tap { reader.finish }
                   when 'deflate'
-                    Zlib::Inflate.inflate(body)
+                    inflate_bounded(body)
                   else
                     raise UnsupportedEncodingError, "manifest Content-Encoding #{coding} is not supported"
                   end
         raise Error, 'manifest exceeds size limit' if decoded.bytesize > MAX_MANIFEST_BYTES
+        # As for an uncompressed body: an empty published manifest is a failed
+        # download, not invalid policy.
+        raise IncompleteTransferError, 'manifest body decoded to nothing' if decoded.empty?
 
         decoded
       end
+    end
+
+    # Inflates a deflate body in chunks, stopping once the output passes
+    # MAX_MANIFEST_BYTES instead of building the whole decoded string first.
+    #
+    # @param body [String] zlib-wrapped deflate data
+    # @return [String] the decoded body, at most MAX_MANIFEST_BYTES + 1 bytes
+    #   short of raising
+    # @raise [Error] when the output exceeds MAX_MANIFEST_BYTES
+    # @raise [Zlib::Error] when the stream is damaged or ends early
+    # @api private
+    def inflate_bounded(body)
+      inflater = Zlib::Inflate.new
+      decoded = +''.b
+      inflater.inflate(body) do |chunk|
+        decoded << chunk
+        raise Error, 'manifest exceeds size limit' if decoded.bytesize > MAX_MANIFEST_BYTES
+      end
+      inflater.finish
+      raise Zlib::BufError, 'deflate body ended early' unless inflater.finished?
+
+      decoded
+    ensure
+      inflater&.close
     end
 
     # Net::HTTP returns a body cut short by a closed connection without
