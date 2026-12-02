@@ -1223,11 +1223,13 @@ RSpec.describe Lich::DependencyRecovery do
       expect(File.binread(destination)).to eq('artifact')
     end
 
-    it 'uses the same timeouts when fetching the manifest' do
+    # Only the manifest asks for identity: #fetch decodes a compressed body
+    # itself, while artifacts keep Net::HTTP's decoding and their digest check.
+    it 'uses the same timeouts, and asks for an uncompressed body, when fetching the manifest' do
       remote = StringIO.new('{"schema":1}')
       allow(remote).to receive(:base_uri).and_return(nil)
       allow(subject).to receive(:parse_https_uri!).and_return(uri)
-      expect(uri).to receive(:open).with(options).and_yield(remote)
+      expect(uri).to receive(:open).with(options.merge('Accept-Encoding' => 'identity')).and_yield(remote)
 
       expect(subject.send(:fetch, 'https://example.test/manifest.json')).to eq('{"schema":1}')
     end
@@ -1782,6 +1784,20 @@ RSpec.describe Lich::DependencyRecovery do
         end.string
       end
 
+      # Decodes to well over Net::HTTP's 16 KB inflate chunk, so a cut gzip
+      # stream that Net::HTTP decoded itself would yield a non-empty prefix
+      # of the JSON. The padding units' digests keep it from compressing
+      # away.
+      let(:large_manifest) do
+        padding = Array.new(200) { |index| gem_unit(name: "padding-#{index}", artifact_url: "#{artifact_url}?#{index}", body: "padding #{index}") }
+        manifest_for([unit, *padding], ruby_abi: ruby_abi, platform: platform)
+      end
+
+      def gzip_reply(body, keep: 1.0)
+        packed = gzip(body)
+        "HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: #{packed.bytesize}\r\n\r\n#{packed[0, (packed.bytesize * keep).floor]}"
+      end
+
       # Answers each connection with the next raw reply, then closes it.
       def serve(*replies)
         Thread.new do
@@ -1824,6 +1840,39 @@ RSpec.describe Lich::DependencyRecovery do
           expect(plan).to be_cached
           expect(plan.acquisition_error).to include('IncompleteTransferError')
         end
+      end
+
+      it 'asks for the manifest uncompressed' do
+        thread = serve("HTTP/1.1 200 OK\r\nContent-Length: #{manifest.bytesize}\r\n\r\n#{manifest}")
+        expect(live_reader.policy_plan(['sqlite3'])).to be_success
+        thread.join(5)
+        expect(connections.first).to match(/^Accept-Encoding: identity\r$/i)
+      end
+
+      it 'has a large manifest that decodes past one inflate chunk' do
+        expect(large_manifest.bytesize).to be > 4 * 16_384
+        expect(gzip(large_manifest).bytesize).to be > 16_384 / 2
+      end
+
+      [0.5, 0.75].each do |keep|
+        it "retries a large compressed body cut at #{(keep * 100).to_i}%, then plans from the saved copy" do
+          save_copy
+          thread = serve(gzip_reply(large_manifest, keep: keep), gzip_reply(large_manifest, keep: keep))
+          plan = live_reader.policy_plan(['sqlite3'])
+          thread.join(5)
+          expect(connections.length).to eq(2)
+          expect(plan).to be_cached
+          expect(plan.acquisition_error).to include('IncompleteTransferError')
+        end
+      end
+
+      it 'decodes a complete compressed body from a server that compresses anyway' do
+        thread = serve(gzip_reply(large_manifest))
+        plan = live_reader.policy_plan(['sqlite3'])
+        thread.join(5)
+        expect(plan).to be_success
+        expect(plan).not_to be_cached
+        expect(connections.length).to eq(1)
       end
 
       it 'uses a complete response from the same server' do
@@ -1870,8 +1919,43 @@ RSpec.describe Lich::DependencyRecovery do
 
     it 'accepts a body without a Content-Length, or with one that does not describe it' do
       expect(fetch_with(response('{"a":1}', {}))).to eq('{"a":1}')
-      expect(fetch_with(response('{"a":1}', 'content-length' => '99', 'content-encoding' => 'gzip'))).to eq('{"a":1}')
       expect(fetch_with(response('{"a":1}', 'content-length' => '99', 'content-range' => 'bytes 0-6/99'))).to eq('{"a":1}')
+    end
+
+    # The request asks for identity, so a compressed body arrives as sent.
+    it 'decodes a gzip or deflate body a server sent anyway' do
+      packed = Zlib.gzip('{"a":1}')
+      expect(fetch_with(response(packed, 'content-length' => packed.bytesize.to_s, 'content-encoding' => 'gzip'))).to eq('{"a":1}')
+      expect(fetch_with(response(packed, 'content-encoding' => 'x-gzip'))).to eq('{"a":1}')
+      expect(fetch_with(response(Zlib::Deflate.deflate('{"a":1}'), 'content-encoding' => 'deflate'))).to eq('{"a":1}')
+    end
+
+    it 'checks a compressed body against its Content-Length' do
+      packed = Zlib.gzip('{"a":1}')
+      expect { fetch_with(response(packed[0, 10], 'content-length' => packed.bytesize.to_s, 'content-encoding' => 'gzip')) }
+        .to raise_error(described_class::IncompleteTransferError, /10 of #{packed.bytesize} bytes/)
+    end
+
+    # Without a Content-Length, only the gzip stream itself shows the cut:
+    # its end or its footer is missing. Both are Zlib errors, which the
+    # retry treats as acquisition errors.
+    it 'raises a Zlib error for a gzip body cut short without a Content-Length' do
+      packed = Zlib.gzip(JSON.generate('padding' => Array.new(2_000) { |index| Digest::SHA256.hexdigest(index.to_s) }))
+      [packed.bytesize / 2, packed.bytesize - 4].each do |kept|
+        expect { fetch_with(response(packed[0, kept], 'content-encoding' => 'gzip')) }.to raise_error(Zlib::Error)
+      end
+      expect(described_class::ACQUISITION_ERRORS).to include(Zlib::Error)
+    end
+
+    it 'treats an encoding it cannot decode as an acquisition error, not invalid policy' do
+      expect { fetch_with(response('{"a":1}', 'content-encoding' => 'br')) }
+        .to raise_error(described_class::UnsupportedEncodingError, /br is not supported/)
+      expect(described_class::UnsupportedEncodingError.ancestors).to include(IOError)
+    end
+
+    it 'limits the decoded size of a compressed body' do
+      packed = Zlib.gzip(' ' * (described_class::MAX_MANIFEST_BYTES + 1))
+      expect { fetch_with(response(packed, 'content-encoding' => 'gzip')) }.to raise_error(described_class::Error, /size limit/)
     end
 
     it 'checks an identity-encoded body' do

@@ -8,6 +8,7 @@ require 'openssl'
 require 'rbconfig'
 require 'rubygems/installer'
 require 'securerandom'
+require 'stringio'
 require 'tempfile'
 require 'time'
 require 'timeout'
@@ -92,9 +93,14 @@ module Lich
     # empty. Net::HTTP returns such a body without raising.
     class IncompleteTransferError < IOError; end
 
+    # A manifest response in a Content-Encoding #fetch cannot decode. The
+    # request asks for identity, so this is the server's doing, not the
+    # policy's: like a failed transfer, it says nothing about the manifest.
+    class UnsupportedEncodingError < IOError; end
+
     # Network and transfer failures: the policy could not be fetched, which
     # says nothing about whether it, or the installed gems, are valid. Zlib
-    # errors come from Net::HTTP failing to decode a damaged compressed body.
+    # errors come from a damaged or cut-short compressed body.
     ACQUISITION_ERRORS = [OpenURI::HTTPError, SocketError, SystemCallError, IOError, Timeout::Error, OpenSSL::SSL::SSLError,
                           Net::ProtocolError, Net::HTTPBadResponse, Zlib::Error].freeze
 
@@ -1214,25 +1220,57 @@ module Lich
         return bytes
       end
 
-      uri.open(http_open_options) do |remote|
+      # Asking for identity stops Net::HTTP from decoding gzip itself: it
+      # returns a cut-short compressed body as whatever prefix it had decoded,
+      # without raising. Here the body arrives as sent, so it can be checked
+      # against Content-Length and then decoded in full (#decode_manifest).
+      uri.open(http_open_options.merge('Accept-Encoding' => 'identity')) do |remote|
         final_uri = remote.base_uri
         parse_https_uri!(final_uri.to_s, 'redirected manifest URL') if final_uri
         # read returns nil for an empty body: headers and then a closed
-        # connection, or a compressed body cut short (Net::HTTP then returns
-        # nothing rather than raising).
+        # connection.
         bytes = remote.read(MAX_MANIFEST_BYTES + 1) || ''.b
         raise Error, 'manifest exceeds size limit' if bytes.bytesize > MAX_MANIFEST_BYTES
         raise IncompleteTransferError, 'manifest body was empty' if bytes.empty?
 
         require_complete_body!(bytes, remote)
-        bytes
+        decode_manifest(bytes, remote)
+      end
+    end
+
+    # Decodes a manifest body a server compressed although #fetch asked for
+    # identity. The whole gzip stream is read and its footer checked, so a
+    # cut-short body raises a Zlib::Error (an acquisition error) rather than
+    # yielding a prefix of the JSON.
+    #
+    # @param bytes [String] the body as sent
+    # @param remote [OpenURI::Meta] the response, for its Content-Encoding
+    # @return [String] the decoded manifest
+    # @raise [UnsupportedEncodingError] for an encoding other than gzip or deflate
+    # @raise [Zlib::Error] when the compressed body is damaged or incomplete
+    # @api private
+    def decode_manifest(bytes, remote)
+      codings = Array(remote.respond_to?(:content_encoding) ? remote.content_encoding : []).map { |coding| coding.to_s.downcase }
+      codings.reverse.reject { |coding| %w[identity none].include?(coding) }.reduce(bytes) do |body, coding|
+        decoded = case coding
+                  when 'gzip', 'x-gzip'
+                    reader = Zlib::GzipReader.new(StringIO.new(body))
+                    reader.read(MAX_MANIFEST_BYTES + 1).tap { reader.finish }
+                  when 'deflate'
+                    Zlib::Inflate.inflate(body)
+                  else
+                    raise UnsupportedEncodingError, "manifest Content-Encoding #{coding} is not supported"
+                  end
+        raise Error, 'manifest exceeds size limit' if decoded.bytesize > MAX_MANIFEST_BYTES
+
+        decoded
       end
     end
 
     # Net::HTTP returns a body cut short by a closed connection without
     # raising. Compares it with Content-Length when that header describes the
-    # returned bytes: an uncompressed, unranged response. (A compressed body
-    # cut short arrives empty, which #fetch rejects first.)
+    # returned bytes: an unranged response, compressed or not (#fetch reads
+    # the body as sent).
     #
     # @param bytes [String] the body as read
     # @param remote [OpenURI::Meta] the response, for its headers
@@ -1242,7 +1280,6 @@ module Lich
     def require_complete_body!(bytes, remote)
       meta = remote.respond_to?(:meta) ? remote.meta : {}
       return if meta['content-range']
-      return unless Array(remote.respond_to?(:content_encoding) ? remote.content_encoding : []).all? { |coding| %w[identity none].include?(coding.to_s.downcase) }
 
       length = meta['content-length'].to_s
       return unless length.match?(/\A\d+\z/)
