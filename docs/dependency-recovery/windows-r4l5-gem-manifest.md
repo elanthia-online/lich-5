@@ -453,6 +453,14 @@ No second permanent GTK tree or user `GEM_HOME` is used. Staging is removed afte
 direct recovery or after the replacement helper completes. This policy does not
 remove old Ruby installations or user-added gems.
 
+A copy of a repaired package in another gem directory, such as the per-user one
+that `gem install --user-install` fills (`~/.local/share/gem/ruby/<version>`), is
+left in place: the helper only moves files inside the runtime's gem home. The
+accepted copy is still installed there and startup activates it, so the outside
+copy does not block the repair or replace the accepted build. A successful
+repair lists such copies in `lich5-missing-gems.log`, and the post-repair check
+counts only copies in the gem home.
+
 Release order: accepted recovery artifacts and a matching installer must already
 be available before this runtime change is released. Only clients that receive
 this Lich update gain version enforcement; older clients continue to need the

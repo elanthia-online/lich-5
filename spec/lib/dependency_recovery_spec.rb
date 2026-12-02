@@ -973,6 +973,53 @@ RSpec.describe Lich::DependencyRecovery do
       end
     end
 
+    context 'with a copy in another gem directory, such as the per-user one' do
+      let(:user_dir) { File.realpath(Dir.mktmpdir('lich-recovery-user-gems')) }
+      let(:log) { File.join(recovery_temp_dir, 'lich5-missing-gems.log') }
+      let(:outside_copy) { File.join(user_dir, 'gems', "#{gem_name}-2.0.0") }
+
+      before do
+        # `gem install --user-install` of the accepted version: same version,
+        # not the accepted build, outside the runtime's gem home.
+        subject.send(:install_gem_file, build_recovery_gem('2.0.0', "FIXTURE_VERSION = 'user'\n"), user_dir)
+        ENV['GEM_PATH'] = [gem_home, user_dir].join(File::PATH_SEPARATOR)
+        Gem.use_paths(gem_home, [gem_home, user_dir])
+        Gem::Specification.reset
+        expect(Gem::Specification.find_all_by_name(gem_name).map(&:base_dir)).to include(user_dir)
+      end
+
+      after { FileUtils.remove_entry(user_dir) if Dir.exist?(user_dir) }
+
+      it 'installs the accepted copy into the gem home and leaves the outside copy in place' do
+        expect { subject.send(:run_windows_replacement!, payload.merge('preserve_newer' => true)) }.not_to raise_error
+
+        runtime = File.join(gem_home, 'gems', "#{gem_name}-2.0.0", 'lib', "#{gem_name}.rb")
+        expect(File.read(runtime)).to eq(replacement_body)
+        expect(File.read(File.join(outside_copy, 'lib', "#{gem_name}.rb"))).to eq("FIXTURE_VERSION = 'user'\n")
+        expect(Dir.exist?(File.join(gem_home, 'gems', "#{gem_name}-1.0.0"))).to be(false)
+        expect(subject).to have_received(:restart_lich)
+        expect(File.read(log)).to include('native gem replacement note', outside_copy)
+      end
+
+      it 'does not count the outside copy as the replacement' do
+        recovery = described_class.new(gem_home: gem_home, temp_dir: recovery_temp_dir, install_gem: ->(_path, _home) {})
+        allow(recovery).to receive(:wait_for_parent_exit)
+        allow(recovery).to receive(:restart_lich)
+        expect { recovery.send(:run_windows_replacement!, payload) }
+          .to raise_error(described_class::Error, /#{gem_name} was not installed during native runtime replacement/)
+        expect(File.read(File.join(gem_home, 'gems', "#{gem_name}-1.0.0", 'lib', "#{gem_name}.rb"))).to eq("FIXTURE_VERSION = '1.0.0'\n")
+        expect(Dir.exist?(outside_copy)).to be(true)
+        expect(recovery).not_to have_received(:restart_lich)
+      end
+
+      it 'writes no note when every copy is in the gem home' do
+        FileUtils.remove_entry(user_dir)
+        Gem::Specification.reset
+        subject.send(:run_windows_replacement!, payload)
+        expect(File.exist?(log) && File.read(log).include?('replacement note')).to be(false)
+      end
+    end
+
     it 'uses real installer paths and recovers after failure before gemspec publication' do
       paths = subject.send(:replacement_package_paths, package)
       allow(Gem::Installer).to receive(:at).and_wrap_original do |at, *args, **options|
