@@ -402,13 +402,22 @@ RSpec.describe 'Lich::Common::Script Lich version gating' do
     end
 
     # DRCMM.check_moonwatch relies on this to tell a missing script from a
-    # duplicate start: Script.exists? does not search custom/<subdir>/, but
-    # Script.version resolves names the way Script.start does.
-    it 'finds a custom/<subdir>/ script that Script.exists? does not see' do
+    # duplicate start: Script.exists? and Script.version both resolve names
+    # the way Script.start does, including custom/<subdir>/.
+    it 'finds a custom/<subdir>/ script with both Script.exists? and Script.version' do
       add_script('subwatch', header('version: 1.2.0'), subdir: 'mypack')
 
-      expect(script_class.exists?('subwatch')).to be false
+      expect(script_class.exists?('subwatch')).to be true
       expect(script_class.version('subwatch')).to eq(Gem::Version.new('1.2.0'))
+    end
+
+    it 'finds root and custom/ scripts with Script.exists? and reports a missing one as false' do
+      add_script('rootone', header('version: 1.0.0'))
+      add_script('customone', header('version: 1.0.0'), subdir: :custom)
+
+      expect(script_class.exists?('rootone')).to be true
+      expect(script_class.exists?('customone')).to be true
+      expect(script_class.exists?('ghost')).to be false
     end
 
     it 'raises ArgumentError for a malformed version header' do
