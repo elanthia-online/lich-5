@@ -273,9 +273,7 @@ module Lich
         elsif script_name =~ /\.(?:lic|lich|rb|cmd|wiz)(?:\.gz)?$/i
           File.exist?(File.join(SCRIPT_DIR, script_name)) || File.exist?(File.join(SCRIPT_DIR, "custom", script_name))
         else
-          # Resolve like Script.start so custom/<subdir>/ scripts are found.
-          !__find_script_file(script_name).nil? ||
-            File.exist?(File.join(SCRIPT_DIR, "#{script_name}.lich")) || File.exist?(File.join(SCRIPT_DIR, "custom", "#{script_name}.lich"))
+          __script_file_exists?(script_name)
         end
       }
       @@elevated_log = proc { |data|
@@ -438,6 +436,20 @@ module Lich
           file_list.find { |val| val =~ /^(?:\/custom\/(?:[^\/]+\/)?)?#{escaped}[^.]+\.(?:lic|rb|cmd|wiz)(?:\.gz|\.Z)?$/i }
       end
       private_class_method :__find_script_file
+
+      # Exact, case-sensitive existence check for a bare script name, used by
+      # Script.exists?. Unlike __find_script_file (which Script.start uses) it
+      # never prefix-matches or ignores case, so dependency checks such as
+      # Script.exists?('map') stay false when only mapdupes.lic is installed.
+      # It looks in scripts/, custom/ and custom/<subdir>/, and keeps accepting
+      # .lich, which Script.exists? has always accepted.
+      def Script.__script_file_exists?(script_name)
+        dirs = [SCRIPT_DIR, File.join(SCRIPT_DIR, "custom")]
+        dirs.concat(Dir.glob(File.join(SCRIPT_DIR, "custom", "*/")).map { |p| p.chomp("/") }.sort)
+        extensions = %w[lic lich rb cmd wiz lic.gz rb.gz cmd.gz wiz.gz]
+        dirs.any? { |dir| extensions.any? { |ext| File.exist?(File.join(dir, "#{script_name}.#{ext}")) } }
+      end
+      private_class_method :__script_file_exists?
 
       def Script.__script_registry_name(file_name)
         file_name
