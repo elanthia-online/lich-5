@@ -34,12 +34,18 @@ LOG_FILE="${WORK_DIR}/curate.log"
 # shellcheck source=.github/scripts/curate-pre-branch.sh
 source "$CURATE_SCRIPT"
 
-# The GitHub API, stubbed: every PR is open and titled after its number.
+# The GitHub API, stubbed: every PR is open and titled after its number, and
+# none is based on another PR's head unless a test sets STACK_BASES.
+STACK_BASES=""
 stub_api() {
   fetch_pr() { echo "$2"; }
   pr_title() { echo "feat(all): change $1"; }
   pr_merge_sha() { echo null; }
   pr_is_merged() { return 1; }
+  pr_head_label() { echo "test:pr$1"; }
+  pr_base_label() {
+    awk -v pr="$1" '$1 == pr { base = $2 } END { print (base == "" ? "test:main" : base) }' <<< "$STACK_BASES"
+  }
 }
 stub_api
 
@@ -380,6 +386,135 @@ if [[ -e "$MARKER" ]]; then
   fail "union update: a curated PR's change to a curate script does not run"
 else
   pass "union update: a curated PR's change to a curate script does not run"
+fi
+
+# -----------------------------------------------------------------------------
+# A stack curated in one run is squashed one layer at a time
+# -----------------------------------------------------------------------------
+
+# Clone the origin and curate PRs onto a fresh pre/beta the way process_prs
+# does, with PRs 2, 3, 42 and 52 based on the heads of PRs 1, 2, 41 and 51.
+# Args: $1 = clone path, $2 = conflict strategy, $3... = PR numbers
+curate_stack() {
+  local clone="$1" pr
+  STRAT_SAFE="$2"
+  DEST_SAFE=pre/beta
+  MODE_SAFE=head
+  SQUASH_SAFE=true
+  GITHUB_REPOSITORY=test/test
+  STACK_BASES=$'2 test:pr1\n3 test:pr2\n42 test:pr41\n52 test:pr51'
+  shift 2
+
+  git clone -q "$ORIGIN" "$clone"
+  cd "$clone"
+  setup_conflict_strategy
+  create_or_reset_branch pre/beta origin/main
+  for pr in "$@"; do
+    process_single_pr "$pr"
+  done
+}
+
+# Main moves on after the stack was cut, as it does in practice.
+git -C "$SEED" checkout -q main
+put keep.txt "changed on main after the stack was cut"
+commit_all "fix(all): main moves on"
+git -C "$SEED" push -q origin main
+
+layered="${WORK_DIR}/layered"
+run curate_stack "$layered" abort 1 2 3
+if [[ $RUN_STATUS -eq 0 ]]; then
+  pass "stack: three stacked PRs are squashed under abort without a conflict"
+  assert_equals "3" "$(git -C "$layered" rev-list --count origin/main..HEAD)" \
+    "stack: one squash commit per PR"
+  assert_equals "feat(all): change 1 (#1)|feat(all): change 2 (#2)|feat(all): change 3 (#3)" \
+    "$(git -C "$layered" log --reverse --format=%B origin/main..HEAD | sed '/^$/d' | paste -sd '|' -)" \
+    "stack: each squash commit carries only its PR's title"
+  assert_equals "$(git -C "$SEED" diff layer1 layer2 | git -C "$layered" patch-id --stable | cut -d' ' -f1)" \
+    "$(git -C "$layered" diff HEAD~2 HEAD~1 | git -C "$layered" patch-id --stable | cut -d' ' -f1)" \
+    "stack: layer 2's commit holds only layer 2's own change"
+  assert_equals "$(git -C "$SEED" diff layer2 layer3 | git -C "$layered" patch-id --stable | cut -d' ' -f1)" \
+    "$(git -C "$layered" diff HEAD~1 HEAD | git -C "$layered" patch-id --stable | cut -d' ' -f1)" \
+    "stack: layer 3's commit holds only layer 3's own change"
+  assert_equals "keep.txt" "$(git -C "$layered" diff --name-only pr-3 HEAD)" \
+    "stack: the result is the top of the stack plus main's newer change"
+else
+  fail "stack: three stacked PRs are squashed under abort without a conflict" "Exit status: $RUN_STATUS"
+fi
+
+# The top PR alone still brings the whole stack, as before.
+alone="${WORK_DIR}/alone"
+run curate_stack "$alone" abort 3
+if [[ $RUN_STATUS -eq 0 ]]; then
+  assert_equals "keep.txt" "$(git -C "$alone" diff --name-only pr-3 HEAD)" \
+    "stack: a stacked PR curated without its parent is squashed whole"
+else
+  fail "stack: a stacked PR curated without its parent is squashed whole" "Exit status: $RUN_STATUS"
+fi
+
+# A layer not yet restacked onto its parent's newest commit keeps that commit.
+branch_from stale1 main
+put stale.txt "parent before the fix"
+commit_all "feat(all): stale parent"
+publish_pr stale1 41
+branch_from stale2 stale1
+put stale_child.txt "child"
+commit_all "feat(all): stale child"
+publish_pr stale2 42
+git -C "$SEED" checkout -q stale1
+put stale.txt "parent after the fix"
+commit_all "fix(all): parent fix after the child was cut"
+publish_pr stale1 41
+
+stale="${WORK_DIR}/stale"
+run curate_stack "$stale" abort 41 42
+if [[ $RUN_STATUS -eq 0 ]]; then
+  assert_equals "parent after the fix" "$(git -C "$stale" show HEAD:stale.txt)" \
+    "stack: a layer cut before its parent's fix does not revert the fix"
+  assert_equals "child" "$(git -C "$stale" show HEAD:stale_child.txt 2>/dev/null || true)" \
+    "stack: that layer's own change is still applied"
+else
+  fail "stack: a layer cut before its parent's fix does not revert the fix" "Exit status: $RUN_STATUS"
+fi
+
+# A failed metadata request gives "null" labels, which must not chain PRs.
+curate_null_labels() {
+  pr_head_label() { echo null; }
+  pr_base_label() { echo null; }
+  curate_stack "$@"
+}
+run curate_null_labels "${WORK_DIR}/null-labels" abort 41 32
+if [[ $RUN_STATUS -eq 0 ]] && ! grep -q 'is a stack layer' "$LOG_FILE"; then
+  pass "stack: null labels from a failed request do not make a PR a stack layer"
+else
+  fail "stack: null labels from a failed request do not make a PR a stack layer" "Exit status: $RUN_STATUS"
+fi
+
+# Under theirs, a layer deleting a file main changed after the cut is resolved
+# for the PR, as the squash path does.
+branch_from md1 main~1
+put md1.txt "layer one"
+commit_all "feat(all): modify/delete layer one"
+publish_pr md1 51
+branch_from md2 md1
+git -C "$SEED" rm -q keep.txt
+commit_all "feat(all): modify/delete layer two"
+publish_pr md2 52
+
+md="${WORK_DIR}/modify-delete"
+run curate_stack "$md" theirs 51 52
+if [[ $RUN_STATUS -eq 0 ]]; then
+  pass "stack: theirs resolves a layer's modify/delete conflict"
+  if git -C "$md" cat-file -e HEAD:keep.txt 2>/dev/null; then
+    fail "stack: the file the layer deletes stays deleted"
+  else
+    pass "stack: the file the layer deletes stays deleted"
+  fi
+  assert_equals "" "$(git -C "$md" status --porcelain)" \
+    "stack: nothing is left unmerged or uncommitted after the resolution"
+  assert_equals "feat(all): change 52 (#52)" "$(git -C "$md" log -1 --format=%B | sed '/^$/d')" \
+    "stack: the resolved layer's commit carries only its PR's title"
+else
+  fail "stack: theirs resolves a layer's modify/delete conflict" "Exit status: $RUN_STATUS"
 fi
 
 # The YAML check passes a curated file's name to Ruby as an argument. A name
