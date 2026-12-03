@@ -535,6 +535,120 @@ describe DRCC do
     end
   end
 
+  # Lines from Saelia's Crossing private forge (notice #77841), 2026-11-01
+  # and 2026-12-04.
+  describe 'private forge rental' do
+    let(:expires) { '[It will expire Thu Dec  3 23:34:47 ET 2026.]' }
+    let(:renewed) { '[Your private forge rental has been extended until Thu Dec  3 23:34:47 ET 2026.]' }
+    let(:no_coin) do
+      'You reach to make your mark, signaling your intent to extend your forge rental.  The sentry blocks your path, ' \
+        'shaking her head.  "Costs 25704 Kronars.  I ain\'t got no runners helpin\' me, so you gotta hoof it yerself."'
+    end
+    let(:sent) { [] }
+
+    # The real bput's matching: String patterns as /pattern/i, the first
+    # match's text returned, '' when nothing matches (a timeout).
+    def game(*lines)
+      allow(DRC).to receive(:bput) do |command, *patterns|
+        sent << command
+        line = lines.shift.to_s
+        hit = patterns.flatten.lazy.map { |pattern| line.match(pattern.is_a?(Regexp) ? pattern : /#{Regexp.escape(pattern)}/i) }.find(&:itself)
+        hit ? hit[0] : ''
+      end
+    end
+
+    before { allow(Lich::Messaging).to receive(:msg) }
+    after { XMLData.room_title = '' }
+
+    describe '.in_private_forge?' do
+      it 'is true for a private forge title, as XMLData gives it' do
+        XMLData.room_title = '[[Crossing Forging Society, A Private Forge]]'
+        expect(DRCC.in_private_forge?).to be true
+      end
+
+      it 'is false elsewhere in the society, and with no title' do
+        XMLData.room_title = '[[Crossing Forging Society, Supplies]]'
+        expect(DRCC.in_private_forge?).to be false
+        XMLData.room_title = nil
+        expect(DRCC.in_private_forge?).to be false
+      end
+    end
+
+    describe '.private_forge_rental_minutes_left' do
+      it 'reads the notice as named and gives the minutes left in EST' do
+        game(expires)
+        expect(DRCC.private_forge_rental_minutes_left('#77841', now: Time.utc(2026, 12, 4, 4, 30, 47))).to eq(4)
+        expect(sent).to eq(['read #77841'])
+      end
+
+      it 'reads "notice" by default' do
+        game(expires)
+        DRCC.private_forge_rental_minutes_left(now: Time.utc(2026, 12, 4, 4, 30, 47))
+        expect(sent).to eq(['read notice'])
+      end
+
+      it 'is nil when there is no notice to read' do
+        game('I could not find what you were referring to.')
+        expect(DRCC.private_forge_rental_minutes_left('#77841')).to be_nil
+      end
+
+      it 'is nil, and says so, when the time does not parse' do
+        game('[It will expire sometime soon.]')
+        expect(DRCC.private_forge_rental_minutes_left('#77841')).to be_nil
+        expect(Lich::Messaging).to have_received(:msg).with('bold', /sometime soon/)
+      end
+    end
+
+    describe '.private_forge_rental_expiry' do
+      it 'takes EDT in summer and EST in winter' do
+        expect(DRCC.private_forge_rental_expiry('Sat Jul  4 12:00:00 ET 2026')).to eq(Time.utc(2026, 7, 4, 16))
+        expect(DRCC.private_forge_rental_expiry('Fri Dec  4 12:00:00 ET 2026')).to eq(Time.utc(2026, 12, 4, 17))
+      end
+
+      # 2026's clocks go back on Sunday November 1: an expiry after that, read
+      # on the Saturday, is EST, not the EDT in force when it was read.
+      it 'takes the offset at the expiry, not at the time it was read' do
+        expect(DRCC.private_forge_rental_expiry('Sun Nov  1 12:00:00 ET 2026')).to eq(Time.utc(2026, 11, 1, 17))
+        expect(DRCC.private_forge_rental_expiry('Sat Oct 31 12:00:00 ET 2026')).to eq(Time.utc(2026, 10, 31, 16))
+      end
+
+      it 'raises ArgumentError on a string that is not a time' do
+        expect { DRCC.private_forge_rental_expiry('sometime soon') }.to raise_error(ArgumentError)
+      end
+    end
+
+    describe '.renew_private_forge_rental' do
+      it 'is :renewed on the extension line' do
+        game(renewed)
+        expect(DRCC.renew_private_forge_rental('#77841')).to eq(:renewed)
+        expect(sent).to eq(['mark #77841'])
+      end
+
+      it 'is :no_coin when the sentry wants coin not on hand, or on the older answer' do
+        game(no_coin)
+        expect(DRCC.renew_private_forge_rental('#77841')).to eq(:no_coin)
+        game("You don't have enough coins.")
+        expect(DRCC.renew_private_forge_rental).to eq(:no_coin)
+        expect(sent.last).to eq('mark notice')
+      end
+
+      it 'is :no_notice when there is nothing to mark, :no_reply on a timeout' do
+        game('What were you referring to?')
+        expect(DRCC.renew_private_forge_rental('#77841')).to eq(:no_notice)
+        game('')
+        expect(DRCC.renew_private_forge_rental('#77841')).to eq(:no_reply)
+      end
+    end
+
+    describe 'PRIVATE_FORGE_RENTAL_WARNING' do
+      it 'matches the game warning, not a player repeating it' do
+        warning = '[You have less than 5 minutes remaining.  If you wish to renew your rental, simply MARK NOTICE to signal the sentry.]'
+        expect(DRCC::PRIVATE_FORGE_RENTAL_WARNING).to match(warning)
+        expect(DRCC::PRIVATE_FORGE_RENTAL_WARNING).not_to match(%(Bob says, "#{warning}"))
+      end
+    end
+  end
+
   describe '.recipe_lookup' do
     # Shapes and names are taken from base-recipes.yaml. 'a metal targe' is a
     # substring of 'a metal target shield', and 'a weighted staff' exists in

@@ -2099,6 +2099,109 @@ module Lich
         DRC.bput('go door', *PRIVATE_FORGE_ENTRY_SUCCESS, *PRIVATE_FORGE_ENTRY_BLOCKED, 'What were you')
         Room.current.id == room
       end
+
+      # The private forge rental protocol, shared by the scripts that work in
+      # a rented forge (forge, sew, smelt). Each script keeps its own notice
+      # addressing (the notice's "#<id>" or "notice") and its own policy on a
+      # failed renewal; these give it the game's lines and what they mean.
+      # Lines are from Saelia's Crossing rental, 2026-11-01 and 2026-12-04.
+
+      # Every private forge's XMLData.room_title ends ", A Private Forge]",
+      # e.g. "[[Crossing Forging Society, A Private Forge]]"; so do the
+      # mapped titles of all seven (Crossing, Aesry, Shard, Hibarnhvidar,
+      # Fang Cove, Lava Forge, Reach Forge).
+      PRIVATE_FORGE_TITLE = /, A Private Forge\]/
+
+      # READ NOTICE while the rental is current: "You believe your rental is
+      # current." then "[It will expire Thu Dec  3 23:34:47 ET 2026.]".
+      PRIVATE_FORGE_RENTAL_EXPIRES = /^(?:<[^>]+>)*\[It will expire (?<expire_time>[^\]]+)\.\]/
+
+      # The answers when there is no notice to read or mark.
+      PRIVATE_FORGE_NOTICE_MISSING = ['I could not find', 'What were you referring to'].freeze
+
+      # The game's bracketed warning: "[You have less than 10 minutes
+      # remaining.  If you wish to renew your rental, simply MARK NOTICE to
+      # signal the sentry.]", then again at 5. The sentry's spoken warning has
+      # a quote before its text, so it can't be told from player speech; the
+      # bracketed line, anchored at line start, can.
+      PRIVATE_FORGE_RENTAL_WARNING = /^(?:<[^>]+>)*\[You have less than \d+ minutes remaining\.\s+If you wish to renew your rental/
+
+      # MARK NOTICE paid: "[Your private forge rental has been extended until
+      # Thu Dec  3 23:34:47 ET 2026.]"
+      PRIVATE_FORGE_RENTAL_RENEWED = /^(?:<[^>]+>)*\[Your [^\]]*rental has been extended until/
+
+      # MARK NOTICE without the coin on hand: "You reach to make your mark,
+      # signaling your intent to extend your forge rental.  The sentry blocks
+      # your path, shaking her head.  "Costs 25704 Kronars.  I ain't got no
+      # runners helpin' me, so you gotta hoof it yerself."" "You don't have
+      # enough" is the answer forge and sew matched before this one was seen.
+      PRIVATE_FORGE_RENTAL_NO_COIN = [
+        /^(?:<[^>]+>)*You reach to make your mark, signaling your intent to extend your forge rental\.\s+The sentry blocks your path/,
+        "You don't have enough"
+      ].freeze
+
+      # Whether the character stands in a private forge
+      # ({PRIVATE_FORGE_TITLE}). Reads XMLData only; needs no town or settings.
+      #
+      # @return [Boolean]
+      def in_private_forge?
+        PRIVATE_FORGE_TITLE.match?(XMLData.room_title.to_s)
+      end
+
+      # Minutes left on the private forge rental, from READ <notice>.
+      #
+      # @param notice [String] how to name the notice: "#<id>" or "notice"
+      # @param now [Time]
+      # @return [Integer, nil] minutes, negative once past; nil when the
+      #   notice can't be read or its time can't be parsed (the latter says so)
+      def private_forge_rental_minutes_left(notice = 'notice', now: Time.now)
+        match = DRC.bput("read #{notice}", PRIVATE_FORGE_RENTAL_EXPIRES, *PRIVATE_FORGE_NOTICE_MISSING).match(PRIVATE_FORGE_RENTAL_EXPIRES)
+        return nil unless match
+
+        ((private_forge_rental_expiry(match[:expire_time]) - now) / 60).floor
+      rescue ArgumentError
+        Lich::Messaging.msg('bold', "DRCC: Could not read the private forge rental time: #{match && match[:expire_time]}")
+        nil
+      end
+
+      # The notice's expiry as a Time. The game gives US Eastern time ("ET");
+      # the offset is the one in force at that time, EDT (-0400) from the
+      # second Sunday of March 2am to the first Sunday of November 2am, EST
+      # (-0500) otherwise, so an expiry across a clock change is not an hour
+      # out.
+      #
+      # @param expire_str [String] e.g. "Thu Dec  3 23:34:47 ET 2026"
+      # @return [Time]
+      # @raise [ArgumentError] when the string is not a time
+      def private_forge_rental_expiry(expire_str)
+        standard = Time.parse(expire_str.sub(' ET ', ' -0500 '))
+        eastern_dst?(standard) ? Time.parse(expire_str.sub(' ET ', ' -0400 ')) : standard
+      end
+
+      # Whether US Eastern daylight time is in force at +time+.
+      #
+      # @param time [Time]
+      # @return [Boolean]
+      def eastern_dst?(time)
+        utc = time.getutc
+        march = (8..14).find { |day| Time.utc(utc.year, 3, day).sunday? }
+        november = (1..7).find { |day| Time.utc(utc.year, 11, day).sunday? }
+        utc >= Time.utc(utc.year, 3, march, 7) && utc < Time.utc(utc.year, 11, november, 6)
+      end
+
+      # MARK <notice> to extend the private forge rental.
+      #
+      # @param notice [String] how to name the notice: "#<id>" or "notice"
+      # @return [Symbol] :renewed; :no_coin (the sentry wants coin not on
+      #   hand); :no_notice (nothing to mark here); :no_reply (bput timed out)
+      def renew_private_forge_rental(notice = 'notice')
+        result = DRC.bput("mark #{notice}", PRIVATE_FORGE_RENTAL_RENEWED, *PRIVATE_FORGE_RENTAL_NO_COIN, *PRIVATE_FORGE_NOTICE_MISSING)
+        return :renewed if result.match?(PRIVATE_FORGE_RENTAL_RENEWED)
+        return :no_reply if result.empty?
+        return :no_coin if PRIVATE_FORGE_RENTAL_NO_COIN.any? { |pattern| pattern.is_a?(Regexp) ? result.match?(pattern) : result.include?(pattern) }
+
+        :no_notice
+      end
     end
   end
 end
