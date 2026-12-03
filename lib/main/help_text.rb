@@ -292,7 +292,8 @@ module Lich
             directly; for a session Saga starts, set LICH_BYPASS_GEMCHECK instead,
             which works only if Saga passes its environment to that Lich.
             Do not use it for normal play.
-            The native WebUI launcher starts by default when no arguments are given.
+            The native WebUI launcher starts by default when no arguments other than
+            --bypass-gemcheck are given.
             To suppress it, pass --no-gui (or the legacy --no-gtk alias),
             including when using --headless.
             Prefer --headless PORT or --headless auto for new headless launches.

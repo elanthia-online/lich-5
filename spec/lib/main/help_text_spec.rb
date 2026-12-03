@@ -121,7 +121,7 @@ RSpec.describe Lich::Main::HelpText do
       output = described_class.render('advanced')
 
       expect(output).to include('--no-gui, --no-gtk  Do not open the WebUI launcher (--no-gtk is a legacy alias)')
-      expect(output).to include('The native WebUI launcher starts by default when no arguments are given.')
+      expect(output).to match(/The native WebUI launcher starts by default when no arguments other than\n\s*--bypass-gemcheck are given\./)
       expect(output).to include('including when using --headless.')
     end
 
