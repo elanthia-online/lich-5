@@ -637,11 +637,21 @@ module Lich
           change_balance(town, copper, "Deposited #{format_currency(copper)} at #{town}")
         end
 
+        # A deposit-all line doesn't say how much went in, so ask the game for
+        # the new balance (as drinfomon.lic did); BALANCE_CHECK records the
+        # reply.
         def handle_deposit_all(town)
-          # After depositing all, we need to check balance
-          # The game will show the new balance, so we trigger a balance check
           Lich::Messaging.msg('info', "DRBanking: Deposited all money at #{town}. Checking balance...")
-          # The balance will be updated when the balance response comes through
+          request_balance
+        end
+
+        # Sends BALANCE straight to the game. parse runs on the game reader
+        # thread (DRParser.parse), so this must not wait for a reply: a
+        # blocking fput there would wait for output only that thread reads.
+        # The echo matches how infomon shows the commands it sends.
+        def request_balance
+          respond "[drbanking]#{$SEND_CHARACTER}balance"
+          Game._puts("#{$cmd_prefix}balance")
         end
 
         def handle_deposit_jar(town, match)
