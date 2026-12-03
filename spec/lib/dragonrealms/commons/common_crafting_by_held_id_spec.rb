@@ -917,4 +917,48 @@ RSpec.describe Lich::DragonRealms::DRCC do
       expect(sent.last).to eq('untie my scissors from #758701')
     end
   end
+
+  # ADJUST names the held tongs by id. Ids and replies are from Mahtra's
+  # 2026-12-04 09:10 test: "adjust #8676262" in shovel form folded the head
+  # away, the second locked it back out.
+  describe '.get_adjust_tongs?' do
+    let(:tongs) { ['8676262', 'tongs', 'clockwork tongs'] }
+    let(:to_tongs) { "With a yank you fold the shovel head back alongside the tong's body.  Then you unlock the arms, readying them for use as tongs once more." }
+    let(:to_shovel) { "You lock the tongs into a fully extended position.  Then you reach alongside the tong's body, and pull free the head of a shovel." }
+
+    after(:each) { described_class.instance_variable_set(:@tongs_status, nil) }
+
+    it 'adjusts the held tongs into a shovel by id' do
+      hands(right: tongs)
+      game('adjust #8676262', to_shovel)
+
+      expect(described_class.get_adjust_tongs?('reset shovel', 'duffel bag', [], nil)).to be(true)
+      expect(sent).to eq(['adjust #8676262'])
+    end
+
+    it 'adjusts twice by id when the first turn leaves them the wrong way' do
+      hands(right: tongs)
+      game('adjust #8676262', to_shovel, to_tongs)
+
+      expect(described_class.get_adjust_tongs?('reset tongs', 'duffel bag', [], nil)).to be(true)
+      expect(sent).to eq(['adjust #8676262', 'adjust #8676262'])
+    end
+
+    it 'says "my tongs" when two held items are tongs' do
+      hands(right: tongs, left: ['8676263', 'tongs', 'iron tongs'])
+      game('adjust my tongs', to_shovel)
+
+      expect(described_class.get_adjust_tongs?('reset shovel', 'duffel bag', [], nil)).to be(true)
+      expect(sent).to eq(['adjust my tongs'])
+    end
+
+    it 'reports tongs that cannot be adjusted, named by id' do
+      hands(right: tongs)
+      game('adjust #8676262', 'You cannot adjust the tongs.')
+
+      expect(described_class.get_adjust_tongs?('reset tongs', 'duffel bag', [], nil)).to be(false)
+      expect(sent).to eq(['adjust #8676262'])
+      expect(Lich::Messaging).to have_received(:msg).with('bold', /not adjustable/)
+    end
+  end
 end
