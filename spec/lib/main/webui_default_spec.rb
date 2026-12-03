@@ -69,7 +69,7 @@ RSpec.describe 'default native WebUI startup' do
     main = File.read(File.join(LIB_DIR, 'main', 'main.rb'))
 
     expect(options).not_to include('webui_dev')
-    expect(main).to include('elsif ARGV.empty? or @argv_options[:gui]')
+    expect(main).to include('elsif Lich::GemCheck.launch_args.empty? or @argv_options[:gui]')
     expect(main).to include("require File.join(LIB_DIR, 'common', 'webui_launcher.rb')")
     expect(main).to include("@launch_data = Lich::Main::WebUIStartup.await(webui_launcher)\n    next unless @launch_data")
     expect(main).not_to include('gui_login')

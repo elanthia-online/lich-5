@@ -93,8 +93,7 @@ RSpec.describe 'init.rb late-load dependency recovery' do
   end
 
   describe 'with --bypass-gemcheck' do
-    { 'sqlite3' => /^begin\n  require 'sqlite3'\n.*?(?=^unless ARGV.any\?)/m,
-      'gtk3'    => /^unless ARGV.any\?.*?(?=^unless File.exist\?\(LICH_DIR\))/m }.each do |gem_name, pattern|
+    { 'sqlite3' => /^begin\n  require 'sqlite3'\n.*?(?=^unless File.exist\?\(LICH_DIR\))/m }.each do |gem_name, pattern|
       it "raises the #{gem_name} load failure as it is, without a repair or a dialog" do
         block = source[pattern]
         raise "could not extract the #{gem_name} recovery block" unless block
