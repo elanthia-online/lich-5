@@ -29,6 +29,7 @@
 # @see EquipmentManager Higher-level gear management
 
 require_relative '../custom_substitutions'
+require_relative '../gear_messages'
 
 module Lich
   module DragonRealms
@@ -75,84 +76,32 @@ module Lich
         CustomSubstitutions.resolve(:custom_trash_storage, TRASH_STORAGE, type: :names)
       end
 
-      # Settings key holding a player's extra success patterns, a map of verb
-      # => list of regular expressions; see {item_bput}.
-      CUSTOM_SUCCESS_KEY = :custom_item_success_patterns
-
-      # Verbs whose success patterns a player may extend through
-      # {CUSTOM_SUCCESS_KEY}: the first word of each command {item_bput} sends.
-      CUSTOM_SUCCESS_VERBS = %w[close get give lift lower open put remove sheath stow swap tie unload untie wear wield].freeze
-
-      # A {item_bput} reply that only one of the player's own success patterns
-      # matched -- none of the built-in patterns of that call did. Callers count
-      # it as success: +when PlayerSuccess+ in a +case+, or
-      # +PlayerSuccess === result+. It is otherwise the reply String itself.
+      # A {item_bput} reply that one of the player's own replies matched and no
+      # built-in pattern of that call did. Callers count it as success: +when
+      # PlayerSuccess+ in a +case+, or +PlayerSuccess === result+. It is
+      # otherwise the reply String itself.
       class PlayerSuccess < String; end
 
-      # The player's extra success patterns for +verb+ from
-      # {CUSTOM_SUCCESS_KEY}, validated and compiled with a match timeout,
-      # each extended by {through_end_of_line}.
-      #
-      # @param verb [String] one of {CUSTOM_SUCCESS_VERBS}
-      # @return [Array<Regexp>] the patterns (possibly empty)
-      # @see CustomSubstitutions.resolve_section
-      def custom_success_patterns(verb)
-        CustomSubstitutions.resolve_section(CUSTOM_SUCCESS_KEY, verb, type: :regexes, sections: CUSTOM_SUCCESS_VERBS)
-                           .map { |pattern| through_end_of_line(pattern) }
-      end
-
-      # +pattern+ followed by +.*+, keeping its options and match timeout.
-      #
-      # bput returns only the text its pattern matched, and the empty String
-      # when nothing matched. A player pattern made only of lookaheads, such
-      # as +^(?=.*unhook)(?=.*belt)+, matches no characters, so its reply would
-      # read as no reply. With +.*+ the match runs on to the end of the line:
-      # the same lines match, and the reply is never empty unless the pattern
-      # matched only at the very end of a line.
-      #
-      # In extended mode a trailing +#+ comment runs to the end of the line, so
-      # the group is closed on a new line there.
-      #
-      # @param pattern [Regexp] a validated player pattern
-      # @return [Regexp] the extended pattern, or +pattern+ itself if it cannot
-      #   be extended
-      # @api private
-      def through_end_of_line(pattern)
-        close = (pattern.options & Regexp::EXTENDED).zero? ? ')' : "\n)"
-        Regexp.new("(?:#{pattern.source}#{close}.*", pattern.options, timeout: pattern.timeout)
-      rescue RegexpError
-        pattern
-      end
-
-      # {DRC.bput} for an item command, with the player's extra success
-      # patterns for the command's verb (its first word) tried after every
-      # pattern the caller passes.
+      # {DRC.bput} for an item command, with the replies the player listed in
+      # their gear for the command's verb (its first word) tried after every
+      # pattern the caller passes. Only the verbs in {GearMessages::VERBS} have
+      # player replies; any other command, an item's own +transform_verb+
+      # included, goes to bput unchanged.
       #
       # bput tries its patterns in order on each line, so on any one line a
-      # built-in pattern -- success or failure -- wins over a player's pattern.
-      # But bput reads every line that arrives while it waits, not only the
-      # reply to this command: room text, other scripts' commands and their
-      # replies. A broad player pattern such as +^You+ can therefore match an
-      # unrelated line before the reply arrives and count a failed command as
-      # a success. Player patterns should match the exact wording of the reply.
+      # built-in pattern -- success or failure -- wins over a player's reply.
+      # bput reads every line that arrives while it waits, not only the reply
+      # to this command, and a player's reply applies to every command with
+      # its verb, not only its own item's. Each is matched as written, at the
+      # start of a line ({GearMessages.reply_pattern}), so it only ends the wait
+      # on a line that begins with that exact text.
       #
-      # When a player's pattern ended the wait, the reply comes back as a
-      # {PlayerSuccess}. bput returns non-empty text only from a pattern match,
-      # so a non-empty reply that none of the caller's patterns matches came
-      # from a player's pattern. That needs every built-in pattern to match its
-      # own match text (bput returns only the matched part of the line): no
-      # positive lookahead or lookbehind, no +\B+ or +\G+, and no +\b+ next to
-      # a non-word character at either end, which common_items_item_bput_spec.rb
-      # checks for the routed pattern lists. Player patterns have no such
-      # limit: each runs on to the end of the line ({through_end_of_line}), so
-      # lookarounds work, including a pattern made only of lookaheads.
-      #
-      # A player's pattern that runs past its match timeout is reported, and
-      # the command counts as unanswered: the empty String bput returns when
-      # nothing matched.
+      # When a player's reply ended the wait, the result comes back as a
+      # {PlayerSuccess}: one of the player's patterns matches the returned text
+      # and none of the caller's patterns does ({player_match?}).
       #
       # @param command [String] the command to send; its first word selects
-      #   the player's patterns
+      #   the player's replies
       # @param patterns [Array<Hash, Regexp, String, Array>] bput's own
       #   arguments: an optional options Hash first, then patterns or lists of
       #   patterns, in bput's order
@@ -164,29 +113,34 @@ module Lich
       #   end
       def item_bput(command, *patterns)
         verb = command.to_s[/\A\s*(\w+)/, 1]&.downcase
-        custom = CUSTOM_SUCCESS_VERBS.include?(verb) ? custom_success_patterns(verb) : []
-        return DRC.bput(command, *patterns) if custom.empty?
+        player = GearMessages::VERBS.include?(verb) ? GearMessages.patterns(verb) : []
+        return DRC.bput(command, *patterns) if player.empty?
 
-        result = DRC.bput(command, *patterns, *custom)
-        player_match?(result, patterns) ? PlayerSuccess.new(result).freeze : result
-      rescue Regexp::TimeoutError
-        CustomSubstitutions.report_section_timeout(CUSTOM_SUCCESS_KEY, verb, "'#{command}' was treated as unanswered.")
-        ''
+        result = DRC.bput(command, *patterns, *player)
+        player_match?(result, patterns, player) ? PlayerSuccess.new(result).freeze : result
       end
 
-      # Whether +result+, a reply from a bput that was given the player's
-      # patterns after the caller's +patterns+, came from a player's pattern:
-      # it is non-empty and none of the caller's patterns matches it. See
-      # {item_bput} for why that is exact. The player's patterns are not
-      # matched again: bput returns only the matched text, which a pattern
-      # with a lookaround need not match a second time.
+      # Whether +result+, a reply from a bput that was given the +player+
+      # patterns after the caller's +patterns+, came from a player's reply: a
+      # player pattern matches it (so it is not the empty no-match reply), and
+      # none of the caller's patterns does.
       #
-      # @param result [String] bput's reply
+      # bput returns only the text its pattern matched. A player pattern is
+      # literal text, so it matches its own match text. A reply a built-in
+      # pattern won is counted as the player's only if its matched text also
+      # begins with a whole player reply and the built-in pattern does not
+      # match its own match text; the second check is why
+      # common_items_item_bput_spec.rb keeps the Regexp constants and +/.../+
+      # literals in this file and equipmanager.rb free of the forms that do
+      # not (it does not see String or run-time patterns).
+      #
+      # @param result [String, nil] bput's reply
       # @param patterns [Array] the caller's bput arguments
+      # @param player [Array<Regexp>] the player's patterns
       # @return [Boolean]
       # @api private
-      def player_match?(result, patterns)
-        return false if result.nil? || result.empty?
+      def player_match?(result, patterns, player)
+        return false unless player.any? { |pattern| pattern.match?(result) }
 
         # The conversion bput applies to a non-Regexp pattern.
         built_in = patterns.flatten.reject { |item| item.is_a?(Hash) }.map { |item| item.is_a?(Regexp) ? item : /#{item}/i }
@@ -2017,13 +1971,13 @@ module Lich
           return false
         end
 
-        result = item_bput("stow #{hand}", BRAID_TOO_LONG_PATTERN, CONTAINER_IS_CLOSED_PATTERNS, STOW_ITEM_SUCCESS_PATTERNS, STOW_ITEM_FAILURE_PATTERNS, STOW_ITEM_RETRY_PATTERNS)
+        result = DRC.bput("stow #{hand}", BRAID_TOO_LONG_PATTERN, CONTAINER_IS_CLOSED_PATTERNS, STOW_ITEM_SUCCESS_PATTERNS, STOW_ITEM_FAILURE_PATTERNS, STOW_ITEM_RETRY_PATTERNS)
         braid_match = result&.match(BRAID_TOO_LONG_PATTERN)
         if braid_match
           dispose_trash(DRC.get_noun(braid_match[:braid_name]))
         elsif STOW_ITEM_RETRY_PATTERNS.any? { |pat| pat.match?(result) }
           stow_hand(hand, retries: retries - 1)
-        elsif PlayerSuccess === result || STOW_ITEM_SUCCESS_PATTERNS.any? { |pat| pat.match?(result) }
+        elsif STOW_ITEM_SUCCESS_PATTERNS.any? { |pat| pat.match?(result) }
           true
         else
           false
@@ -2146,7 +2100,7 @@ module Lich
         from = "from #{container}" if container && !(container =~ /^(in|on|under|behind|from) /i)
 
         target = item.to_s.match?(ITEM_ID_REF_PATTERN) ? item : DRC.get_noun(item)
-        item_bput("get #{item} #{from}", GET_ITEM_FAILURE_PATTERNS, GET_ITEM_SUCCESS_PATTERNS)
+        DRC.bput("get #{item} #{from}", GET_ITEM_FAILURE_PATTERNS, GET_ITEM_SUCCESS_PATTERNS)
 
         10.times do
           break if in_hands?(target)
@@ -2176,8 +2130,8 @@ module Lich
 
         from = container
         from = "from #{container}" if container && !(container =~ /^(in|on|under|behind|from) /i)
-        case item_bput("get #{item} #{from}", GET_ITEM_SUCCESS_PATTERNS, GET_ITEM_FAILURE_PATTERNS)
-        when *GET_ITEM_SUCCESS_PATTERNS, PlayerSuccess
+        case DRC.bput("get #{item} #{from}", GET_ITEM_SUCCESS_PATTERNS, GET_ITEM_FAILURE_PATTERNS)
+        when *GET_ITEM_SUCCESS_PATTERNS
           return true
         else
           return false
@@ -2220,10 +2174,10 @@ module Lich
       # @see .tie_item?
       def tie_item_result(item, container = nil)
         place = container ? "to #{item_ref(container)}" : nil
-        case item_bput("tie #{item_ref(item)} #{place}", TIE_ITEM_SUCCESS_PATTERNS, TIE_ITEM_EMPTY_PATTERN, TIE_ITEM_FAILURE_PATTERNS)
+        case DRC.bput("tie #{item_ref(item)} #{place}", TIE_ITEM_SUCCESS_PATTERNS, TIE_ITEM_EMPTY_PATTERN, TIE_ITEM_FAILURE_PATTERNS)
         when TIE_ITEM_ALREADY_TIED_PATTERN
           :already_tied
-        when *TIE_ITEM_SUCCESS_PATTERNS, PlayerSuccess
+        when *TIE_ITEM_SUCCESS_PATTERNS
           :tied
         when TIE_ITEM_EMPTY_PATTERN
           :empty
@@ -2241,8 +2195,8 @@ module Lich
       # @see .tie_item? Inverse operation
       def untie_item?(item, container = nil)
         place = container ? "from #{item_ref(container)}" : nil
-        case item_bput("untie #{item_ref(item)} #{place}", UNTIE_ITEM_SUCCESS_PATTERNS, UNTIE_ITEM_FAILURE_PATTERNS)
-        when *UNTIE_ITEM_SUCCESS_PATTERNS, PlayerSuccess
+        case DRC.bput("untie #{item_ref(item)} #{place}", UNTIE_ITEM_SUCCESS_PATTERNS, UNTIE_ITEM_FAILURE_PATTERNS)
+        when *UNTIE_ITEM_SUCCESS_PATTERNS
           true
         else
           false
@@ -2377,10 +2331,10 @@ module Lich
           return false
         end
 
-        case item_bput("stow #{item}", CONTAINER_IS_CLOSED_PATTERNS, STOW_ITEM_SUCCESS_PATTERNS, STOW_ITEM_FAILURE_PATTERNS, STOW_ITEM_RETRY_PATTERNS)
+        case DRC.bput("stow #{item}", CONTAINER_IS_CLOSED_PATTERNS, STOW_ITEM_SUCCESS_PATTERNS, STOW_ITEM_FAILURE_PATTERNS, STOW_ITEM_RETRY_PATTERNS)
         when *STOW_ITEM_RETRY_PATTERNS
           return stow_item_unsafe?(item, retries: retries - 1)
-        when *STOW_ITEM_SUCCESS_PATTERNS, PlayerSuccess
+        when *STOW_ITEM_SUCCESS_PATTERNS
           return true
         else
           return false
@@ -2404,8 +2358,8 @@ module Lich
         return false unless in_hands?(item)
 
         hand = in_left_hand?(item) ? 'left' : 'right'
-        case item_bput("lower ground #{hand}", *LOWER_SUCCESS_PATTERNS, *LOWER_FAILURE_PATTERNS)
-        when *LOWER_SUCCESS_PATTERNS, PlayerSuccess
+        case DRC.bput("lower ground #{hand}", *LOWER_SUCCESS_PATTERNS, *LOWER_FAILURE_PATTERNS)
+        when *LOWER_SUCCESS_PATTERNS
           true
         else
           false
@@ -2431,8 +2385,8 @@ module Lich
         return false unless item
 
         item = item.split.last # Necessary until adjectives are implemented for lift
-        case item_bput("lift #{item}", LIFT_SUCCESS_PATTERNS, LIFT_FAILURE_PATTERNS)
-        when *LIFT_SUCCESS_PATTERNS, PlayerSuccess
+        case DRC.bput("lift #{item}", LIFT_SUCCESS_PATTERNS, LIFT_FAILURE_PATTERNS)
+        when *LIFT_SUCCESS_PATTERNS
           if stow.is_a?(String)
             put_away_item?(item, stow)
           elsif stow
@@ -2659,7 +2613,7 @@ module Lich
 
         command = "put #{item} #{preposition} #{container}" if container
         command = "stow #{item}" unless container
-        result = item_bput(command, CONTAINER_IS_CLOSED_PATTERNS, PUT_AWAY_ITEM_SUCCESS_PATTERNS, PUT_AWAY_ITEM_FAILURE_PATTERNS, PUT_AWAY_ITEM_RETRY_PATTERNS)
+        result = DRC.bput(command, CONTAINER_IS_CLOSED_PATTERNS, PUT_AWAY_ITEM_SUCCESS_PATTERNS, PUT_AWAY_ITEM_FAILURE_PATTERNS, PUT_AWAY_ITEM_RETRY_PATTERNS)
         case result
         when *CONTAINER_IS_CLOSED_PATTERNS
           return false unless container && open_container?(container)
@@ -2667,7 +2621,7 @@ module Lich
           return put_away_item_unsafe?(item, container, preposition, retries: retries - 1)
         when *PUT_AWAY_ITEM_RETRY_PATTERNS
           return put_away_item_unsafe?(item, container, preposition, retries: retries - 1)
-        when *PUT_AWAY_ITEM_SUCCESS_PATTERNS, PlayerSuccess
+        when *PUT_AWAY_ITEM_SUCCESS_PATTERNS
           return true
         when *PUT_AWAY_ITEM_FAILURE_PATTERNS
           return false
@@ -2742,16 +2696,16 @@ module Lich
         # pattern matched: "You just can't get the brazier to fit in the
         # satchel, no matter how you arrange it." must come back as "no
         # matter how you arrange it", not "You just can't get".
-        case item_bput(command, CONTAINER_IS_CLOSED_PATTERNS, PUT_AWAY_ITEM_SUCCESS_PATTERNS,
-                       PUT_AWAY_ITEM_NOT_HOLDING_PATTERNS, PUT_AWAY_ITEM_MISSING_PATTERNS, PUT_AWAY_ITEM_NO_ROOM_PATTERNS,
-                       PUT_AWAY_ITEM_FAILURE_PATTERNS, PUT_AWAY_ITEM_RETRY_PATTERNS)
+        case DRC.bput(command, CONTAINER_IS_CLOSED_PATTERNS, PUT_AWAY_ITEM_SUCCESS_PATTERNS,
+                      PUT_AWAY_ITEM_NOT_HOLDING_PATTERNS, PUT_AWAY_ITEM_MISSING_PATTERNS, PUT_AWAY_ITEM_NO_ROOM_PATTERNS,
+                      PUT_AWAY_ITEM_FAILURE_PATTERNS, PUT_AWAY_ITEM_RETRY_PATTERNS)
         when *CONTAINER_IS_CLOSED_PATTERNS
           return :closed unless container && open_container?(container)
 
           put_away_item_result(item, container, preposition: preposition, retries: retries - 1)
         when *PUT_AWAY_ITEM_RETRY_PATTERNS
           put_away_item_result(item, container, preposition: preposition, retries: retries - 1)
-        when *PUT_AWAY_ITEM_SUCCESS_PATTERNS, PlayerSuccess
+        when *PUT_AWAY_ITEM_SUCCESS_PATTERNS
           :put
         when *PUT_AWAY_ITEM_NOT_HOLDING_PATTERNS
           :not_holding
@@ -2780,8 +2734,8 @@ module Lich
       #
       # @see .close_container?
       def open_container?(container)
-        case item_bput("open #{container}", OPEN_CONTAINER_SUCCESS_PATTERNS, OPEN_CONTAINER_FAILURE_PATTERNS)
-        when *OPEN_CONTAINER_SUCCESS_PATTERNS, PlayerSuccess
+        case DRC.bput("open #{container}", OPEN_CONTAINER_SUCCESS_PATTERNS, OPEN_CONTAINER_FAILURE_PATTERNS)
+        when *OPEN_CONTAINER_SUCCESS_PATTERNS
           return true
         end
         return false
@@ -2794,8 +2748,8 @@ module Lich
       #
       # @see .open_container?
       def close_container?(container)
-        case item_bput("close #{container}", CLOSE_CONTAINER_SUCCESS_PATTERNS, CLOSE_CONTAINER_FAILURE_PATTERNS)
-        when *CLOSE_CONTAINER_SUCCESS_PATTERNS, PlayerSuccess
+        case DRC.bput("close #{container}", CLOSE_CONTAINER_SUCCESS_PATTERNS, CLOSE_CONTAINER_FAILURE_PATTERNS)
+        when *CLOSE_CONTAINER_SUCCESS_PATTERNS
           return true
         end
         return false
@@ -2826,8 +2780,8 @@ module Lich
         end
 
         command = item ? "give #{item_ref(item)} to #{target}" : "give #{target}"
-        case item_bput(command, { 'timeout' => 35 }, /GIVE it again/, /give it to me again/, /^You don't need to specify the object/, /already has an outstanding offer/, GIVE_ITEM_SUCCESS_PATTERNS, GIVE_ITEM_FAILURE_PATTERNS)
-        when *GIVE_ITEM_SUCCESS_PATTERNS, PlayerSuccess
+        case DRC.bput(command, { 'timeout' => 35 }, /GIVE it again/, /give it to me again/, /^You don't need to specify the object/, /already has an outstanding offer/, GIVE_ITEM_SUCCESS_PATTERNS, GIVE_ITEM_FAILURE_PATTERNS)
+        when *GIVE_ITEM_SUCCESS_PATTERNS
           true
         when *GIVE_ITEM_FAILURE_PATTERNS
           false
@@ -2843,8 +2797,8 @@ module Lich
           if in_right_hand?(item)
             give_item?(target, retries: retries - 1)
           elsif in_left_hand?(item)
-            case item_bput('swap', *SWAP_HANDS_SUCCESS_PATTERNS, *SWAP_HANDS_FAILURE_PATTERNS)
-            when *SWAP_HANDS_SUCCESS_PATTERNS, PlayerSuccess
+            case DRC.bput('swap', *SWAP_HANDS_SUCCESS_PATTERNS, *SWAP_HANDS_FAILURE_PATTERNS)
+            when *SWAP_HANDS_SUCCESS_PATTERNS
               give_item?(target, retries: retries - 1)
             else
               false
