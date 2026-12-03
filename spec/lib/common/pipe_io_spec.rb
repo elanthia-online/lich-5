@@ -148,6 +148,17 @@ RSpec.describe Lich::Common::PipeIO do
     end
   end
 
+  describe '#flush' do
+    it 'flushes the output stream' do
+      expect(output).to receive(:flush)
+      pipe.flush
+    end
+
+    it 'returns itself, like IO#flush' do
+      expect(pipe.flush).to equal(pipe)
+    end
+  end
+
   describe '#closed? (EOF-based liveness)' do
     before { writer.write("first line\nsecond line\n") }
 
@@ -187,6 +198,17 @@ RSpec.describe Lich::Common::PipeIO do
       expect(socket.alive?).to be true
       socket.gets # EOF
       expect(socket.alive?).to be false
+    end
+
+    it 'lets Process.spawn and system run while $stdout is the socket' do
+      original = $stdout
+      begin
+        $stdout = socket
+        expect(system(RbConfig.ruby, '-e', 'exit 0')).to be true
+        expect(Process.wait(Process.spawn(RbConfig.ruby, '-e', 'exit 0'))).to be_a(Integer)
+      ensure
+        $stdout = original
+      end
     end
   end
 end
