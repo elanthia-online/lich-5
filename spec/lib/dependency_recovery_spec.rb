@@ -1034,6 +1034,18 @@ RSpec.describe Lich::DependencyRecovery do
         expect_original_runtime_beside(outside_copy)
       end
 
+      it "refuses a newer copy in the Ruby installation's gem directory when the gem home is another directory" do
+        # Only the newer copy, so the equal-version one cannot stop it first.
+        FileUtils.rm_rf(Dir[File.join(user_dir, '*')])
+        newer_copy = File.join(user_dir, 'gems', "#{gem_name}-3.0.0")
+        subject.send(:install_gem_file, build_recovery_gem('3.0.0', outside_body), user_dir)
+        Gem::Specification.reset
+        allow(Gem).to receive(:default_dir).and_return(user_dir)
+        expect { subject.send(:run_windows_replacement!, payload.merge('preserve_newer' => true)) }
+          .to raise_error(described_class::Error, "installed gem path is outside Ruby runtime: #{newer_copy}")
+        expect_original_runtime_beside(newer_copy)
+      end
+
       def expect_original_runtime_beside(copy)
         file = File.join(gem_home, 'gems', "#{gem_name}-1.0.0", 'lib', "#{gem_name}.rb")
         expect(File.read(file)).to eq("FIXTURE_VERSION = '1.0.0'\n")

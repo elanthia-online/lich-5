@@ -1033,13 +1033,15 @@ module Lich
       specs = names.flat_map { |name| Gem::Specification.find_all_by_name(name) }.uniq(&:loaded_from)
       specs.each do |spec|
         expected = packages.find { |package| package.fetch('name') == spec.name }
-        next if preserve_newer && spec.version > Gem::Version.new(expected.fetch('version'))
-
+        # Classify the directory first, so a newer copy in the Ruby
+        # installation's gem directory still stops a repair into a player's
+        # GEM_HOME.
         unless same_dir?(spec.base_dir, @gem_home)
           next if preserve_newer && !same_dir?(spec.base_dir, Gem.default_dir)
 
           raise Error, "installed gem path is outside Ruby runtime: #{spec.full_gem_path}"
         end
+        next if preserve_newer && spec.version > Gem::Version.new(expected.fetch('version'))
 
         [spec.full_gem_path, spec.loaded_from, spec.extension_dir].each do |path|
           next unless File.exist?(path)

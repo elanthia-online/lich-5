@@ -459,8 +459,8 @@ The helper only moves files inside the runtime's gem home. A copy of a repaired
 package in another gem directory, such as the per-user one that
 `gem install --user-install` fills (`~/.local/share/gem/ruby/<version>`), is
 left in place by the accepted-version repair at startup: the accepted copy is
-installed into the gem home, and startup activates it unless the outside copy is
-strictly newer and kept as above. The post-repair check counts only copies in
+installed into the gem home, and startup then chooses among the copies by its
+normal version and platform rules. The post-repair check counts only copies in
 the gem home. A load-failure repair stops instead, naming the outside copy
 (`installed gem path is outside Ruby runtime`), because that copy may be the one
 that failed to load and startup could select it again; the player removes it and
