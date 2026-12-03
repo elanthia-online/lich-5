@@ -341,6 +341,10 @@ cherry_pick_open_pr() {
         return 0
       fi
     fi
+    if git diff --cached --quiet; then
+      log_warn "PR #${pr_num}: change already in the destination; skipped"
+      return 0
+    fi
     create_commit "$title"
   else
     # Preserve history: cherry-pick each commit
@@ -379,6 +383,14 @@ squash_stack_layer() {
   if cherry_pick "$layer" $GIT_STRATEGY_FLAG; then
     # Drop the -x line, which names the throwaway commit.
     amend_commit_message "$title"
+    return 0
+  fi
+
+  # A pick that fails with nothing conflicted and nothing staged was empty:
+  # the layer's change is already in the destination.
+  if [[ -z "$(get_conflicted_files)" ]] && git diff --cached --quiet; then
+    cherry_pick_abort
+    log_warn "PR #${pr_num}: change already in the destination; skipped"
     return 0
   fi
 

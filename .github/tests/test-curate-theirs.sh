@@ -517,6 +517,75 @@ else
   fail "stack: theirs resolves a layer's modify/delete conflict" "Exit status: $RUN_STATUS"
 fi
 
+# -----------------------------------------------------------------------------
+# A change already in the destination is skipped, on both paths
+# -----------------------------------------------------------------------------
+
+# Re-curate PRs into an existing destination, with PR 62 based on PR 61's head.
+# Args: $1 = clone path, $2 = conflict strategy, $3 = destination, $4... = PRs
+recurate_stack() {
+  STACK_BASES='62 test:pr61'
+  recurate "$@"
+}
+
+# PR 62 is stacked on PR 61, and pre/beta/refresh holds both. PR 61 then gets a
+# fix, so re-curating 61,62 leaves PR 62 with nothing new to apply.
+branch_from p61 main
+put refresh_parent.txt "parent"
+commit_all "feat(all): refresh parent"
+publish_pr p61 61
+branch_from p62 p61
+put refresh_child.txt "child"
+commit_all "feat(all): refresh child"
+publish_pr p62 62
+branch_from pre/beta/refresh main
+put refresh_parent.txt "parent"
+commit_all "feat(all): change 61 (#61)"
+put refresh_child.txt "child"
+commit_all "feat(all): change 62 (#62)"
+git -C "$SEED" push -q origin pre/beta/refresh
+git -C "$SEED" checkout -q p61
+put refresh_fix.txt "parent fix"
+commit_all "fix(all): refresh parent fix"
+publish_pr p61 61
+
+for strategy in abort theirs; do
+  refresh="${WORK_DIR}/refresh-${strategy}"
+  run recurate_stack "$refresh" "$strategy" pre/beta/refresh 61 62
+  if [[ $RUN_STATUS -eq 0 ]]; then
+    pass "${strategy}: a stack refresh after a parent-only fix completes"
+    assert_equals "1" "$(git -C "$refresh" rev-list --count origin/pre/beta/refresh..HEAD)" \
+      "${strategy}: only the parent's update is committed"
+    assert_equals "parent fix" "$(git -C "$refresh" show HEAD:refresh_fix.txt 2>/dev/null || true)" \
+      "${strategy}: the parent's fix is in the destination"
+    if grep -q 'PR #62: change already in the destination; skipped' "$LOG_FILE"; then
+      pass "${strategy}: the unchanged layer is reported as already in the destination"
+    else
+      fail "${strategy}: the unchanged layer is reported as already in the destination"
+    fi
+    if grep -q -E 'Cherry-pick conflicts|Resolved modify/delete' "$LOG_FILE"; then
+      fail "${strategy}: the unchanged layer is not reported as a conflict"
+    else
+      pass "${strategy}: the unchanged layer is not reported as a conflict"
+    fi
+    assert_equals "" "$(git -C "$refresh" status --porcelain)" \
+      "${strategy}: no cherry-pick is left in progress"
+  else
+    fail "${strategy}: a stack refresh after a parent-only fix completes" "Exit status: $RUN_STATUS"
+  fi
+done
+
+# The squash path skips a PR whose change is already in the destination.
+same="${WORK_DIR}/same"
+run recurate "$same" abort pre/beta/refresh 62
+if [[ $RUN_STATUS -eq 0 ]] && grep -q 'PR #62: change already in the destination; skipped' "$LOG_FILE"; then
+  pass "squash: re-curating an unchanged PR is skipped"
+  assert_equals "0" "$(git -C "$same" rev-list --count origin/pre/beta/refresh..HEAD)" \
+    "squash: nothing is committed for the unchanged PR"
+else
+  fail "squash: re-curating an unchanged PR is skipped" "Exit status: $RUN_STATUS"
+fi
+
 # The YAML check passes a curated file's name to Ruby as an argument. A name
 # that closes the quote and calls Ruby must not run it, and a malformed file
 # must still be flagged.
