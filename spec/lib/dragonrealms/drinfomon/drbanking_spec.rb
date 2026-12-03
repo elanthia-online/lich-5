@@ -55,7 +55,16 @@ RSpec.describe Lich::DragonRealms::DRBanking do
     allow(XMLData).to receive(:game).and_return('DR')
     SettingsSpecDB.prepare(data_dir)
     allow(described_module).to receive(:adapter).and_return(adapter)
+
+    # The game connection DRBanking sends commands through (Game resolves to
+    # Lich::DragonRealms::Game in production); records every command sent.
+    sent = sent_commands
+    game = Module.new
+    game.define_singleton_method(:_puts) { |command| sent << command }
+    stub_const('Lich::DragonRealms::Game', game)
   end
+
+  let(:sent_commands) { [] }
 
   after(:each) do
     adapter.instance_variable_get(:@db)&.disconnect
@@ -1283,8 +1292,10 @@ RSpec.describe Lich::DragonRealms::DRBanking do
       end
 
       describe 'deposit all' do
+        let(:teller_deposit_all) { 'The clerk slides a small metal box across the counter into which you drop all your Kronars.  She counts them carefully and records the deposit in her ledger.' }
+
         it 'logs deposit all for teller bank' do
-          described_module.parse('The clerk slides a small metal box across the counter into which you drop all your Kronars.  She counts them carefully and records the deposit in her ledger')
+          described_module.parse(teller_deposit_all)
           expect(message_strings.last).to include('Deposited all money')
         end
 
@@ -1292,6 +1303,46 @@ RSpec.describe Lich::DragonRealms::DRBanking do
           described_module.parse('You find your jar with little effort, thankfully, and drop your coins inside.  ' \
                                  'You cross through the old balance on the label and update it to reflect your new balance')
           expect(message_strings.last).to include('Deposited all money')
+        end
+
+        it 'checks the balance once after a teller deposit-all' do
+          described_module.parse(teller_deposit_all)
+          expect(sent_commands).to eq(['balance'])
+        end
+
+        it 'checks the balance after a jar deposit that gives no new balance' do
+          described_module.parse('You find your jar with little effort, thankfully, and drop your coins inside.  ' \
+                                 'You cross through the old balance on the label and update it to reflect your new balance')
+          expect(sent_commands).to eq(['balance'])
+        end
+
+        it 'sends the check with the client command prefix' do
+          original = $cmd_prefix
+          $cmd_prefix = '<c>'
+          described_module.parse(teller_deposit_all)
+          expect(sent_commands).to eq(['<c>balance'])
+        ensure
+          $cmd_prefix = original
+        end
+
+        it 'records the balance the check reports' do
+          described_module.update_balance('Crossings', 10_000)
+          described_module.parse(teller_deposit_all)
+          described_module.parse('The clerk pages through her ledger.  "Aldric, it looks like your current balance is 7 platinum, 2 gold Kronars."')
+          expect(described_module.my_accounts['Crossings']).to eq(72_000)
+        end
+
+        it 'does not check the balance after a deposit that gives the amount' do
+          described_module.parse('The clerk slides a small metal box across the counter into which you drop 5 gold Kronars')
+          described_module.parse('Searching methodically through the shelves, you finally manage to locate the jar labeled "Smith, Aldric", ' \
+                                 'and drop your coins inside.  You cross through the old balance on the label and update it to reflect your new balance: 2728329 Dokoras.')
+          expect(sent_commands).to be_empty
+        end
+
+        it 'does not check the balance outside a bank' do
+          XMLData.room_title = '[Some Random Room]'
+          described_module.parse(teller_deposit_all)
+          expect(sent_commands).to be_empty
         end
       end
 
@@ -1435,6 +1486,7 @@ RSpec.describe Lich::DragonRealms::DRBanking do
           described_module.update_balance('Shard', 10_000_000)
           replay('dr_legacy_bank.xml')
           expect(message_strings).to include(a_string_including('Deposited all money at Shard'))
+          expect(sent_commands).to eq(['balance']) # one deposit-all in the capture
           expect(message_strings).to include('DRBanking: Updated Shard balance to 999 platinum') # withdrew 1 platinum
           expect(described_module.my_accounts['Shard']).to eq(852_300_281)
         end
@@ -1464,6 +1516,7 @@ RSpec.describe Lich::DragonRealms::DRBanking do
           'speech quoting "Here we are"'      => 'Bob says, "Here we are.  Your current balance is 999 platinum Kronars."',
           'speech quoting a jar balance'      => 'Bob asks, "As expected, there are 999 platinum Kronars?"',
           'speech quoting a deposit'          => 'Bob says, "The clerk slides a small metal box across the counter into which you drop 900 platinum Kronars"',
+          'speech quoting a deposit-all'      => 'Bob says, "The clerk slides a small metal box across the counter into which you drop all your Kronars.  She counts them carefully and records the deposit in her ledger."',
           'speech quoting a withdrawal'       => 'Bob says, "The clerk counts out 4 platinum Kronars and hands them over, making a notation in her ledger."',
           'speech quoting a jar withdrawal'   => 'Bob says, "You count out 4 platinum Kronars and quickly pocket them, updating the notation on your jar"',
           'a whisper quoting a withdraw-all'  => 'Bob whispers to you, "The clerk counts out all your Kronars and hands them over, making a notation in her ledger."',
@@ -1483,6 +1536,7 @@ RSpec.describe Lich::DragonRealms::DRBanking do
           it "leaves the balance alone for #{what}" do
             described_module.parse(line)
             expect(described_module.my_accounts['Crossings']).to eq(50_000)
+            expect(sent_commands).to be_empty
           end
         end
       end
