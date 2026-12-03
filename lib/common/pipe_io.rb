@@ -63,6 +63,17 @@ module Lich
         @output.puts(*args, &block)
       end
 
+      # Forwards to the output stream. Process.spawn, system and backticks call
+      # $stdout.flush before forking, and $stdout is a SynchronizedSocket around
+      # this object in --pipe mode, so without it each spawn raised
+      # NoMethodError.
+      #
+      # @return [PipeIO] self, like IO#flush
+      def flush
+        @output.flush
+        self
+      end
+
       # Consulted (through SynchronizedSocket#alive?) by the server read loop's
       # retry guard and the client thread. True once the input stream is spent.
       def closed?
