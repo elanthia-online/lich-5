@@ -1773,6 +1773,17 @@ module Lich
         stowed != false
       end
 
+      # ADJUST the tongs in hand, by id when exactly one held item is tongs
+      # ({crafting_held_ref}), otherwise "my tongs" as before. The game gives
+      # the same replies either way.
+      #
+      # @param patterns [Array<String, Regexp>] replies to wait for
+      # @return [String] the matched reply, '' on a bput timeout
+      def adjust_held_tongs(*patterns)
+        DRC.bput("adjust #{crafting_held_ref('tongs')}", *patterns)
+      end
+      private_class_method :adjust_held_tongs
+
       def get_adjust_tongs?(usage, bag, bag_items, belt, adjustable_tongs = false)
         case usage
         when 'shovel' # looking for a shovel
@@ -1784,13 +1795,13 @@ module Lich
           else
             DRCC.get_crafting_item('tongs', bag, bag_items, belt) unless DRCI.in_hands?('tongs') # get unless already holding
 
-            case DRC.bput('adjust my tongs', ADJUST_TONGS_SHOVEL, ADJUST_TONGS_TONGS, ADJUST_TONGS_CANNOT, ADJUST_TONGS_UNKNOWN)
+            case adjust_held_tongs(ADJUST_TONGS_SHOVEL, ADJUST_TONGS_TONGS, ADJUST_TONGS_CANNOT, ADJUST_TONGS_UNKNOWN)
             when ADJUST_TONGS_CANNOT, ADJUST_TONGS_UNKNOWN # holding tongs, not adjustable, settings are wrong.
               Lich::Messaging.msg('bold', 'DRCC: Tongs are not adjustable. Please change yaml to reflect adjustable_tongs: false')
               DRCC.stow_crafting_item('tongs', bag, belt) # stows to make room for shovel
               return false
             when ADJUST_TONGS_TONGS # now tongs, adjust success but in wrong configuration
-              DRC.bput('adjust my tongs', ADJUST_TONGS_SHOVEL) # now shovel, ready to work
+              adjust_held_tongs(ADJUST_TONGS_SHOVEL) # now shovel, ready to work
               @tongs_status = 'shovel' # correcting instance variable
               return true # tongs as shovel
             when ADJUST_TONGS_SHOVEL # now shovel, adjust success
@@ -1809,12 +1820,12 @@ module Lich
             return false # have tongs, as tongs, but not adjustable.
           else
 
-            case DRC.bput('adjust my tongs', ADJUST_TONGS_SHOVEL, ADJUST_TONGS_TONGS, ADJUST_TONGS_CANNOT, ADJUST_TONGS_UNKNOWN)
+            case adjust_held_tongs(ADJUST_TONGS_SHOVEL, ADJUST_TONGS_TONGS, ADJUST_TONGS_CANNOT, ADJUST_TONGS_UNKNOWN)
             when ADJUST_TONGS_CANNOT, ADJUST_TONGS_UNKNOWN # holding tongs, not adjustable, settings are wrong.
               Lich::Messaging.msg('bold', 'DRCC: Tongs are not adjustable. Please change yaml to reflect adjustable_tongs: false')
               return false # here we have tongs in hand, as tongs, but they're not adjustable, so this returns false.
             when ADJUST_TONGS_SHOVEL # now in shovel, adjust success but in wrong configuration
-              DRC.bput('adjust my tongs', ADJUST_TONGS_TONGS) # now tongs, ready to work
+              adjust_held_tongs(ADJUST_TONGS_TONGS) # now tongs, ready to work
               @tongs_status = 'tongs'
               return true # tongs as tongs AND adjustable
             when ADJUST_TONGS_TONGS # now tongs
