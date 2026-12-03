@@ -346,9 +346,11 @@ and also at `version` when their package carries the flag.
 
 If a kept self-built gtk3 or sqlite3 then fails to load, the existing
 load-failure repair in `init.rb` installs the R4L5 build and moves the
-self-built copy aside. Other native packages (for example `ox` and `curses`)
-have no load-failure repair, so a self-built copy that builds but cannot load
-stops startup until the user reinstalls it or reruns the Ruby4Lich5 installer.
+self-built copy aside. A copy outside the runtime's gem home is not moved: the
+repair stops and names it (see Recovery transaction). Other native packages
+(for example `ox` and `curses`) have no load-failure repair, so a self-built
+copy that builds but cannot load stops startup until the user reinstalls it or
+reruns the Ruby4Lich5 installer.
 
 Resolution and activation use the minimums as floors and keep the resolver's
 existing preference: the highest acceptable installed version, or the version
@@ -452,6 +454,18 @@ an error rather than continuing with an older version.
 No second permanent GTK tree or user `GEM_HOME` is used. Staging is removed after
 direct recovery or after the replacement helper completes. This policy does not
 remove old Ruby installations or user-added gems.
+
+The helper only moves files inside the runtime's gem home. A copy of a repaired
+package in another gem directory, such as the per-user one that
+`gem install --user-install` fills (`~/.local/share/gem/ruby/<version>`), is
+left in place by the accepted-version repair at startup: the accepted copy is
+installed into the gem home, and startup then chooses among the copies by its
+normal version and platform rules. The post-repair check counts only copies in
+the gem home. A load-failure repair stops instead, naming the outside copy
+(`installed gem path is outside Ruby runtime`), because that copy may be the one
+that failed to load and startup could select it again; the player removes it and
+starts Lich. So does any repair when the gem home is a player-set `GEM_HOME` and
+the Ruby installation's own gem directory holds a copy.
 
 Release order: accepted recovery artifacts and a matching installer must already
 be available before this runtime change is released. Only clients that receive

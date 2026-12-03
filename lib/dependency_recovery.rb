@@ -1005,16 +1005,44 @@ module Lich
       'timed out waiting for Lich to exit before native gem replacement'
     end
 
+    # Moves aside every installed copy of +packages+ in this runtime's gem
+    # home, so the replacement installs cleanly and a failure can restore them.
+    #
+    # A copy RubyGems finds in another gem directory, such as the per-user one
+    # that `gem install --user-install` fills (~/.local/share/gem/ruby/X.Y.0)
+    # or another GEM_PATH entry, is not part of this runtime, and Lich never
+    # moves or deletes files outside its gem home. The accepted-version repair
+    # (+preserve_newer+) leaves such a copy in place: startup keeps a strictly
+    # newer copy and otherwise activates the accepted build this replacement
+    # installs. Any other repair raises instead, since it runs after a load
+    # failure the outside copy may be causing, and startup could select that
+    # copy again. A copy in the Ruby installation's own gem directory, outside
+    # a gem home the player set with GEM_HOME, also raises: Lich does not
+    # install a second runtime into a player's GEM_HOME.
+    #
     # @param packages [Array<Hash>]
     # @param rollback_dir [String]
     # @param moved [Array<Array<String>>] caller-owned journal updated per move
+    # @param preserve_newer [Boolean] keep copies newer than the accepted
+    #   version, and copies in other gem directories
     # @return [Array<Array<String>>] original and temporary paths
+    # @raise [Error] for a copy outside the gem home that must stay in place
+    # @api private
     def backup_existing_packages(packages, rollback_dir, moved, preserve_newer: false)
       names = packages.map { |package| package.fetch('name') }.uniq
       specs = names.flat_map { |name| Gem::Specification.find_all_by_name(name) }.uniq(&:loaded_from)
       specs.each do |spec|
         expected = packages.find { |package| package.fetch('name') == spec.name }
+        # Classify the directory first, so a newer copy in the Ruby
+        # installation's gem directory still stops a repair into a player's
+        # GEM_HOME.
+        unless same_dir?(spec.base_dir, @gem_home)
+          next if preserve_newer && !same_dir?(spec.base_dir, Gem.default_dir)
+
+          raise Error, "installed gem path is outside Ruby runtime: #{spec.full_gem_path}"
+        end
         next if preserve_newer && spec.version > Gem::Version.new(expected.fetch('version'))
+
         [spec.full_gem_path, spec.loaded_from, spec.extension_dir].each do |path|
           next unless File.exist?(path)
           raise Error, "installed gem path is outside Ruby runtime: #{path}" unless path_within?(path, @gem_home)
@@ -1106,7 +1134,10 @@ module Lich
       refresh_rubygems!
       packages.each do |package|
         requirement = Gem::Requirement.new("= #{package.fetch('version')}")
+        # Only a copy in this gem home counts: one left in another gem
+        # directory (see #backup_existing_packages) is not the replacement.
         installed = Gem::Specification.find_all_by_name(package.fetch('name'), requirement)
+                                      .select { |spec| same_dir?(spec.base_dir, @gem_home) }
         raise Error, "#{package.fetch('name')} was not installed during native runtime replacement" if installed.empty?
       end
       entrypoints = %w[gtk3 sqlite3] & packages.map { |package| package.fetch('name') }
@@ -1180,6 +1211,15 @@ module Lich
       # Successful recovery must not be turned into a failed relaunch merely
       # because a temporary file is being released late by Windows.
       nil
+    end
+
+    # Whether two paths name the same directory, such as a gem's +base_dir+
+    # and the gem home. A gem directory nested inside the gem home is not it.
+    # @param path [String]
+    # @param other [String]
+    # @return [Boolean]
+    def same_dir?(path, other)
+      File.expand_path(path) == File.expand_path(other)
     end
 
     # @param path [String]
