@@ -363,7 +363,7 @@ over the R4L5 cairo, is kept. Standalone packages such as `ox` and `curses`,
 which no other package of their unit depends on, are kept when strictly newer,
 and also at `version` when their package carries the flag.
 
-If a kept self-built gtk3 or sqlite3 then fails to load, the existing
+If a kept self-built sqlite3 then fails to load, the existing
 load-failure repair in `init.rb` installs the R4L5 build and moves the
 self-built copy aside. A copy outside the runtime's gem home is not moved: the
 repair stops and names it (see Recovery transaction). Other native packages
@@ -419,7 +419,7 @@ before on every Lich release.
 - **The Lich debug log** (`temp/debug-*.log`) holds everything noted on a
   start that continues, such as the recommended entry above.
 - A start can stop after GemCheck queued a note and before `init.rb` writes
-  it, for example when activation fails or a later `sqlite3` or `gtk3` load
+  it, for example when activation fails or a later `sqlite3` load
   alerts. The missing-gems entry for that stop then carries the queued notes
   under "Noted earlier in this start", and they are not written again.
 - A start that stops without an alert before `init.rb` writes the notes (an
