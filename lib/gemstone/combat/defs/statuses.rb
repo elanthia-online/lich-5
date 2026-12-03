@@ -280,9 +280,13 @@ module Lich
             # creature that kicked. "You feel enraged!" (a creature kicking
             # us) is left out for the same reason - the line starts with the
             # bolded creature, not "You".
-            # Removal: 12 of 12 enrages in the 2026-12-02 log corpus ended
-            # with this line (1 creature, 11 player-side), 3.6-9.8s after
-            # the kick. The creature's pronoun arrives wrapped in its own link.
+            # Removal: only one creature calm-down has been seen (3.6s after
+            # the kick, 2026-12-02 log corpus); most kicked creatures died
+            # still enraged. The 11 player-side enrages (4.0-9.8s) all ended
+            # with the second-person "You calm down slightly, catching your
+            # breath.", which this pattern does not match. Whether every
+            # creature prints this line is unconfirmed, so the timer fallback
+            # in STATUS_DURATIONS stays. The pronoun arrives in its own link.
             StatusDef.new(:enraged,
                           [
                             /You swiftly place your kick!  (?<target>(?:<pushBold\/>)?(?:The|An?) .+?) seems enraged!/,
