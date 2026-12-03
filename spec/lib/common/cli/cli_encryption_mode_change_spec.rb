@@ -112,8 +112,8 @@ RSpec.describe Lich::Common::CLI::EncryptionModeChange do
         expect(described_class.change_mode(:standard)).to eq(4)
         expect($stdin.pos).to eq(0)
         expect(entry_store).not_to have_received(:change_encryption_mode)
-        expect($stdout).to have_received(:puts).with(a_string_including('add --password-stdin'))
-        expect($stdout).not_to have_received(:puts).with('Cancelled')
+        expect($stdout.string).to include('add --password-stdin')
+        expect($stdout.string.lines.map(&:chomp)).not_to include('Cancelled')
         expect(Lich).not_to have_received(:log).with(a_string_including('cancelled by user'))
       end
     end
