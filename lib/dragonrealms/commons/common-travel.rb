@@ -235,30 +235,21 @@ module Lich
 
       # Find an NPC that wanders around town and order from its menu, e.g.
       # the Shard theurgist's primers. The fixed-shop counterpart is
-      # {.order_item_result}; this differs in three ways:
+      # {.order_item_result}; this differs in two ways:
       # - the NPC is found with find.lic (the routes are +wandering_npcs+ in
       #   base-town), not walked to by room id;
       # - ORDER names the NPC (+order 103 from theurgist+) and is sent once:
-      #   the NPC sells at once, with no quote to confirm;
-      # - the NPC can walk off between find and the ORDER. When the ORDER
-      #   gets no known reply and the NPC is gone, it runs find once more
-      #   and orders again. When the NPC is still there it returns
-      #   +:timeout+ and does not order again, so a slow sale is never paid
-      #   for twice.
+      #   the NPC sells at once, with no quote to confirm.
       #
-      # Each ORDER pays, so it goes through bput's +no_resend+ option: a
-      # type-ahead, +...wait+ or stun line (which may answer another
-      # script's command) is only read, never answered with a second ORDER.
-      # When the game refuses this ORDER itself that way, the result is
-      # +:timeout+ (or a fresh search if the NPC left), and nothing is
-      # bought.
-      #
-      # A sale whose reply goes unmatched (late, or in wording these patterns
-      # don't know) still puts the item in a hand. So after an unmatched
-      # reply, and before a second ORDER, a held item that was not there
-      # before the first ORDER counts as the sale: +:bought+, and no second
-      # ORDER. A sale that hands nothing over and whose reply is missed is
-      # not caught by this.
+      # Each call sends at most one ORDER, and each ORDER pays. It goes
+      # through bput's +no_resend+ option, so a type-ahead, +...wait+ or stun
+      # line (which may answer another script's command) is only read, never
+      # answered with a second ORDER. Only the replies below decide the
+      # result. Anything else, including silence, is +:timeout+: the ORDER
+      # may or may not have bought the item (a late reply, wording these
+      # patterns don't know, a refusal, or an NPC that walked off before the
+      # ORDER landed). The method never orders again on an unknown outcome,
+      # so a caller that wants to retry checks first whether it got the item.
       #
       # Like {.order_item_result} it returns +:hands_full+ without searching
       # when both hands hold something, and matches
@@ -273,15 +264,13 @@ module Lich
       #   itself (the NPC's town for the NPCs it knows, such as theurgist ->
       #   Shard; Crossing for the rest).
       # @return [Symbol]
-      #   +:bought+ the sale ({ORDER_FROM_NPC_SUCCESS_PATTERN}), or a new item
-      #   in hand after an unmatched reply;
+      #   +:bought+ the sale ({ORDER_FROM_NPC_SUCCESS_PATTERN});
       #   +:no_coins+ {ORDER_FROM_NPC_NO_COINS_PATTERN};
       #   +:hands_full+ both hands held something (nothing searched or sent),
       #   or {ORDER_HANDS_FULL_PATTERN} on the ORDER;
-      #   +:not_found+ find did not leave the NPC in the room, or it walked
-      #   off during both ORDERs;
-      #   +:timeout+ no matching reply and no new item in hand while the NPC
-      #   stayed in the room
+      #   +:not_found+ find did not leave the NPC in the room (no ORDER sent);
+      #   +:timeout+ the ORDER was sent and got none of those replies; the
+      #   outcome is unknown
       #
       # @example A wolf primer from the Shard theurgist
       #   DRCM.ensure_copper_on_hand(250, settings, 'Shard')
@@ -294,29 +283,20 @@ module Lich
           return :hands_full
         end
 
-        held_before = DRCI.held_ids
-        2.times do |attempt|
-          DRC.wait_for_script_to_complete('find', find_npc_args(npc, town))
-          # A sale whose reply came after the last ORDER timed out, e.g.
-          # during this search: never order again on top of it.
-          return :bought if attempt.positive? && new_item_in_hand?(held_before)
-
-          unless npc_in_room?(npc)
-            Lich::Messaging.msg('bold', "DRCT: Could not find #{npc}, so not ordering #{item_number}.")
-            return :not_found
-          end
-
-          case DRC.bput("order #{item_number} from #{npc}", { 'no_resend' => true }, ORDER_FROM_NPC_SUCCESS_PATTERN, ORDER_FROM_NPC_NO_COINS_PATTERN, ORDER_HANDS_FULL_PATTERN).to_s
-          when ORDER_FROM_NPC_SUCCESS_PATTERN then return :bought
-          when ORDER_FROM_NPC_NO_COINS_PATTERN then return :no_coins
-          when ORDER_HANDS_FULL_PATTERN then return :hands_full
-          end
-          # No known reply: a sale in other wording still hands the item over.
-          return :bought if new_item_in_hand?(held_before)
-          return :timeout if npc_in_room?(npc)
+        DRC.wait_for_script_to_complete('find', find_npc_args(npc, town))
+        unless npc_in_room?(npc)
+          Lich::Messaging.msg('bold', "DRCT: Could not find #{npc}, so not ordering #{item_number}.")
+          return :not_found
         end
-        Lich::Messaging.msg('bold', "DRCT: #{npc} kept walking away, so not ordering #{item_number}.")
-        :not_found
+
+        case DRC.bput("order #{item_number} from #{npc}", { 'no_resend' => true }, ORDER_FROM_NPC_SUCCESS_PATTERN, ORDER_FROM_NPC_NO_COINS_PATTERN, ORDER_HANDS_FULL_PATTERN).to_s
+        when ORDER_FROM_NPC_SUCCESS_PATTERN then :bought
+        when ORDER_FROM_NPC_NO_COINS_PATTERN then :no_coins
+        when ORDER_HANDS_FULL_PATTERN then :hands_full
+        else
+          Lich::Messaging.msg('bold', "DRCT: No known reply from #{npc} to order #{item_number}; not ordering again.")
+          :timeout
+        end
       end
 
       # Internal to {.order_from_npc_result}: find.lic's arguments, the town
@@ -332,26 +312,13 @@ module Lich
       end
 
       # Internal to {.order_from_npc_result}: whether an NPC whose name has
-      # +npc+ as a whole word is in the room. DRRoom can leave out an NPC
-      # that is still there (a cut-off room list), so a false here is not
-      # proof the NPC left.
+      # +npc+ as a whole word is in the room.
       #
       # @param npc [String] the NPC's noun
       # @return [Boolean] true when DRRoom.npcs lists a matching NPC
       # @api private
       def npc_in_room?(npc)
         DRRoom.npcs.to_a.any? { |room_npc| room_npc =~ /\b#{Regexp.escape(npc)}\b/i }
-      end
-
-      # Internal to {.order_from_npc_result}: whether a hand holds an item
-      # that was not there before the first ORDER, the sign that a sale went
-      # through even when its reply was not matched.
-      #
-      # @param held_before [Array<String>] {DRCI.held_ids} before the first ORDER
-      # @return [Boolean] true when a held id is not in +held_before+
-      # @api private
-      def new_item_in_hand?(held_before)
-        (DRCI.held_ids - held_before).any?
       end
 
       # Internal to the merchant helpers above; not meant for scripts.

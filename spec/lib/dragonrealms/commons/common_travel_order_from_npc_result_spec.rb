@@ -185,14 +185,20 @@ RSpec.describe 'DRCT.order_from_npc_result' do
       expect(sent).to eq(['order 103 from theurgist'] * 2)
     end
 
-    context 'when bput times out' do
+    # One ORDER per call: any outcome the known replies don't settle is
+    # :timeout, never a second ORDER and never inferred from the hands
+    # (OSXLich-Doug, lich-5#2537: Q1 on the retry, F4 on hand inference).
+    context 'when the outcome is unknown' do
       before { stub_const('Lich::DragonRealms::DRC::BPUT_DEFAULT_TIMEOUT', 0.05) }
 
-      it 'returns :timeout without ordering again when the NPC is still there' do
+      let(:primer) { ['7766554', 'primer', 'parchment wolf primer'] }
+
+      it 'returns :timeout on silence with the NPC still there, one search and one ORDER' do
         game(nil)
         expect(result).to eq(:timeout)
         expect(sent).to eq(['order 103 from theurgist'])
         expect(finds.size).to eq(1)
+        expect(messages).to include('DRCT: No known reply from theurgist to order 103; not ordering again.')
       end
 
       it 'returns :timeout with one ORDER when the game refuses it with a type-ahead line' do
@@ -201,75 +207,33 @@ RSpec.describe 'DRCT.order_from_npc_result' do
         expect(sent).to eq(['order 103 from theurgist'])
       end
 
-      it 'searches again and orders when the NPC walked off during the order' do
+      it 'returns :timeout without searching or ordering again when the NPC walked off during the order' do
         game(nil, [sold]) { |n| @room_npcs = [] if n == 1 }
-        expect(result).to eq(:bought)
-        expect(finds.size).to eq(2)
-        expect(sent).to eq(['order 103 from theurgist'] * 2)
+        expect(result).to eq(:timeout)
+        expect(finds.size).to eq(1)
+        expect(sent).to eq(['order 103 from theurgist'])
       end
 
-      # Doug's Q1 on lich-5#2537: a sale whose reply goes unmatched (late, or
-      # in wording we don't know) must not be paid for again or reported as
-      # :not_found. The new item in hand is the evidence of the sale.
-      context 'when the sale shows up only as a new item in hand' do
-        let(:primer) { ['7766554', 'primer', 'parchment wolf primer'] }
+      it 'returns :timeout, not :bought, for an unmatched reply even when an item is handed over' do
+        game(['The theurgist hands you a parchment wolf primer.']) { |_n| hands(right: primer) }
+        expect(result).to eq(:timeout)
+        expect(sent).to eq(['order 103 from theurgist'])
+      end
 
-        it 'returns :bought, not a second ORDER, when an unmatched sale reply comes and the NPC walks off' do
-          game(['The theurgist hands you a parchment wolf primer.']) do |_n|
-            hands(right: primer)
-            @room_npcs = []
-          end
-          expect(result).to eq(:bought)
-          expect(sent).to eq(['order 103 from theurgist'])
-          expect(finds.size).to eq(1)
-        end
-
-        it 'returns :bought, not :timeout, when an unmatched sale reply comes and the NPC stays' do
-          game(['The theurgist hands you a parchment wolf primer.']) { |_n| hands(right: primer) }
-          expect(result).to eq(:bought)
-          expect(sent).to eq(['order 103 from theurgist'])
-        end
-
-        it 'does not order again when the item arrives during the second search' do
-          game(nil) { |_n| @room_npcs = [] }
-          allow(drc).to receive(:wait_for_script_to_complete) do |name, args|
-            finds << [name, args]
-            hands(right: primer) if finds.size == 2
-            @room_npcs = [theurgist]
-          end
-          expect(result).to eq(:bought)
-          expect(sent).to eq(['order 103 from theurgist'])
-        end
-
-        it 'returns :bought, not :not_found, when the item arrives and the second search fails' do
-          game(nil) { |_n| @room_npcs = [] }
-          allow(drc).to receive(:wait_for_script_to_complete) do |name, args|
-            finds << [name, args]
-            if finds.size == 2
-              hands(right: primer)
-              @room_npcs = []
-            else
-              @room_npcs = [theurgist]
-            end
-          end
-          expect(result).to eq(:bought)
-          expect(sent).to eq(['order 103 from theurgist'])
-        end
-
-        it 'counts only a new item: one already in hand before the ORDER is not a sale' do
+      it 'returns :timeout with one ORDER for an unmatched reply when the NPC then walks off' do
+        game(['The theurgist hands you a parchment wolf primer.']) do |_n|
           hands(right: primer)
-          game(nil) { |_n| @room_npcs = [] }
-          expect(result).to eq(:not_found)
-          expect(sent.size).to eq(2)
+          @room_npcs = []
         end
+        expect(result).to eq(:timeout)
+        expect(sent).to eq(['order 103 from theurgist'])
+        expect(finds.size).to eq(1)
       end
 
-      it 'returns :not_found after two searches when the NPC keeps walking off' do
-        game(nil, nil) { |_n| @room_npcs = [] }
-        expect(result).to eq(:not_found)
-        expect(finds.size).to eq(2)
-        expect(sent.size).to eq(2)
-        expect(messages).to include('DRCT: theurgist kept walking away, so not ordering 103.')
+      it 'returns :timeout, not :bought, when an unrelated GET fills a hand while a refused ORDER waits' do
+        game(['Sorry, you may only type ahead 1 command.']) { |_n| hands(right: ['4400001', 'rock', 'small rock']) }
+        expect(result).to eq(:timeout)
+        expect(sent).to eq(['order 103 from theurgist'])
       end
     end
   end
