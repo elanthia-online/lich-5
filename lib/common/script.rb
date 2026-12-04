@@ -11,6 +11,7 @@ require 'weakref'
 require_relative 'script_death'
 require_relative 'script_list_feed'
 require_relative 'script_execution_guard'
+require_relative 'script_debug_log'
 
 module Lich
   module Common
@@ -1562,12 +1563,14 @@ module Lich
       end
 
       def Script.new_downstream_xml(line)
+        ScriptDebugLog.broadcast(:downstream_xml, line) if ScriptDebugLog.active?
         for script in __running_snapshot
           script.downstream_buffer.push(line.chomp) if script.want_downstream_xml
         end
       end
 
       def Script.new_upstream(line)
+        ScriptDebugLog.broadcast(:upstream, line) if ScriptDebugLog.active?
         for script in __running_snapshot
           script.upstream_buffer.push(line.chomp) if script.want_upstream
         end
@@ -1617,6 +1620,7 @@ module Lich
       end
 
       def Script.new_script_output(line)
+        ScriptDebugLog.broadcast(:script_output, line) if ScriptDebugLog.active?
         for script in __running_snapshot
           script.downstream_buffer.push(line.chomp) if script.want_script_output
         end
@@ -3102,6 +3106,84 @@ module Lich
 
       def to_s
         @name
+      end
+
+      # Turns this script's debug log on or off.
+      #
+      # While on, the script gets its own file under
+      # +LOG_DIR/debug/<game>-<character>/<script>/+ containing the raw
+      # downstream XML, client input, script output, and anything the script
+      # passes to {#debug_msg}. Turning it off flushes and closes the file.
+      # Idempotent in both directions.
+      #
+      # It does not have to be called by the script itself: any running
+      # script's log can be switched on from outside it, which is what
+      # +;scriptlog <script> on|off+ does, so a user can be asked for a
+      # transcript of a script that never calls this.
+      #
+      # @param enabled [Boolean] true to open a log, false to close it
+      # @return [Object] the value assigned (Ruby setter semantics)
+      # @see #debug_msg
+      def debug_log=(enabled)
+        if enabled
+          ScriptDebugLog.open_for(self)
+        else
+          ScriptDebugLog.close_for(self)
+        end
+      end
+
+      # Whether this script currently has a debug log open.
+      #
+      # False after a write failure closes the log out from under it, even
+      # though the writer stays registered until {#debug_log=} or script death
+      # deregisters it -- see {ScriptDebugLog#open?}.
+      #
+      # @return [Boolean]
+      def debug_log?
+        ScriptDebugLog.for(self)&.open? || false
+      end
+
+      # Path of this script's current debug log.
+      #
+      # @return [String, nil] the path, or nil when logging is off (including
+      #   when a write failure has closed the file out from under it)
+      def debug_log_path
+        return nil unless debug_log?
+
+        ScriptDebugLog.for(self)&.path
+      end
+
+      # Directory this script's debug logs are written to, whether or not one is
+      # currently open. Useful for telling the user where transcripts will land
+      # after toggling the setting but before the next run opens a file.
+      #
+      # @return [String] the directory
+      def debug_log_dir
+        ScriptDebugLog.directory_for(self)
+      end
+
+      # Records a debug message: to the log file when {#debug_log?}, otherwise
+      # to the screen via +echo+.
+      #
+      # Messages written to the file are flushed immediately, so tailing the
+      # file shows them without waiting on the buffered stream channels.
+      #
+      # Pass +to_screen: false+ when the caller already handles its own screen
+      # output and only wants the file copy; the message is then dropped rather
+      # than echoed while logging is off.
+      #
+      # @param message [String] the message to record
+      # @param to_screen [Boolean] echo to screen when no log is open
+      # @return [nil]
+      # @see #debug_log=
+      def debug_msg(message, to_screen: true)
+        writer = ScriptDebugLog.for(self)
+        if writer&.open?
+          writer.write(:message, message)
+        elsif to_screen
+          echo(message)
+        end
+        nil
       end
 
       # Read downstream data, observing an installed guard while waiting.
