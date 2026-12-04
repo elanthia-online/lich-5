@@ -29,6 +29,7 @@
 # @see EquipmentManager Higher-level gear management
 
 require_relative '../custom_substitutions'
+require_relative '../gear_messages'
 
 module Lich
   module DragonRealms
@@ -73,6 +74,82 @@ module Lich
       # @see CustomSubstitutions.resolve
       def trash_storage
         CustomSubstitutions.resolve(:custom_trash_storage, TRASH_STORAGE, type: :names)
+      end
+
+      # A {item_bput} reply that one of the player's own replies matched and no
+      # built-in pattern of that call did. Callers count it as success: +when
+      # PlayerSuccess+ in a +case+, or +PlayerSuccess === result+. It is
+      # otherwise the reply String itself.
+      class PlayerSuccess < String; end
+
+      # {DRC.bput} for an item command, with the replies the player listed in
+      # their gear for the command's verb (its first word) tried after every
+      # pattern the caller passes. Only the verbs in {GearMessages::VERBS} have
+      # player replies; any other command, an item's own +transform_verb+
+      # included, goes to bput unchanged.
+      #
+      # bput tries its patterns in order on each line, so on any one line a
+      # built-in pattern -- success or failure -- wins over a player's reply.
+      # bput reads every line that arrives while it waits, not only the reply
+      # to this command, and a player's reply applies to every command with
+      # its verb, not only its own item's. Each is matched as written, at the
+      # start of a line ({GearMessages.reply_pattern}), so it only ends the wait
+      # on a line that begins with that exact text.
+      #
+      # When a player's reply ended the wait, the result comes back as a
+      # {PlayerSuccess}: one of the player's patterns matches the returned text
+      # and none of the caller's patterns does ({player_match?}).
+      #
+      # @param command [String] the command to send; its first word selects
+      #   the player's replies
+      # @param patterns [Array<Hash, Regexp, String, Array>] bput's own
+      #   arguments: an optional options Hash first, then patterns or lists of
+      #   patterns, in bput's order
+      # @return [String, PlayerSuccess] bput's reply
+      # @example
+      #   case DRCI.item_bput("remove my cloak", DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, DRCI::REMOVE_ITEM_FAILURE_PATTERNS)
+      #   when *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, DRCI::PlayerSuccess then true
+      #   else false
+      #   end
+      def item_bput(command, *patterns)
+        verb = command.to_s[/\A\s*(\w+)/, 1]&.downcase
+        player = GearMessages::VERBS.include?(verb) ? GearMessages.patterns(verb) : []
+        return DRC.bput(command, *patterns) if player.empty?
+
+        result = DRC.bput(command, *patterns, *player)
+        player_match?(result, patterns, player) ? PlayerSuccess.new(result).freeze : result
+      end
+
+      # Whether +result+, a reply from a bput that was given the +player+
+      # patterns after the caller's +patterns+, came from a player's reply: a
+      # player pattern matches it (so it is not the empty no-match reply), and
+      # none of the caller's patterns does.
+      #
+      # A player pattern runs to the end of the line
+      # ({GearMessages.reply_pattern}), so when a reply wins, bput returns the
+      # whole line -- the line every caller pattern was tried on first and
+      # missed. The recheck therefore cannot hide a player's win, even for an
+      # end-anchored caller pattern, and a caller's later +case+ branches that
+      # test its own patterns cannot claim a {PlayerSuccess}.
+      #
+      # A reply a built-in pattern won is counted as the player's only if its
+      # matched text also begins with a whole player reply and the built-in
+      # pattern does not match its own match text; that second check is why
+      # common_items_item_bput_spec.rb keeps the Regexp constants and +/.../+
+      # literals in this file and equipmanager.rb free of the forms that do
+      # not (it does not see String or run-time patterns).
+      #
+      # @param result [String, nil] bput's reply
+      # @param patterns [Array] the caller's bput arguments
+      # @param player [Array<Regexp>] the player's patterns
+      # @return [Boolean]
+      # @api private
+      def player_match?(result, patterns, player)
+        return false unless player.any? { |pattern| pattern.match?(result) }
+
+        # The conversion bput applies to a non-Regexp pattern.
+        built_in = patterns.flatten.reject { |item| item.is_a?(Hash) }.map { |item| item.is_a?(Regexp) ? item : /#{item}/i }
+        built_in.none? { |pattern| pattern.match?(result) }
       end
 
       DROP_TRASH_SUCCESS_PATTERNS = [
@@ -290,6 +367,7 @@ module Lich
         /^You take/,
         /you tug/i,
         /^You untie/,
+        /^You yank/, # You yank your sling off your belt and place the finger loop of the retention cord over one of your fingers.
         /as you remove/,
         /slide themselves off of your/,
         /you manage to loosen/,
@@ -2164,8 +2242,8 @@ module Lich
       # @return [Boolean] true if item was worn successfully
       # @api private
       def wear_item_unsafe?(item)
-        case DRC.bput("wear #{item}", WEAR_ITEM_SUCCESS_PATTERNS, WEAR_ITEM_FAILURE_PATTERNS)
-        when *WEAR_ITEM_SUCCESS_PATTERNS
+        case item_bput("wear #{item}", WEAR_ITEM_SUCCESS_PATTERNS, WEAR_ITEM_FAILURE_PATTERNS)
+        when *WEAR_ITEM_SUCCESS_PATTERNS, PlayerSuccess
           return true
         else
           return false
@@ -2206,8 +2284,8 @@ module Lich
       # @return [Boolean] true if item was removed successfully
       # @api private
       def remove_item_unsafe?(item)
-        case DRC.bput("remove #{item}", REMOVE_ITEM_SUCCESS_PATTERNS, REMOVE_ITEM_FAILURE_PATTERNS)
-        when *REMOVE_ITEM_SUCCESS_PATTERNS
+        case item_bput("remove #{item}", REMOVE_ITEM_SUCCESS_PATTERNS, REMOVE_ITEM_FAILURE_PATTERNS)
+        when *REMOVE_ITEM_SUCCESS_PATTERNS, PlayerSuccess
           return true
         else
           return false

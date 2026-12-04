@@ -195,6 +195,8 @@ module Lich
         # Drop CustomSubstitutions' memoized lists so a fresh login re-reads any
         # edited custom_* settings (its cache is separate from $setupfiles').
         Lich::DragonRealms::CustomSubstitutions.reset! if defined?(Lich::DragonRealms::CustomSubstitutions)
+        # Likewise the wear/remove replies built from the gear: section.
+        Lich::DragonRealms::GearMessages.reset! if defined?(Lich::DragonRealms::GearMessages)
       rescue StandardError => e
         safe_message('error', "DRInfomon: post_startup_checks failed: #{e.message}")
         safe_log("DRInfomon: post_startup_checks error: #{e.inspect}\n\t#{e.backtrace&.first(5)&.join("\n\t")}")
