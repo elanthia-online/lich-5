@@ -741,7 +741,11 @@ module Lich
 
           $_CLIENTBUFFER_.push "[#{script_name}]#{$SEND_CHARACTER}#{guarded ? wire_command : "#{$cmd_prefix}#{str}"}\r\n"
 
-          unless script&.silent
+          if script&.silent
+            # Not echoed to the client, but still recorded in any open script
+            # debug log, as the respond below does for a script that is not silent.
+            Common::ScriptDebugLog.broadcast(:script_output, "[#{script_name}]#{$SEND_CHARACTER}#{str}") if defined?(Common::ScriptDebugLog) && Common::ScriptDebugLog.active?
+          else
             respond "[#{script_name}]#{$SEND_CHARACTER}#{str}\r\n"
           end
 
