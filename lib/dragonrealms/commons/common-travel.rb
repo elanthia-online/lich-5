@@ -80,6 +80,15 @@ module Lich
       # ORDER refusal when the character has no free hand for the item
       ORDER_HANDS_FULL_PATTERN = /^You realize your hands are full, and stop\./ unless defined?(ORDER_HANDS_FULL_PATTERN)
 
+      # Replies to ORDER <n> FROM <npc>, used by {.order_from_npc_result}.
+      # The sale and "that much" are the Shard theurgist's (2026-12-04 log);
+      # "enough" is the reply theurgy.lic waits for from the monk.
+      ORDER_FROM_NPC_SUCCESS_PATTERN = /^You decide to purchase/ unless defined?(ORDER_FROM_NPC_SUCCESS_PATTERN)
+      ORDER_FROM_NPC_NO_COINS_PATTERN = /^You realize you don't have (?:that much|enough)/ unless defined?(ORDER_FROM_NPC_NO_COINS_PATTERN)
+
+      # The towns find.lic takes as its first argument, in its own spelling.
+      FIND_NPC_TOWNS = %w[crossing dirge shard boar riverhaven].freeze unless defined?(FIND_NPC_TOWNS)
+
       # Visit a merchant and sell an item.
       # Usually to sell junk at pawn shops.
       #
@@ -222,6 +231,94 @@ module Lich
         when /takes some coins from you/i then :bought
         else :timeout
         end
+      end
+
+      # Find an NPC that wanders around town and order from its menu, e.g.
+      # the Shard theurgist's primers. The fixed-shop counterpart is
+      # {.order_item_result}; this differs in two ways:
+      # - the NPC is found with find.lic (the routes are +wandering_npcs+ in
+      #   base-town), not walked to by room id;
+      # - ORDER names the NPC (+order 103 from theurgist+) and is sent once:
+      #   the NPC sells at once, with no quote to confirm.
+      #
+      # Each call sends at most one ORDER, and each ORDER pays. It goes
+      # through bput's +no_resend+ option, so a type-ahead, +...wait+ or stun
+      # line (which may answer another script's command) is only read, never
+      # answered with a second ORDER. Only the replies below decide the
+      # result. Anything else, including silence, is +:timeout+: the ORDER
+      # may or may not have bought the item (a late reply, wording these
+      # patterns don't know, a refusal, or an NPC that walked off before the
+      # ORDER landed). The method never orders again on an unknown outcome,
+      # so a caller that wants to retry checks first whether it got the item.
+      #
+      # Like {.order_item_result} it returns +:hands_full+ without searching
+      # when both hands hold something, and matches
+      # {ORDER_HANDS_FULL_PATTERN} on the ORDER.
+      #
+      # @param npc [String] the NPC's noun, as find.lic and ORDER take it
+      #   (e.g. 'theurgist'); matched as a whole word against DRRoom.npcs
+      # @param item_number [Integer, String] the menu number to ORDER
+      # @param town [String, nil] the town to search, e.g. 'Shard' or
+      #   'Boar Clan'. Passed to find only when find knows it
+      #   ({FIND_NPC_TOWNS}); otherwise, and when nil, find picks the town
+      #   itself (the NPC's town for the NPCs it knows, such as theurgist ->
+      #   Shard; Crossing for the rest).
+      # @return [Symbol]
+      #   +:bought+ the sale ({ORDER_FROM_NPC_SUCCESS_PATTERN});
+      #   +:no_coins+ {ORDER_FROM_NPC_NO_COINS_PATTERN};
+      #   +:hands_full+ both hands held something (nothing searched or sent),
+      #   or {ORDER_HANDS_FULL_PATTERN} on the ORDER;
+      #   +:not_found+ find did not leave the NPC in the room (no ORDER sent);
+      #   +:timeout+ the ORDER was sent and got none of those replies; the
+      #   outcome is unknown
+      #
+      # @example A wolf primer from the Shard theurgist
+      #   DRCM.ensure_copper_on_hand(250, settings, 'Shard')
+      #   DRCT.order_from_npc_result('theurgist', 103, 'Shard') #=> :bought
+      #
+      # @see .order_item_result
+      def order_from_npc_result(npc, item_number, town = nil)
+        if DRCI.held_ids.size >= 2
+          Lich::Messaging.msg('bold', "DRCT: Both hands are full, so not ordering #{item_number} from #{npc}.")
+          return :hands_full
+        end
+
+        DRC.wait_for_script_to_complete('find', find_npc_args(npc, town))
+        unless npc_in_room?(npc)
+          Lich::Messaging.msg('bold', "DRCT: Could not find #{npc}, so not ordering #{item_number}.")
+          return :not_found
+        end
+
+        case DRC.bput("order #{item_number} from #{npc}", { 'no_resend' => true }, ORDER_FROM_NPC_SUCCESS_PATTERN, ORDER_FROM_NPC_NO_COINS_PATTERN, ORDER_HANDS_FULL_PATTERN).to_s
+        when ORDER_FROM_NPC_SUCCESS_PATTERN then :bought
+        when ORDER_FROM_NPC_NO_COINS_PATTERN then :no_coins
+        when ORDER_HANDS_FULL_PATTERN then :hands_full
+        else
+          Lich::Messaging.msg('bold', "DRCT: No known reply from #{npc} to order #{item_number}; not ordering again.")
+          :timeout
+        end
+      end
+
+      # Internal to {.order_from_npc_result}: find.lic's arguments, the town
+      # in find's spelling ('Boar Clan' -> 'boar') when find knows it.
+      #
+      # @param npc [String] the NPC's noun
+      # @param town [String, nil] the town to search, or nil
+      # @return [Array<String>] [town, npc] when find knows the town, else [npc]
+      # @api private
+      def find_npc_args(npc, town)
+        find_town = town.to_s.split.first.to_s.downcase
+        FIND_NPC_TOWNS.include?(find_town) ? [find_town, npc] : [npc]
+      end
+
+      # Internal to {.order_from_npc_result}: whether an NPC whose name has
+      # +npc+ as a whole word is in the room.
+      #
+      # @param npc [String] the NPC's noun
+      # @return [Boolean] true when DRRoom.npcs lists a matching NPC
+      # @api private
+      def npc_in_room?(npc)
+        DRRoom.npcs.to_a.any? { |room_npc| room_npc =~ /\b#{Regexp.escape(npc)}\b/i }
       end
 
       # Internal to the merchant helpers above; not meant for scripts.
