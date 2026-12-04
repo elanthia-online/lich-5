@@ -115,6 +115,9 @@ module Lich
           end
           args << "--custom-launch=#{custom_launch}" if custom_launch && !custom_launch.to_s.empty?
           args.concat(optional_spawn_flags(context))
+          # A launcher started with --bypass-gemcheck starts its sessions the
+          # same way. (LICH_BYPASS_GEMCHECK reaches them through the environment.)
+          args << Lich::GemCheck::BYPASS_FLAG if defined?(Lich::GemCheck) && Lich::GemCheck.bypass_flag_given?
           args
         end
 

@@ -278,8 +278,18 @@ module Lich
             --keep-fe-string
             --game=HOST:PORT
             --bind-address=HOST
+            --bypass-gemcheck   Developer option: skip the startup gem check (also
+                                LICH_BYPASS_GEMCHECK=1)
 
           Notes:
+            --bypass-gemcheck (or LICH_BYPASS_GEMCHECK=1) skips the startup gem check
+            and its repairs, for example while the Gemfile and the Ruby4Lich5 manifest
+            disagree during development. A missing or incompatible gem then fails
+            where it is loaded, though Lich's built-in loaders still install a missing
+            ffi, os or kramdown. The flag carries over only to sessions Lich starts
+            directly; for a session Saga starts, set LICH_BYPASS_GEMCHECK instead,
+            which works only if Saga passes its environment to that Lich.
+            Do not use it for normal play.
             The GTK GUI starts by default. To suppress it, pass --no-gui or --no-gtk,
             including when using --headless.
             Prefer --headless PORT or --headless auto for new headless launches.

@@ -27,6 +27,12 @@ module Lich
     CONSENT_TIMEOUT_SECONDS = 120
     BUNDLER_RECOVERY_TIMEOUT_SECONDS = 120
     ALERT_TIMEOUT_SECONDS = 120
+    # Developer escape hatch: skip the startup gem check and the gem repairs
+    # init.rb offers, for example while changing the Gemfile before the
+    # Ruby4Lich5 manifest follows. See bypass_requested?.
+    BYPASS_FLAG = '--bypass-gemcheck'
+    BYPASS_ENV  = 'LICH_BYPASS_GEMCHECK'
+    BYPASS_ENV_OFF = %w[0 false no off].freeze
 
     # Records why a recovery did not run without treating that decision as a
     # manifest or Bundler failure.
@@ -45,6 +51,8 @@ module Lich
     # @param groups [Array<Symbol>] Bundler groups to verify
     # @return [void]
     def verify!(*groups)
+      return note_bypass if bypass_requested?
+
       groups = [:default] if groups.empty?
       configure_gemfile!
 
@@ -118,6 +126,55 @@ module Lich
       raise recovery_error(result) unless result.success?
       raise DependencyRecovery::Error, 'accepted-version repair did not schedule its required restart' unless result.restart_required
       exit_after_scheduled_repair!
+    end
+
+    # Whether this start skips the gem check: the --bypass-gemcheck argument
+    # (any case), or LICH_BYPASS_GEMCHECK set to anything but empty, 0,
+    # false, no or off. Then GemCheck and init.rb's sqlite3 and gtk3 load
+    # repairs neither check, pin nor repair gems: normal RubyGems version
+    # resolution applies, and a missing gem raises its LoadError where
+    # it is required. (Lich::Util.install_gem_requirements, which a few
+    # built-in loaders use for ffi, os and kramdown, still installs a missing
+    # gem.)
+    # @param argv [Array<String>]
+    # @param env [#[]]
+    # @return [Boolean]
+    def bypass_requested?(argv = ARGV, env = ENV)
+      return true if bypass_flag_given?(argv)
+
+      value = env[BYPASS_ENV].to_s.strip.downcase
+      !value.empty? && !BYPASS_ENV_OFF.include?(value)
+    end
+
+    # @param argv [Array<String>]
+    # @return [Boolean] whether +argv+ holds the --bypass-gemcheck argument
+    def bypass_flag_given?(argv = ARGV)
+      Array(argv).any? { |arg| bypass_flag?(arg) }
+    end
+
+    # @param arg [String] one command-line argument
+    # @return [Boolean] whether +arg+ is --bypass-gemcheck, in any case
+    def bypass_flag?(arg)
+      arg.to_s.casecmp?(BYPASS_FLAG)
+    end
+
+    # The startup arguments that choose what Lich does. --bypass-gemcheck is
+    # only a modifier, so a launch with nothing else still opens the default
+    # GUI launcher (see main.rb).
+    # @param argv [Array<String>]
+    # @return [Array<String>] +argv+ without --bypass-gemcheck
+    def launch_args(argv = ARGV)
+      Array(argv).reject { |arg| bypass_flag?(arg) }
+    end
+
+    # Records, for the debug log and the console, that the check was skipped.
+    # @return [void]
+    def note_bypass
+      source = bypass_flag_given? ? BYPASS_FLAG : BYPASS_ENV
+      message = "Gem check bypassed (#{source}): GemCheck does not check, pin or repair gems."
+      note(message)
+      safe_call { $stderr.puts("warning: #{message}") }
+      nil
     end
 
     # The one place that decides whether a gem repair that finishes after this

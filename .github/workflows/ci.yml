@@ -339,6 +339,7 @@ jobs:
               'spec/webui/', 'spec/fixtures/webui/', 'spec/lib/webui/', 'spec/lib/common/script_scope_',
               'spec/support/webui_', 'spec/spec_helper.rb', 'spec/login_spec_helper.rb', 'spec/support/frontend_mock.rb',
               'spec/support/data_dir.rb', 'spec/support/real_keychain_fence.rb', 'spec/support/terminal_fence.rb',
+              'spec/support/gemcheck_bypass_fence.rb',
               'spec/lib/common/webui_launcher_presentation_browser_spec.rb',
               '.rspec', '.rspec_parallel',
               // Providers the launcher and login helpers load (authentication, GUI, frontend, sessions).
@@ -375,7 +376,8 @@ jobs:
               'lib/webui/native/',
               'spec/lib/webui/native_host_presentation_spec.rb', 'spec/webui/native_presentation.swift',
               'spec/spec_helper.rb', 'spec/support/data_dir.rb', 'spec/support/frontend_mock.rb',
-              'spec/support/real_keychain_fence.rb', 'spec/support/terminal_fence.rb', '.rspec',
+              'spec/support/real_keychain_fence.rb', 'spec/support/terminal_fence.rb', 'spec/support/gemcheck_bypass_fence.rb',
+              '.rspec',
             ];
             // A change to how the suites are selected or run selects all of them.
             const ALL_SUITE_PATHS = [

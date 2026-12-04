@@ -237,6 +237,23 @@ incompatible accepted versions. Lich does not download an unlisted dependency
 to conceal a damaged installation. Genuine requirement conflicts remain policy
 compatibility failures and retain maintainer guidance.
 
+### Developer bypass
+
+`--bypass-gemcheck`, or `LICH_BYPASS_GEMCHECK` set to anything but empty, `0`,
+`false`, `no` or `off`, skips the startup gem check on every platform. It also
+skips the sqlite3 and gtk3 load repairs in `lib/init.rb`. Neither checks, pins
+or repairs gems: normal RubyGems version resolution applies, and a missing gem
+raises its `LoadError` where it is required. The few built-in
+loaders that use `Lich::Util.install_gem_requirements` (for `ffi`, `os` and
+`kramdown`) still install a missing gem. A launch with only the flag still opens
+the GUI launcher. The flag carries over only to sessions Lich starts directly,
+such as those the GTK and WebUI launchers start through `SessionLauncher`; the
+variable reaches them through the environment. A session Saga starts gets
+neither from Lich's command line: Saga builds its own. Set the variable instead,
+which works only if Saga passes its environment to the Lich it starts. Startup prints a warning and records it in
+the debug log. Use it while changing dependencies before the Gemfile and this
+manifest agree, not for normal play.
+
 ### Package minimum
 
 A package may carry an optional `minimum` next to its `version`:
