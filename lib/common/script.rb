@@ -437,10 +437,12 @@ module Lich
       end
       private_class_method :__find_script_file
 
-      # Exact, case-sensitive existence check for a bare script name, used by
-      # Script.exists?. Unlike __find_script_file (which Script.start uses) it
-      # never prefix-matches or ignores case, so dependency checks such as
-      # Script.exists?('map') stay false when only mapdupes.lic is installed.
+      # Exact existence check for a bare script name, used by Script.exists?.
+      # Unlike __find_script_file (which Script.start uses) it never
+      # prefix-matches, so dependency checks such as Script.exists?('map') stay
+      # false when only mapdupes.lic is installed. Case follows the filesystem
+      # (File.exist?): case-sensitive on Linux, case-insensitive on Windows and
+      # macOS, as Script.exists? always behaved.
       # It looks in scripts/, custom/ and custom/<subdir>/, and keeps accepting
       # .lich, which Script.exists? has always accepted.
       def Script.__script_file_exists?(script_name)

@@ -8,9 +8,10 @@ require 'fileutils'
 # real directory tree (no File/Dir stubs), so it also catches regressions in
 # behavior that a stubbed filesystem would hide.
 #
-# Policy pinned here: a bare name is matched exactly and case-sensitively. It
-# does not prefix-match the way Script.start does ('auto' does not find
-# autostart.lic) and it does not ignore case. It does find scripts in
+# Policy pinned here: a bare name is matched exactly. It does not prefix-match
+# the way Script.start does ('auto' does not find autostart.lic). Case follows
+# the filesystem (File.exist?), so the case-mismatch assertion only runs on
+# case-sensitive filesystems. It does find scripts in
 # custom/<subdir>/, which Script.start also searches. .lich files are still
 # accepted, as they always were.
 RSpec.describe 'Lich::Common::Script.exists?' do
@@ -113,7 +114,7 @@ RSpec.describe 'Lich::Common::Script.exists?' do
     end
   end
 
-  describe 'exact, case-sensitive matching' do
+  describe 'exact matching' do
     it 'does not prefix-match a longer script name' do
       touch('autostart.lic')
       touch('mapdupes.lic')
@@ -126,9 +127,11 @@ RSpec.describe 'Lich::Common::Script.exists?' do
       expect(script_class.exists?('auto')).to be false
     end
 
-    it 'does not ignore case' do
+    it 'follows the filesystem for case' do
       touch('Upper.lic')
       expect(script_class.exists?('Upper')).to be true
+      # Windows and macOS ignore case, so a differently-cased name resolves there.
+      skip 'case-insensitive filesystem' if File.exist?(File.join(@dir, 'upper.lic'))
       expect(script_class.exists?('upper')).to be false
     end
 
