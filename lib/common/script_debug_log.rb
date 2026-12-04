@@ -31,9 +31,14 @@ module Lich
     # handle, which makes the common case a userspace copy rather than a
     # syscall, and means the kill path (which reaps a script's worker threads
     # before its at_exit handlers run) has nothing to reap and no queued tail to
-    # lose. Stream channels are flushed on a line/time threshold; a script's own
-    # {#write} messages are flushed immediately, since those are the breadcrumbs
-    # someone is usually tailing the file to read.
+    # lose. Stream channels are flushed at each game prompt and on a line/time
+    # threshold; a script's own {#write} messages and typed commands are
+    # flushed immediately, since those are the breadcrumbs someone is usually
+    # tailing the file to read.
+    #
+    # Lines are written as bytes, exactly as they arrived (less a trailing line
+    # break), with each line of a multi-line payload stamped and tagged on its
+    # own.
     class ScriptDebugLog
       # Fixed-width channel tags, so a merged file stays greppable and columns
       # line up. MSG is a script's own debug_msg output.
@@ -45,20 +50,27 @@ module Lich
       }.freeze
 
       # Matches a per-run filename: a second-resolution timestamp followed by a
-      # zero-padded, monotonically increasing sequence number (see
-      # {__open_unique_file}) so two runs in the same second still sort
-      # newest-last alongside each other. The suffix is optional only so a
-      # bare-timestamp file predating this format is still recognised by
-      # {__prune}; such a file necessarily predates (and so sorts before) any
-      # same-second suffixed one, which keeps the lexicographic ordering
-      # {__prune} relies on intact.
-      RUN_FILENAME_PATTERN = /\A\d{8}-\d{6}(-\d+)?\.log\z/
+      # zero-padded sequence number (see {__open_unique_file}), so two runs in
+      # the same second still sort newest-last alongside each other and
+      # {__prune} can order runs by name alone.
+      RUN_FILENAME_PATTERN = /\A(\d{8}-\d{6})-(\d{3,})\.log\z/
 
       # Buffered stream lines are flushed once this many are pending.
       FLUSH_LINE_THRESHOLD = 64
 
-      # ...or once this many seconds have passed since the last flush.
+      # ...or when a line arrives this many seconds after the last flush.
       FLUSH_IDLE_SECONDS = 1.0
+
+      # ...or with the game's prompt, which ends every burst of server output.
+      # There is no timer thread, so the threshold above only fires when a
+      # later line arrives; flushing at the prompt is what puts the end of a
+      # burst on disk when the game then goes quiet (often the moment someone
+      # is debugging).
+      FLUSH_ON = '<prompt'
+
+      # The prefix a GSL front end (Wizard, Stormfront, Wrayth) puts on every
+      # typed command (see main.rb's client thread); dropped from +YOU+ lines.
+      CLIENT_COMMAND_PREFIX = '<c>'
 
       # Per-run files kept per script directory, unless overridden via
       # ScriptDebugLog.retained_runs=. Script-level retention only; Lich's own
@@ -90,7 +102,10 @@ module Lich
           return nil unless script
 
           existing = @registry_mutex.synchronize { @registry[script] }
-          return existing if existing
+          # A writer a write failure closed is replaced, so setting
+          # debug_log = true again after fixing the cause (disk full, a
+          # permission) opens a new file instead of silently staying off.
+          return existing if existing&.open?
 
           begin
             writer = new(script)
@@ -100,9 +115,10 @@ module Lich
           end
 
           @registry_mutex.synchronize do
-            if @registry.key?(script)
+            current = @registry[script]
+            if current&.open?
               writer.close
-              @registry[script]
+              current
             else
               @registry[script] = writer
               __refresh_snapshot_locked
@@ -207,6 +223,16 @@ module Lich
         end
         private :__refresh_snapshot_locked
 
+        # Paths of every registered writer's file, so {__prune} never deletes
+        # a file still being written (a force-started second instance of the
+        # same script shares its directory).
+        #
+        # @return [Array<String>]
+        def __open_paths
+          @snapshot.map(&:path)
+        end
+        private :__open_paths
+
         # Surfaces a writer problem without raising into the game stream.
         #
         # @param message [String]
@@ -249,20 +275,28 @@ module Lich
       # @param line [String] the payload
       # @return [void]
       def write(channel, line)
-        return if line.nil?
+        return if line.nil? || @io.nil?
 
-        text = line.to_s.sub(/[\r\n]+\z/, '')
+        # Bytes, not characters: a script can hand debug_msg a String tagged
+        # UTF-8 whose bytes are not UTF-8 (File.read of a cp1252 file), and a
+        # regexp on such a String raises, which would close the log. The bytes
+        # are written as they came.
+        text = line.to_s.b.sub(/[\r\n]+\z/, '')
+        text = text.delete_prefix(CLIENT_COMMAND_PREFIX) if channel == :upstream
         return if text.empty?
 
         tag = CHANNELS.fetch(channel, CHANNELS[:message])
-        stamp = Time.now.strftime('%Y-%m-%d %H:%M:%S.%L')
+        prefix = "[#{Time.now.strftime('%Y-%m-%d %H:%M:%S.%L')}] #{tag} "
+        # One stamped, tagged entry per line, so a multi-line message (a state
+        # dump) stays greppable by tag.
+        entry = text.split(/\r?\n/).map { |part| prefix + part }.join("\n")
 
         @mutex.synchronize do
           next if @io.nil?
 
-          @io.puts("[#{stamp}] #{tag} #{text}")
+          @io.puts(entry)
           @pending += 1
-          if channel == :message
+          if channel == :message || channel == :upstream || text.include?(FLUSH_ON)
             @io.flush
             @pending = 0
             @last_flush = Process.clock_gettime(Process::CLOCK_MONOTONIC)
@@ -408,10 +442,11 @@ module Lich
         # @return [void]
         def __prune(directory)
           limit = retained_runs
+          open_names = __open_paths.select { |path| File.dirname(path) == directory }.map { |path| File.basename(path) }
           existing = Dir.children(directory).select { |name| name.match?(RUN_FILENAME_PATTERN) }
           return if existing.length < limit
 
-          existing.sort.reverse[(limit - 1)..-1].to_a.each do |name|
+          (existing.sort.reverse[(limit - 1)..-1].to_a - open_names).each do |name|
             File.delete(File.join(directory, name))
           rescue StandardError
             nil
@@ -425,6 +460,9 @@ module Lich
         # second resolution, so a zero-padded sequence number disambiguates a
         # same-second collision (e.g. closing and immediately reopening a
         # script's log) instead of silently appending to the prior run's file.
+        # The sequence starts above every same-second file already there, so a
+        # run {__prune} just made room for never takes a lower number than
+        # (and so never sorts before) a run it kept.
         # +File::EXCL+ makes the existence check and the create atomic, so two
         # writers racing to open the same script's log (see {open_for}'s
         # double-checked locking) cannot both win the same name.
@@ -433,11 +471,14 @@ module Lich
         # @return [Array(String, File)] the path and the opened handle
         def __open_unique_file(directory)
           base = Time.now.strftime('%Y%m%d-%H%M%S')
-          sequence = 0
+          sequence = Dir.children(directory).filter_map do |name|
+            match = RUN_FILENAME_PATTERN.match(name)
+            match[2].to_i + 1 if match && match[1] == base
+          end.max || 0
           loop do
             path = File.join(directory, format('%<base>s-%<sequence>03d.log', base: base, sequence: sequence))
             begin
-              return [path, File.open(path, File::WRONLY | File::CREAT | File::EXCL)]
+              return [path, File.open(path, File::WRONLY | File::CREAT | File::EXCL | File::BINARY)]
             rescue Errno::EEXIST
               sequence += 1
             end

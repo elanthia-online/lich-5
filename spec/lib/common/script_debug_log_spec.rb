@@ -199,6 +199,70 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
       expect(contents_of(script)).to match(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] /)
     end
 
+    it 'keeps the log open and writes the bytes when debug_msg gets invalid UTF-8' do
+      script = build_script('bigshot')
+      script.debug_log = true
+      bad = "read #{0xE9.chr}t".dup.force_encoding(Encoding::UTF_8) # cp1252 bytes, tagged UTF-8
+
+      script.debug_msg(bad)
+
+      expect(script.debug_log?).to be true
+      expect(File.binread(script.debug_log_path)).to include("MSG  read #{0xE9.chr}t".b)
+    end
+
+    # Defensive: Lich's own regexps raise on such a line before the fan-out
+    # today (do_client, respond), so this guards the broadcast path only.
+    it 'keeps every open log open and writes the bytes when a broadcast line is not valid UTF-8' do
+      first = build_script('bigshot')
+      second = build_script('eloot')
+      first.debug_log = true
+      second.debug_log = true
+      e_acute = [0xE9].pack('U') # valid UTF-8
+      latin1_e = 0xE9.chr # one byte, not valid UTF-8
+      bad = "go #{latin1_e}ast".dup.force_encoding(Encoding::UTF_8)
+
+      Lich::Common::Script.new_upstream(bad)
+      Lich::Common::Script.new_script_output("caf#{e_acute} ready")
+
+      [first, second].each do |script|
+        expect(script.debug_log?).to be true
+        bytes = File.binread(script.tap { |s| described_class.for(s).flush }.debug_log_path)
+        expect(bytes).to include("YOU  go #{latin1_e}ast".b)
+        expect(bytes).to include("OUT  caf#{e_acute} ready".b)
+      end
+    end
+
+    it 'drops the <c> prefix GSL front ends put on typed commands' do
+      script = build_script('bigshot')
+      script.debug_log = true
+
+      Lich::Common::Script.new_upstream('<c>attack kobold')
+
+      expect(contents_of(script)).to match(/YOU  attack kobold$/)
+    end
+
+    it 'stamps and tags each line of a multi-line message' do
+      script = build_script('bigshot')
+      script.debug_log = true
+
+      script.debug_msg("state dump:\nhp: 100\nmana: 50")
+
+      lines = contents_of(script).lines.grep(/state dump|hp: 100|mana: 50/)
+      expect(lines.length).to eq(3)
+      expect(lines).to all(match(/\A\[\d{4}-\d{2}-\d{2} [\d:.]+\] MSG  /))
+    end
+
+    it 'puts a burst on disk at the game prompt without waiting for a later line' do
+      script = build_script('bigshot')
+      script.debug_log = true
+      path = script.debug_log_path
+
+      Lich::Common::Script.new_downstream_xml('You swing at a kobold.')
+      Lich::Common::Script.new_downstream_xml('<prompt time="1">&gt;</prompt>')
+
+      expect(File.read(path)).to include('You swing at a kobold.')
+    end
+
     it 'ignores blank and nil payloads' do
       script = build_script('bigshot')
       script.debug_log = true
@@ -354,7 +418,7 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
       allow(described_class).to receive(:retained_runs).and_return(3)
       directory = script_dir('bigshot')
       FileUtils.mkdir_p(directory)
-      %w[20200101-000001.log 20200101-000002.log 20200101-000003.log 20200101-000004.log].each do |name|
+      %w[20200101-000001-000.log 20200101-000002-000.log 20200101-000003-000.log 20200101-000004-000.log].each do |name|
         File.write(File.join(directory, name), 'old')
       end
 
@@ -367,14 +431,14 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
       allow(described_class).to receive(:retained_runs).and_return(2)
       directory = script_dir('bigshot')
       FileUtils.mkdir_p(directory)
-      %w[20200101-000001.log 20200101-000009.log].each do |name|
+      %w[20200101-000001-000.log 20200101-000009-000.log].each do |name|
         File.write(File.join(directory, name), 'old')
       end
 
       build_script('bigshot').debug_log = true
 
-      expect(Dir.children(directory)).to include('20200101-000009.log')
-      expect(Dir.children(directory)).not_to include('20200101-000001.log')
+      expect(Dir.children(directory)).to include('20200101-000009-000.log')
+      expect(Dir.children(directory)).not_to include('20200101-000001-000.log')
     end
 
     it 'defaults to DEFAULT_RETAINED_RUNS' do
@@ -401,17 +465,47 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
       expect(described_class.retained_runs).to eq(Lich::Common::ScriptDebugLog::DEFAULT_RETAINED_RUNS)
     end
 
-    it 'prunes same-second collision filenames alongside plain ones' do
+    it 'prunes same-second collision filenames alongside each other' do
       allow(described_class).to receive(:retained_runs).and_return(2)
       directory = script_dir('bigshot')
       FileUtils.mkdir_p(directory)
-      %w[20200101-000001.log 20200101-000001-1.log].each do |name|
+      %w[20200101-000001-000.log 20200101-000001-001.log].each do |name|
         File.write(File.join(directory, name), 'old')
       end
 
       build_script('bigshot').debug_log = true
 
       expect(Dir.children(directory).length).to eq(2)
+    end
+
+    it 'numbers a same-second run above the runs pruning kept, so it sorts newest' do
+      allow(described_class).to receive(:retained_runs).and_return(2)
+      allow(Time).to receive(:now).and_return(Time.new(2026, 8, 4, 18, 25, 0))
+      script = build_script('bigshot')
+      paths = Array.new(3) do
+        script.debug_log = true
+        path = script.debug_log_path
+        script.debug_log = false
+        path
+      end
+
+      remaining = Dir.children(script_dir('bigshot')).sort
+      expect(remaining).to eq([File.basename(paths[1]), File.basename(paths[2])])
+      expect(File.basename(paths[2])).to eq('20260804-182500-002.log')
+    end
+
+    it 'never prunes a file another instance of the script is still writing' do
+      allow(described_class).to receive(:retained_runs).and_return(1)
+      first = build_script('bigshot')
+      first.debug_log = true
+      first_path = first.debug_log_path
+
+      second = build_script('bigshot')
+      second.debug_log = true
+      first.debug_msg('first still writing')
+
+      expect(second.debug_log_path).not_to eq(first_path)
+      expect(File.read(first_path)).to include('first still writing')
     end
 
     it 'leaves unrelated files in the directory alone' do
@@ -460,6 +554,20 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
 
       expect(script).to receive(:echo).with('still here')
       script.debug_msg('still here')
+    end
+
+    it 'opens a new file when re-enabled after a write failure closed the log' do
+      allow(described_class).to receive(:__report)
+      script = build_script('bigshot')
+      script.debug_log = true
+      described_class.for(script).instance_variable_get(:@io).close
+      Lich::Common::Script.new_downstream_xml('You see a kobold.') # trips __disable
+
+      script.debug_log = true
+
+      expect(script.debug_log?).to be true
+      script.debug_msg('back again')
+      expect(File.read(script.debug_log_path)).to include('back again')
     end
   end
 end
