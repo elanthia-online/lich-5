@@ -350,7 +350,7 @@ module Lich
           return false
         end
 
-        result = DRC.bput("remove my #{item.short_name}", *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, *DRCI::REMOVE_ITEM_FAILURE_PATTERNS, "then constricts tighter around your")
+        result = DRCI.item_bput("remove my #{item.short_name}", *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, *DRCI::REMOVE_ITEM_FAILURE_PATTERNS, "then constricts tighter around your")
         waitrt?
         case result
         when /then constricts tighter around your/
@@ -389,7 +389,7 @@ module Lich
               Lich::Messaging.msg("bold", "EquipmentManager: Unable to restore hand order after removing #{item.short_name}")
             end
           end
-        when *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS
+        when *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, DRCI::PlayerSuccess
           # If removing item transforms it (e.g. exoskeletal armor => orb) then continue with the transformed item.
           if item.transforms_to && DRCI.in_hands?(item.transforms_to)
             transform_desc = item.transforms_to
@@ -730,7 +730,7 @@ module Lich
         data = verb_data(item)[type]
         snapshot = [DRC.left_hand, DRC.right_hand]
         waitrt?
-        response = DRC.bput("#{data[:verb]} my #{item.short_name}", *data[:matches])
+        response = DRCI.item_bput("#{data[:verb]} my #{item.short_name}", *data[:matches])
         waitrt?
 
         # Handle empty/nil response (bput timeout) as failure
@@ -1150,7 +1150,7 @@ module Lich
           return false
         end
 
-        result = DRC.bput(action, *accept_strings, *failure_patterns, *STOW_RECOVERY_PATTERNS)
+        result = DRCI.item_bput(action, *accept_strings, *failure_patterns, *STOW_RECOVERY_PATTERNS)
         if result.nil? || result.empty?
           Lich::Messaging.msg("bold", "EquipmentManager: stow_helper got no response for '#{action}'")
           return false

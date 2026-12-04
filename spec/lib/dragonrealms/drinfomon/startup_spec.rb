@@ -357,6 +357,18 @@ RSpec.describe Lich::DragonRealms::DRInfomon do
       allow(described_class).to receive(:warn_obsolete_scripts).and_raise(StandardError, 'test error')
       expect { described_class.post_startup_checks }.not_to raise_error
     end
+
+    # A fresh login re-reads edited settings: custom_* lists and the gear's
+    # wear/remove replies.
+    it 'resets the memoized player definitions' do
+      require File.join(LIB_DIR, 'dragonrealms', 'custom_substitutions.rb')
+      require File.join(LIB_DIR, 'dragonrealms', 'gear_messages.rb')
+      allow(Lich::DragonRealms::CustomSubstitutions).to receive(:reset!)
+      allow(Lich::DragonRealms::GearMessages).to receive(:reset!)
+      described_class.post_startup_checks
+      expect(Lich::DragonRealms::CustomSubstitutions).to have_received(:reset!)
+      expect(Lich::DragonRealms::GearMessages).to have_received(:reset!)
+    end
   end
 
   describe '.warn_custom_scripts' do
