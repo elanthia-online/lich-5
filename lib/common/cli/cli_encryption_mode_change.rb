@@ -15,7 +15,9 @@ module Lich
         # was the refusal to read a pipe, which is not a cancellation, so
         # "Cancelled" is printed only after a terminal prompt.
         #
-        # @return [Integer] 4, the cancelled exit code
+        # @return [Integer] 4, the exit code for a cancelled change or an
+        #   unavailable master-password prompt
+        # @api private
         def self.report_unread_password
           if Lich::Common::Authentication::CLIPassword.master_password_prompt_available?
             puts 'Cancelled'
@@ -34,7 +36,8 @@ module Lich
         #   mode, when the caller already has it
         # @param password_stdin [Boolean] true when --password-stdin was given: the
         #   master password this change needs is the next line of stdin
-        # @return [Integer] Exit code (0=success, 1=error, 2=not found, 3=invalid mode, 4=cancelled)
+        # @return [Integer] Exit code (0=success, 1=error, 2=not found, 3=invalid mode,
+        #   4=cancelled, or a master-password prompt without a terminal and no --password-stdin)
         def self.change_mode(new_mode, provided_password = nil, password_stdin: false)
           data_dir = DATA_DIR
           yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)

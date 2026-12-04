@@ -115,11 +115,14 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
         expect(untouched_stdin.pos).to eq(0)
       end
 
-      it 'reads --frontend right after ACCOUNT as the flag, so a missing value is an error' do
-        expect(run_add_account(['-aa', 'DOUG', '--frontend'], stdin: untouched_stdin)).to eq(1)
+      it 'reads --frontend right after ACCOUNT as the flag, so a missing value is an error before any prompt' do
+        tty = terminal.new('typed')
+
+        expect(run_add_account(['-aa', 'DOUG', '--frontend'], stdin: tty)).to eq(1)
+        expect($stdout.string).to include('error: --frontend requires a value')
         expect($stdout.string).not_to include('no longer accepted')
+        expect(tty.prompts).to be_empty
         expect(cli_password).not_to have_received(:add_account)
-        expect(untouched_stdin.pos).to eq(0)
       end
     end
 
@@ -224,10 +227,24 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       end
     end
 
-    it 'exits 1 without converting legacy entries or adding the account when --frontend is invalid' do
+    it 'exits 1 without reading the password, converting legacy entries or adding the account when --frontend is invalid' do
       allow(Lich::Common::CLI::CLIConversion).to receive(:conversion_needed?).and_return(true)
+      pipe = StringIO.new("piped-secret\n")
 
-      expect(run_add_account(['--add-account', 'DOUG', 'secret', '--frontend', 'bogus'], stdin: StringIO.new)).to eq(1)
+      expect(run_add_account(['--add-account', 'DOUG', '--frontend', 'bogus', '--password-stdin'], stdin: pipe)).to eq(1)
+      expect($stdout.string).to include('error: Invalid value for --frontend: bogus')
+      expect(pipe.pos).to eq(0)
+      expect(Lich::Common::CLI::CLIConversion).not_to have_received(:convert)
+      expect(cli_password).not_to have_received(:add_account)
+    end
+
+    it 'exits 1 without reading the password, converting legacy entries or adding the account when --frontend has no value' do
+      allow(Lich::Common::CLI::CLIConversion).to receive(:conversion_needed?).and_return(true)
+      pipe = StringIO.new("piped-secret\n")
+
+      expect(run_add_account(['--add-account', 'DOUG', '--frontend', '--password-stdin'], stdin: pipe)).to eq(1)
+      expect($stdout.string).to include('error: --frontend requires a value')
+      expect(pipe.pos).to eq(0)
       expect(Lich::Common::CLI::CLIConversion).not_to have_received(:convert)
       expect(cli_password).not_to have_received(:add_account)
     end
