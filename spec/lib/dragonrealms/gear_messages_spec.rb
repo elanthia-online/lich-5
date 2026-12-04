@@ -168,6 +168,11 @@ RSpec.describe Lich::DragonRealms::GearMessages do
       expect(literal.match?('You yank your x45 sling gently')).to be(false)
     end
 
+    it 'matches through to the end of the line, so bput returns the whole line' do
+      line = 'You yank your sling off your belt and place the finger loop.'
+      expect(line[pattern]).to eq(line)
+    end
+
     it 'matches its own match text, as player_match? needs' do
       text = 'You yank your sling off your belt and place the loop.'[pattern]
       expect(pattern.match?(text)).to be(true)

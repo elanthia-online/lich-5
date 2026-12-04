@@ -77,7 +77,7 @@ RSpec.describe 'DRCI.item_bput through the real DRC.bput' do
       it 'marks the reply as a frozen PlayerSuccess' do
         result = bounded { drci.item_bput('remove my quiver', drci::REMOVE_ITEM_SUCCESS_PATTERNS, drci::REMOVE_ITEM_FAILURE_PATTERNS) }
         expect(result).to be_a(player_success)
-        expect(result).to eq('You unhook your quiver from your belt')
+        expect(result).to eq(unhook) # the whole line, not just the configured text
         expect(result).to be_frozen
       end
     end
@@ -144,6 +144,22 @@ RSpec.describe 'DRCI.item_bput through the real DRC.bput' do
       end
     end
 
+    # A gear pattern runs to the end of the line, so bput returns the whole
+    # line -- the one every caller pattern already missed. An end-anchored
+    # caller pattern that matches only the configured text must not hide the
+    # player's win.
+    context 'with an end-anchored caller pattern that matches only the configured text' do
+      before { quiver(wear_text: 'You hook your quiver') }
+
+      let(:replies) { [hook] }
+
+      it 'still returns a PlayerSuccess' do
+        result = bounded { drci.item_bput('wear my quiver', [/^You hook your quiver$/]) }
+        expect(result).to be_a(player_success)
+        expect(result).to eq(hook)
+      end
+    end
+
     context 'when the command goes unanswered' do
       before { quiver(remove_text: 'You unhook your quiver from your belt') }
 
@@ -195,6 +211,19 @@ RSpec.describe 'DRCI.item_bput through the real DRC.bput' do
         ''
       end
       drci.item_bput('remove my quiver', drci::REMOVE_ITEM_SUCCESS_PATTERNS, drci::REMOVE_ITEM_FAILURE_PATTERNS)
+    end
+  end
+
+  # Ordinary scripts run with Lich::DragonRealms in scope, not DRCI.
+  describe 'the item_bput YARD example' do
+    it 'runs as written in Lich::DragonRealms scope' do
+      source = File.read(File.join(LIB_DIR, 'dragonrealms', 'commons', 'common-items.rb'))
+      block = source[/# @example\n((?:\s*#   .*\n)+)\s*def item_bput/, 1]
+      code = block.lines.map { |line| line.sub(/\A\s*#   /, '') }.join
+      quiver
+      replies.replace(['You remove a cloak.'])
+      expect(bounded { Lich::DragonRealms.module_eval(code) }).to be(true)
+      expect(sent).to eq(['remove my cloak'])
     end
   end
 

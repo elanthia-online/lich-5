@@ -107,8 +107,8 @@ module Lich
       #   patterns, in bput's order
       # @return [String, PlayerSuccess] bput's reply
       # @example
-      #   case DRCI.item_bput("remove my cloak", REMOVE_ITEM_SUCCESS_PATTERNS, REMOVE_ITEM_FAILURE_PATTERNS)
-      #   when *REMOVE_ITEM_SUCCESS_PATTERNS, PlayerSuccess then true
+      #   case DRCI.item_bput("remove my cloak", DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, DRCI::REMOVE_ITEM_FAILURE_PATTERNS)
+      #   when *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, DRCI::PlayerSuccess then true
       #   else false
       #   end
       def item_bput(command, *patterns)
@@ -125,11 +125,16 @@ module Lich
       # player pattern matches it (so it is not the empty no-match reply), and
       # none of the caller's patterns does.
       #
-      # bput returns only the text its pattern matched. A player pattern is
-      # literal text, so it matches its own match text. A reply a built-in
-      # pattern won is counted as the player's only if its matched text also
-      # begins with a whole player reply and the built-in pattern does not
-      # match its own match text; the second check is why
+      # A player pattern runs to the end of the line
+      # ({GearMessages.reply_pattern}), so when a reply wins, bput returns the
+      # whole line -- the line every caller pattern was tried on first and
+      # missed. The recheck therefore cannot hide a player's win, even for an
+      # end-anchored caller pattern, and a caller's later +case+ branches that
+      # test its own patterns cannot claim a {PlayerSuccess}.
+      #
+      # A reply a built-in pattern won is counted as the player's only if its
+      # matched text also begins with a whole player reply and the built-in
+      # pattern does not match its own match text; that second check is why
       # common_items_item_bput_spec.rb keeps the Regexp constants and +/.../+
       # literals in this file and equipmanager.rb free of the forms that do
       # not (it does not see String or run-time patterns).

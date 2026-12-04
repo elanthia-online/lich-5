@@ -57,7 +57,7 @@ module Lich
         # @return [Array<Regexp>] the patterns (possibly empty)
         # @raise [ArgumentError] if +verb+ is not in {VERBS}
         # @example
-        #   GearMessages.patterns('remove') #=> [/^(?:\s*<[^>]*>)*\s*You\s+yank\s+your.../i]
+        #   GearMessages.patterns('remove') #=> [/^(?:\s*<[^>]*>)*\s*You\s+yank\s+your....*/i]
         def patterns(verb)
           field = FIELDS.fetch(verb.to_s) { raise ArgumentError, "unsupported verb #{verb.inspect}" }
 
@@ -66,7 +66,10 @@ module Lich
 
         # The pattern for one reply: +text+ as written, at the start of a line
         # or after leading XML tags, ignoring case, with each run of spaces
-        # matching any run of whitespace.
+        # matching any run of whitespace, and then the rest of the line. bput
+        # returns only the text its pattern matched, so ending in +.*+ makes it
+        # return the whole line when a reply wins; see
+        # {Lich::DragonRealms::DRCI.player_match?}.
         #
         # @param text [String] a reply as the game prints it
         # @return [Regexp]
@@ -74,7 +77,7 @@ module Lich
         #   GearMessages.reply_pattern('You yank your sling').match?('You yank  your sling off') #=> true
         def reply_pattern(text)
           words = text.split(/\s+/).reject(&:empty?).map { |word| Regexp.escape(word) }
-          Regexp.new("^#{LEADING_TAGS}#{words.join('\s+')}", Regexp::IGNORECASE)
+          Regexp.new("^#{LEADING_TAGS}#{words.join('\s+')}.*", Regexp::IGNORECASE)
         end
 
         private
