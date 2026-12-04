@@ -160,8 +160,8 @@ module Lich
             mode also reads a line after the password; it must be "yes".
             Leading and trailing spaces are part of an account password. A new
             master password cannot begin or end with a space.
-            A password on the command line still works but is deprecated: it
-            is saved in shell history and shown in the process list.
+            A password on the command line is refused: it would be saved in
+            shell history and shown in the process list.
             On Windows, pipe a password from PowerShell 7 (pwsh) or cmd.
             Windows PowerShell 5.1 changes non-ASCII characters in a pipe, and
             the changed text becomes the password.

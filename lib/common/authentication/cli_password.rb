@@ -144,11 +144,6 @@ module Lich
         end
         private_class_method :strip_byte_order_mark
 
-        # Release in which a master-password prompt stops reading piped input it
-        # was not told to read with --password-stdin. Named in the warning, and
-        # kept equal to CLIOrchestration::POSITIONAL_PASSWORD_REMOVAL.
-        UNFLAGGED_PIPE_REMOVAL = '5.26.0'
-
         # @api private
         # Reads one line for a master-password prompt.
         #
@@ -156,40 +151,23 @@ module Lich
         # line ending with MasterPasswordManager.normalize_entry, so what was
         # typed is otherwise used as typed.
         #
-        # RETIRE in 5.26.0 (UNFLAGGED_PIPE_REMOVAL): without a terminal the line
-        # is still read from +input+, as these prompts always have, and a
-        # deprecation warning is printed. Scripts that pipe a master password in
-        # keep working for one release while they move to --password-stdin.
-        # From 5.26.0 this branch returns nil, and with it a pipe is read only
-        # when the command asked for that.
+        # Without a terminal nothing is read: a pipe is read only when the
+        # command was given --password-stdin, and those commands read it with
+        # read_secret instead. Until 5.26.0 these prompts read the pipe anyway,
+        # with a deprecation warning.
         #
         # @param prompt [String] prompt shown before reading
         # @param input [IO] where to read from (defaults to $stdin)
-        # @param output [IO] where the prompt and warning go (defaults to $stdout)
-        # @return [String, nil] the line as entered, or nil at end-of-input
+        # @param output [IO] where the prompt and refusal go (defaults to $stdout)
+        # @return [String, nil] the line as entered, or nil at end-of-input or
+        #   when there is no terminal
         def self.read_master_password_line(prompt, input: $stdin, output: $stdout)
           return read_hidden_line(prompt, input, output) if input.tty?
 
-          warn_unflagged_pipe(output)
-          output.print prompt
-          strip_byte_order_mark(input.gets)
+          output.puts 'error: No terminal to prompt for the master password on. ' \
+                      'To read it from a pipe, add --password-stdin (see: lich --help accounts).'
+          nil
         end
-
-        # @api private
-        # Prints the piped-input deprecation warning once per process, so a
-        # prompt and its confirmation do not repeat it.
-        #
-        # @param output [IO] where the warning goes
-        # @return [void]
-        def self.warn_unflagged_pipe(output)
-          return if @unflagged_pipe_warned
-
-          @unflagged_pipe_warned = true
-          output.puts 'warning: Reading a master password from piped input without --password-stdin is deprecated.'
-          output.puts "warning: It will be an error starting with Lich #{UNFLAGGED_PIPE_REMOVAL}. " \
-                      'Pipe it in with --password-stdin instead (see: lich --help accounts).'
-        end
-        private_class_method :warn_unflagged_pipe
 
         # Changes account password in entry.yaml
         # Handles all encryption modes (plaintext, standard, enhanced)

@@ -907,14 +907,6 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
     end
 
-    # U+FEFF and a non-ASCII letter, built from code points: the
-    # AsciiOnlySource cop rejects them as literals or escapes.
-    let(:bom) { [0xFEFF].pack('U') }
-    let(:a_umlaut) { [0xE4].pack('U') }
-
-    before { described_class.instance_variable_set(:@unflagged_pipe_warned, nil) }
-    after { described_class.instance_variable_set(:@unflagged_pipe_warned, nil) }
-
     it 'reads a terminal with echo off, printing its own prompt and no warning' do
       tty = hidden_terminal.new(' typed ', output)
       line = described_class.read_master_password_line('Enter master password: ', input: tty, output: output)
@@ -928,50 +920,14 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       expect(described_class.read_master_password_line('Enter master password: ', input: hidden_terminal.new(nil), output: output)).to be_nil
     end
 
-    it 'still reads piped input, line ending included, and warns that this ends' do
-      line = described_class.read_master_password_line('Enter master password: ', input: StringIO.new(" hunter-two \r\nnext\n"), output: output)
+    it 'reads nothing from a pipe, shows no prompt, and points at --password-stdin' do
+      pipe = StringIO.new(" hunter-two \r\nnext\n")
 
-      expect(line).to eq(" hunter-two \r\n")
-      expect(output.string).to include('without --password-stdin is deprecated')
-      expect(output.string).to include("error starting with Lich #{described_class::UNFLAGGED_PIPE_REMOVAL}")
-      expect(output.string).to end_with('Enter master password: ')
-      expect(output.string).not_to include('hunter-two')
-    end
-
-    it 'warns once for a prompt and its confirmation' do
-      pipe = StringIO.new("one\none\n")
-
-      2.times { described_class.read_master_password_line('Enter: ', input: pipe, output: output) }
-
-      expect(output.string.scan('is deprecated').length).to eq(1)
-    end
-
-    it 'returns nil at end-of-input on a pipe' do
-      expect(described_class.read_master_password_line('Enter: ', input: StringIO.new(''), output: output)).to be_nil
-    end
-
-    it 'removes a UTF-8 byte-order mark from the front of a piped line, keeping its line ending' do
-      line = described_class.read_master_password_line('Enter: ', input: StringIO.new("#{bom}piped pass\r\n"), output: output)
-
-      expect(line).to eq("piped pass\r\n")
-    end
-
-    it 'leaves a piped line without a byte-order mark unchanged, non-ASCII bytes included' do
-      line = described_class.read_master_password_line('Enter: ', input: StringIO.new("p#{a_umlaut}ss #{bom}\n"), output: output)
-
-      expect(line).to eq("p#{a_umlaut}ss #{bom}\n")
-      expect(line.b).to eq("p#{a_umlaut}ss #{bom}\n".b)
-    end
-
-    it 'matches an entry and its confirmation from one pipe when only the first line has a byte-order mark' do
-      pipe = StringIO.new("#{bom}p#{a_umlaut}ss word\np#{a_umlaut}ss word\n")
-      manager = Lich::Common::GUI::MasterPasswordManager
-
-      entered = manager.normalize_entry(described_class.read_master_password_line('Enter: ', input: pipe, output: output))
-      confirmed = manager.normalize_entry(described_class.read_master_password_line('Confirm: ', input: pipe, output: output))
-
-      expect(entered).to eq("p#{a_umlaut}ss word")
-      expect(entered).to eq(confirmed)
+      expect(described_class.read_master_password_line('Enter master password: ', input: pipe, output: output)).to be_nil
+      expect(pipe.pos).to eq(0)
+      expect(output.string).to include('No terminal to prompt for the master password on')
+      expect(output.string).to include('add --password-stdin')
+      expect(output.string).not_to include('Enter master password: ')
     end
   end
 
@@ -1558,7 +1514,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
     it 'prompts for new password' do
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
         .and_return(true)
-      allow($stdin).to receive(:gets).and_return("newpass\n", "newpass\n")
+      allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("newpass\n", "newpass\n")
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:create_validation_test)
         .and_return({})
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -1570,13 +1526,13 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
 
       Lich::Common::Authentication::CLIPassword.change_master_password('oldpass')
 
-      expect($stdin).to have_received(:gets).at_least(:once)
+      expect(Lich::Common::Authentication::CLIPassword).to have_received(:read_master_password_line).twice
     end
 
     it 're-encrypts all accounts with new password' do
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
         .and_return(true)
-      allow($stdin).to receive(:gets).and_return("newpassword\n", "newpassword\n")
+      allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("newpassword\n", "newpassword\n")
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:create_validation_test)
         .and_return({ 'validation_salt' => 'new_salt', 'validation_hash' => 'new_hash' })
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -1595,7 +1551,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
     it 'returns 1 when passwords do not match' do
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
         .and_return(true)
-      allow($stdin).to receive(:gets).and_return("newpass1\n", "newpass2\n")
+      allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("newpass1\n", "newpass2\n")
 
       exit_code = Lich::Common::Authentication::CLIPassword.change_master_password('oldpass')
       expect(exit_code).to eq(1)
@@ -1604,7 +1560,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
     it 'returns 1 when password is too short' do
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
         .and_return(true)
-      allow($stdin).to receive(:gets).and_return("short\n", "short\n")
+      allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("short\n", "short\n")
 
       exit_code = Lich::Common::Authentication::CLIPassword.change_master_password('oldpass')
       expect(exit_code).to eq(1)
@@ -1613,7 +1569,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
     it 'returns 1 when keychain update fails' do
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
         .and_return(true)
-      allow($stdin).to receive(:gets).and_return("newpassword\n", "newpassword\n")
+      allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("newpassword\n", "newpassword\n")
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:create_validation_test)
         .and_return({})
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -1630,7 +1586,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
     it 'returns 0 on success' do
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
         .and_return(true)
-      allow($stdin).to receive(:gets).and_return("newpassword\n", "newpassword\n")
+      allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("newpassword\n", "newpassword\n")
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:create_validation_test)
         .and_return({ 'validation_salt' => 'new_salt', 'validation_hash' => 'new_hash' })
       allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -1823,7 +1779,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'returns 1 when no accounts exist to verify with' do
-        allow($stdin).to receive(:gets).and_return("newpassword\n", "newpassword\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("newpassword\n", "newpassword\n")
 
         exit_code = Lich::Common::Authentication::CLIPassword.recover_master_password
         expect(exit_code).to eq(1)
@@ -1846,7 +1802,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'prompts for new master password interactively' do
-        allow($stdin).to receive(:gets).and_return("newpassword\n", "newpassword\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("newpassword\n", "newpassword\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:create_validation_test)
           .and_return({ 'validation_salt' => 'salt', 'validation_hash' => 'hash' })
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -1858,18 +1814,18 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
 
         Lich::Common::Authentication::CLIPassword.recover_master_password
 
-        expect($stdin).to have_received(:gets).at_least(:once)
+        expect(Lich::Common::Authentication::CLIPassword).to have_received(:read_master_password_line).once
       end
 
       it 'returns 1 when passwords do not match' do
-        allow($stdin).to receive(:gets).and_return("pass1\n", "pass2\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("pass1\n", "pass2\n")
 
         exit_code = Lich::Common::Authentication::CLIPassword.recover_master_password
         expect(exit_code).to eq(1)
       end
 
       it 'recovers a short existing master password that matches the validation test' do
-        allow($stdin).to receive(:gets).and_return("short\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("short\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password).and_return(true)
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password).and_return(true)
 
@@ -1880,7 +1836,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'still refuses a short password the validation test rejects' do
-        allow($stdin).to receive(:gets).and_return("short\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("short\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password).and_return(false)
         expect(Lich::Common::GUI::MasterPasswordManager).not_to receive(:store_master_password)
 
@@ -1888,14 +1844,14 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'returns 1 when stdin is unavailable' do
-        allow($stdin).to receive(:gets).and_return(nil)
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return(nil)
 
         exit_code = Lich::Common::Authentication::CLIPassword.recover_master_password
         expect(exit_code).to eq(1)
       end
 
       it 'validates password against validation test' do
-        allow($stdin).to receive(:gets).and_return("master_password\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("master_password\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
           .and_return(true)
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -1908,7 +1864,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'stores master password in keychain after validation' do
-        allow($stdin).to receive(:gets).and_return("master_password\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("master_password\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
           .and_return(true)
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -1921,7 +1877,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'returns 1 when password validation fails' do
-        allow($stdin).to receive(:gets).and_return("wrong_password\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("wrong_password\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
           .and_return(false)
 
@@ -1930,7 +1886,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'returns 1 when keychain storage fails' do
-        allow($stdin).to receive(:gets).and_return("master_password\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("master_password\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
           .and_return(true)
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -1941,7 +1897,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'returns 0 on successful recovery' do
-        allow($stdin).to receive(:gets).and_return("master_password\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("master_password\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:validate_master_password)
           .and_return(true)
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -2017,7 +1973,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'does not log master password values' do
-        allow($stdin).to receive(:gets).and_return("newpassword\n", "newpassword\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("newpassword\n", "newpassword\n")
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:create_validation_test)
           .and_return({})
         allow(Lich::Common::GUI::MasterPasswordManager).to receive(:store_master_password)
@@ -2058,7 +2014,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'refuses an edge-space replacement typed at the prompt, writing nothing' do
-        allow($stdin).to receive(:gets).and_return("replacement-secret \n", "replacement-secret \n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("replacement-secret \n", "replacement-secret \n")
         expect(manager).not_to receive(:create_validation_test)
 
         expect(described_class.change_master_password('current-pass')).to eq(1)
@@ -2076,7 +2032,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
 
     context 'when creating a master password at the confirmation prompt' do
       it 'refuses edge spaces with the shared message' do
-        allow($stdin).to receive(:gets).and_return("\tnew-secret-value\n", "\tnew-secret-value\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("\tnew-secret-value\n", "\tnew-secret-value\n")
 
         expect(described_class.prompt_and_confirm_password('Enter new master password')).to be_nil
         expect(manager).to have_received(:new_password_refusal).with("\tnew-secret-value")
@@ -2084,7 +2040,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       end
 
       it 'returns an acceptable password exactly as typed' do
-        allow($stdin).to receive(:gets).and_return("inner spaces ok\n", "inner spaces ok\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("inner spaces ok\n", "inner spaces ok\n")
 
         expect(described_class.prompt_and_confirm_password).to eq('inner spaces ok')
       end
@@ -2093,7 +2049,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
     context 'when recovering an existing master password' do
       it 'recovers a padded password typed at the prompt, storing it as typed' do
         write_enhanced('  padded secret ')
-        allow($stdin).to receive(:gets).and_return("  padded secret \n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("  padded secret \n")
         allow(manager).to receive(:store_master_password).and_return(true)
 
         expect(described_class.recover_master_password).to eq(0)
@@ -2103,7 +2059,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
 
       it 'recovers a short password through the real validation test' do
         write_enhanced('short')
-        allow($stdin).to receive(:gets).and_return("short\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("short\n")
         allow(manager).to receive(:store_master_password).and_return(true)
 
         expect(described_class.recover_master_password).to eq(0)
@@ -2113,7 +2069,7 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
 
     context 'when unlocking at the single master-password prompt' do
       it 'returns a short or padded password with only the line terminator removed' do
-        allow($stdin).to receive(:gets).and_return("short\n", " padded \r\n")
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:read_master_password_line).and_return("short\n", " padded \r\n")
 
         expect(described_class.prompt_for_master_password).to eq('short')
         expect(described_class.prompt_for_master_password).to eq(' padded ')

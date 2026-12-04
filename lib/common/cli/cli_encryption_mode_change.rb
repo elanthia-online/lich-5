@@ -14,7 +14,7 @@ module Lich
         #
         # @param new_mode [Symbol] Target encryption mode (:plaintext, :standard, :enhanced)
         # @param provided_password [String, nil] New master password for Enhanced
-        #   mode, when the caller already has it (the deprecated --master-password)
+        #   mode, when the caller already has it
         # @param password_stdin [Boolean] true when --password-stdin was given: the
         #   master password this change needs is the next line of stdin
         # @return [Integer] Exit code (0=success, 1=error, 2=not found, 3=invalid mode, 4=cancelled)
