@@ -545,19 +545,26 @@ describe DRCC do
         'shaking her head.  "Costs 25704 Kronars.  I ain\'t got no runners helpin\' me, so you gotta hoof it yerself."'
     end
     let(:sent) { [] }
+    let(:matched) { [] }
 
-    # The real bput's matching: String patterns as /pattern/i, the first
-    # match's text returned, '' when nothing matches (a timeout).
-    def game(*lines)
+    # The real bput's matching: String patterns as /pattern/i, lines read in
+    # order until one matches, that match's text returned, '' when none does
+    # (a timeout). Each argument is the lines one command gets, a String or
+    # an Array. A leading options Hash is skipped.
+    def game(*replies)
       allow(DRC).to receive(:bput) do |command, *patterns|
         sent << command
-        line = lines.shift.to_s
-        hit = patterns.flatten.lazy.map { |pattern| line.match(pattern.is_a?(Regexp) ? pattern : /#{Regexp.escape(pattern)}/i) }.find(&:itself)
-        hit ? hit[0] : ''
+        patterns = patterns.flatten.reject { |pattern| pattern.is_a?(Hash) }.map { |pattern| pattern.is_a?(Regexp) ? pattern : /#{pattern}/i }
+        hit = Array(replies.shift).lazy.map { |line| patterns.lazy.map { |pattern| line.match(pattern) }.find(&:itself) }.find(&:itself)
+        matched << (hit ? hit[0] : '')
+        matched.last
       end
     end
 
-    before { allow(Lich::Messaging).to receive(:msg) }
+    before do
+      allow(Lich::Messaging).to receive(:msg)
+      allow(DRCC).to receive(:waitrt?)
+    end
     after { XMLData.room_title = '' }
 
     describe '.in_private_forge?' do
@@ -590,6 +597,29 @@ describe DRCC do
       it 'is nil when there is no notice to read' do
         game('I could not find what you were referring to.')
         expect(DRCC.private_forge_rental_minutes_left('#77841')).to be_nil
+        expect(matched).to eq(['I could not find'])
+      end
+
+      it 'reads past player speech quoting a missing-notice answer' do
+        game(['Bob says, "I could not find it, What were you referring to?"', expires])
+        expect(DRCC.private_forge_rental_minutes_left('#77841', now: Time.utc(2026, 12, 4, 4, 30, 47))).to eq(4)
+      end
+
+      # The repeated hour: "01:30 ET" on 2026-11-01 is 05:30 UTC (EDT) or
+      # 06:30 UTC (EST). Read as the earlier, the count is never too high.
+      it 'counts an expiry in the repeated November hour from its earlier reading' do
+        game('[It will expire Sun Nov  1 01:30:00 ET 2026.]')
+        expect(DRCC.private_forge_rental_minutes_left('#77841', now: Time.utc(2026, 11, 1, 5, 20))).to eq(10)
+      end
+
+      it 'counts from when the reply arrived, not from when READ was called' do
+        allow(Time).to receive(:now).and_return(Time.utc(2026, 12, 4, 4, 29, 0))
+        allow(DRC).to receive(:bput) do
+          # bput waited out roundtime: the reply comes two minutes later.
+          allow(Time).to receive(:now).and_return(Time.utc(2026, 12, 4, 4, 31, 0))
+          expires
+        end
+        expect(DRCC.private_forge_rental_minutes_left('#77841')).to eq(3)
       end
 
       it 'is nil, and says so, when the time does not parse' do
@@ -612,6 +642,12 @@ describe DRCC do
         expect(DRCC.private_forge_rental_expiry('Sat Oct 31 12:00:00 ET 2026')).to eq(Time.utc(2026, 10, 31, 16))
       end
 
+      it 'reads the repeated November hour as its earlier (EDT) time' do
+        expect(DRCC.private_forge_rental_expiry('Sun Nov  1 01:30:00 ET 2026')).to eq(Time.utc(2026, 11, 1, 5, 30))
+        expect(DRCC.private_forge_rental_expiry('Sun Nov  1 02:00:00 ET 2026')).to eq(Time.utc(2026, 11, 1, 7))
+        expect(DRCC.private_forge_rental_expiry('Sun Nov  1 00:59:00 ET 2026')).to eq(Time.utc(2026, 11, 1, 4, 59))
+      end
+
       it 'raises ArgumentError on a string that is not a time' do
         expect { DRCC.private_forge_rental_expiry('sometime soon') }.to raise_error(ArgumentError)
       end
@@ -632,11 +668,50 @@ describe DRCC do
         expect(sent.last).to eq('mark notice')
       end
 
+      it 'is :renewed when player speech quotes the refusals first' do
+        game([%(Bob says, "You don't have enough, I could not find it."), renewed])
+        expect(DRCC.renew_private_forge_rental('#77841')).to eq(:renewed)
+      end
+
+      it 'waits out roundtime itself and tells bput to ignore it' do
+        game(renewed)
+        DRCC.renew_private_forge_rental('#77841')
+        expect(DRCC).to have_received(:waitrt?).ordered
+        expect(DRC).to have_received(:bput).with('mark #77841', { 'ignore_rt' => true }, any_args).ordered
+      end
+
       it 'is :no_notice when there is nothing to mark, :no_reply on a timeout' do
         game('What were you referring to?')
         expect(DRCC.renew_private_forge_rental('#77841')).to eq(:no_notice)
         game('')
         expect(DRCC.renew_private_forge_rental('#77841')).to eq(:no_reply)
+      end
+    end
+
+    # The real DRC.bput over a model of the game stream, as in common_spec:
+    # each send queues that send's lines, get? reads them, clear empties them.
+    describe '.renew_private_forge_rental through the real bput' do
+      let(:drc) { Lich::DragonRealms::DRC }
+      let(:buffer) { [] }
+
+      before do
+        lines_per_send = [['...wait 1 seconds.', renewed], [renewed]]
+        allow(drc).to receive(:clear) { buffer.clear }
+        allow(drc).to receive(:put) do |message|
+          sent << message
+          buffer.concat(Array(lines_per_send[sent.size - 1]))
+        end
+        allow(drc).to receive(:get?) { buffer.shift }
+        allow(drc).to receive(:pause) { sleep(0.001) }
+        allow(drc).to receive(:waitrt?)
+        allow(drc).to receive(:wait_out_roundtime).and_return([])
+      end
+
+      # The "...wait" answered another command; MARK was taken and paid.
+      # bput would resend a command after it, and MARK would pay again.
+      it 'sends MARK once when a wait line for another command comes first' do
+        expect(DRCC.renew_private_forge_rental('#77841')).to eq(:renewed)
+        expect(sent).to eq(['mark #77841'])
       end
     end
 

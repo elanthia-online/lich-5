@@ -2116,8 +2116,10 @@ module Lich
       # current." then "[It will expire Thu Dec  3 23:34:47 ET 2026.]".
       PRIVATE_FORGE_RENTAL_EXPIRES = /^(?:<[^>]+>)*\[It will expire (?<expire_time>[^\]]+)\.\]/
 
-      # The answers when there is no notice to read or mark.
-      PRIVATE_FORGE_NOTICE_MISSING = ['I could not find', 'What were you referring to'].freeze
+      # The answers when there is no notice to read or mark. Anchored at line
+      # start, like the lines above and below, so player speech quoting them
+      # can't end a READ or MARK before its reply.
+      PRIVATE_FORGE_NOTICE_MISSING = [/^(?:<[^>]+>)*I could not find/i, /^(?:<[^>]+>)*What were you referring to/i].freeze
 
       # The game's bracketed warning: "[You have less than 10 minutes
       # remaining.  If you wish to renew your rental, simply MARK NOTICE to
@@ -2137,7 +2139,7 @@ module Lich
       # enough" is the answer forge and sew matched before this one was seen.
       PRIVATE_FORGE_RENTAL_NO_COIN = [
         /^(?:<[^>]+>)*You reach to make your mark, signaling your intent to extend your forge rental\.\s+The sentry blocks your path/,
-        "You don't have enough"
+        /^(?:<[^>]+>)*You don't have enough/i
       ].freeze
 
       # Whether the character stands in a private forge
@@ -2151,14 +2153,15 @@ module Lich
       # Minutes left on the private forge rental, from READ <notice>.
       #
       # @param notice [String] how to name the notice: "#<id>" or "notice"
-      # @param now [Time]
+      # @param now [Time, nil] the time to count from; nil (the default) is
+      #   the time the reply arrived, after any roundtime bput waited out
       # @return [Integer, nil] minutes, negative once past; nil when the
       #   notice can't be read or its time can't be parsed (the latter says so)
-      def private_forge_rental_minutes_left(notice = 'notice', now: Time.now)
+      def private_forge_rental_minutes_left(notice = 'notice', now: nil)
         match = DRC.bput("read #{notice}", PRIVATE_FORGE_RENTAL_EXPIRES, *PRIVATE_FORGE_NOTICE_MISSING).match(PRIVATE_FORGE_RENTAL_EXPIRES)
         return nil unless match
 
-        ((private_forge_rental_expiry(match[:expire_time]) - now) / 60).floor
+        ((private_forge_rental_expiry(match[:expire_time]) - (now || Time.now)) / 60).floor
       rescue ArgumentError
         Lich::Messaging.msg('bold', "DRCC: Could not read the private forge rental time: #{match && match[:expire_time]}")
         nil
@@ -2170,12 +2173,18 @@ module Lich
       # (-0500) otherwise, so an expiry across a clock change is not an hour
       # out.
       #
+      # The hour the clocks go back (1:00-2:00 on the first Sunday of
+      # November) happens twice, and "ET" doesn't say which. Such a time is
+      # read as the earlier one (EDT), so the minutes left are never too
+      # many: at worst a rental is renewed up to an hour early, never let run
+      # out.
+      #
       # @param expire_str [String] e.g. "Thu Dec  3 23:34:47 ET 2026"
       # @return [Time]
       # @raise [ArgumentError] when the string is not a time
       def private_forge_rental_expiry(expire_str)
-        standard = Time.parse(expire_str.sub(' ET ', ' -0500 '))
-        eastern_dst?(standard) ? Time.parse(expire_str.sub(' ET ', ' -0400 ')) : standard
+        daylight = Time.parse(expire_str.sub(' ET ', ' -0400 '))
+        eastern_dst?(daylight) ? daylight : Time.parse(expire_str.sub(' ET ', ' -0500 '))
       end
 
       # Whether US Eastern daylight time is in force at +time+.
@@ -2189,16 +2198,21 @@ module Lich
         utc >= Time.utc(utc.year, 3, march, 7) && utc < Time.utc(utc.year, 11, november, 6)
       end
 
-      # MARK <notice> to extend the private forge rental.
+      # MARK <notice> to extend the private forge rental. MARK pays, so it is
+      # sent once: roundtime is waited out first, and bput is told to ignore
+      # roundtime, so a "...wait" line meant for another command does not
+      # make it send MARK again (bput's resend). A MARK the game itself
+      # refuses with "...wait" then times out as :no_reply.
       #
       # @param notice [String] how to name the notice: "#<id>" or "notice"
       # @return [Symbol] :renewed; :no_coin (the sentry wants coin not on
       #   hand); :no_notice (nothing to mark here); :no_reply (bput timed out)
       def renew_private_forge_rental(notice = 'notice')
-        result = DRC.bput("mark #{notice}", PRIVATE_FORGE_RENTAL_RENEWED, *PRIVATE_FORGE_RENTAL_NO_COIN, *PRIVATE_FORGE_NOTICE_MISSING)
+        waitrt?
+        result = DRC.bput("mark #{notice}", { 'ignore_rt' => true }, PRIVATE_FORGE_RENTAL_RENEWED, *PRIVATE_FORGE_RENTAL_NO_COIN, *PRIVATE_FORGE_NOTICE_MISSING)
         return :renewed if result.match?(PRIVATE_FORGE_RENTAL_RENEWED)
         return :no_reply if result.empty?
-        return :no_coin if PRIVATE_FORGE_RENTAL_NO_COIN.any? { |pattern| pattern.is_a?(Regexp) ? result.match?(pattern) : result.include?(pattern) }
+        return :no_coin if PRIVATE_FORGE_RENTAL_NO_COIN.any? { |pattern| result.match?(pattern) }
 
         :no_notice
       end
