@@ -184,6 +184,14 @@ module Lich
       # simply fix the issue and retry the bput, like when we're prone
       # and need to be standing. Complex handling should be done within
       # the calling script.
+      #
+      # Options (a Hash before the patterns): 'timeout' (seconds), 'ignore_rt'
+      # (don't wait out roundtime first, and don't resend after "...wait"),
+      # 'suppress_no_match', 'debug', and 'no_resend': send the command once
+      # and never resend it, whatever line arrives (a "...wait", type-ahead,
+      # asleep, stunned, webbed, stand or hidden refusal is only read, as it
+      # may answer another command). For a command that must not run twice,
+      # e.g. one that pays; a refusal of the command itself then times out.
       def bput(message, *matches)
         options = (matches.shift if matches.first.is_a?(Hash)) || {}
         options['timeout'] ||= BPUT_DEFAULT_TIMEOUT
@@ -192,6 +200,7 @@ module Lich
         timeout = options['timeout']
         ignore_rt = options['ignore_rt']
         suppress = options['suppress_no_match']
+        no_resend = options['no_resend']
 
         if options['debug']
           echo "bput.message=#{message}"
@@ -218,7 +227,8 @@ module Lich
           # Wait lines read during the hold were waited out before the resend.
           next if replayed&.match?(WAIT_RESPONSE_PATTERN)
 
-          case response
+          # With no_resend, no refusal below matches (nil), so no line resends.
+          case (no_resend ? nil : response)
           when /^For some strange reason you are unable to do that\.  The world somehow seems frozen in place/
             # Zadraes - 13:32 It's a "You're in an area actively being updated" message
             pause 1

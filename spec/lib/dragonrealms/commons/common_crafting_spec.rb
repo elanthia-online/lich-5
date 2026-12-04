@@ -673,11 +673,10 @@ describe DRCC do
         expect(DRCC.renew_private_forge_rental('#77841')).to eq(:renewed)
       end
 
-      it 'waits out roundtime itself and tells bput to ignore it' do
+      it 'tells bput never to resend MARK' do
         game(renewed)
         DRCC.renew_private_forge_rental('#77841')
-        expect(DRCC).to have_received(:waitrt?).ordered
-        expect(DRC).to have_received(:bput).with('mark #77841', { 'ignore_rt' => true }, any_args).ordered
+        expect(DRC).to have_received(:bput).with('mark #77841', { 'no_resend' => true }, any_args)
       end
 
       it 'is :no_notice when there is nothing to mark, :no_reply on a timeout' do
@@ -694,8 +693,10 @@ describe DRCC do
       let(:drc) { Lich::DragonRealms::DRC }
       let(:buffer) { [] }
 
+      let(:first_lines) { ['...wait 1 seconds.', renewed] }
+
       before do
-        lines_per_send = [['...wait 1 seconds.', renewed], [renewed]]
+        lines_per_send = [first_lines, [renewed]]
         allow(drc).to receive(:clear) { buffer.clear }
         allow(drc).to receive(:put) do |message|
           sent << message
@@ -707,11 +708,17 @@ describe DRCC do
         allow(drc).to receive(:wait_out_roundtime).and_return([])
       end
 
-      # The "...wait" answered another command; MARK was taken and paid.
-      # bput would resend a command after it, and MARK would pay again.
-      it 'sends MARK once when a wait line for another command comes first' do
-        expect(DRCC.renew_private_forge_rental('#77841')).to eq(:renewed)
-        expect(sent).to eq(['mark #77841'])
+      # The refusal answered another command; MARK was taken and paid. bput
+      # would resend a command after it, and a second MARK pays again.
+      ['...wait 1 seconds.', 'Sorry, you may only type ahead 1 command.', 'You are still stunned.'].each do |refusal|
+        context "when #{refusal.inspect} for another command comes first" do
+          let(:first_lines) { [refusal, renewed] }
+
+          it 'sends MARK once' do
+            expect(DRCC.renew_private_forge_rental('#77841')).to eq(:renewed)
+            expect(sent).to eq(['mark #77841'])
+          end
+        end
       end
     end
 

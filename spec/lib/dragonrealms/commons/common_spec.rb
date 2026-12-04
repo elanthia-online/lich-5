@@ -909,6 +909,40 @@ RSpec.describe Lich::DragonRealms::DRC do
         end
       end
 
+      # no_resend: a command that pays (MARK NOTICE) must go out once. Each
+      # refusal bput would answer with a resend may belong to another command.
+      context 'with no_resend' do
+        [
+          '...wait 1 seconds.',
+          'Sorry, you may only type ahead 1 command.',
+          "You can't do that while you are asleep.",
+          'You must be standing to do that.',
+          'For some strange reason you are unable to do that.  The world somehow seems frozen in place.',
+          'You are still stunned.',
+          "You can't do that while entangled in a web.",
+          'That would give away your hiding place.',
+          'You are a bit too busy performing to do that.'
+        ].each do |refusal|
+          it "sends once and reads past #{refusal.inspect}" do
+            game([refusal, 'You get a gem from inside your pouch.'])
+            expect(described_class.bput('get my gem from my pouch', { 'no_resend' => true }, 'You get')).to eq('You get')
+            expect(sent).to eq(['get my gem from my pouch'])
+          end
+        end
+
+        it 'still waits out roundtime before the one send' do
+          game(['You get a gem from inside your pouch.'])
+          described_class.bput('get my gem from my pouch', { 'no_resend' => true }, 'You get')
+          expect(described_class).to have_received(:waitrt?)
+        end
+
+        it 'times out, sent once, when the command itself was refused' do
+          game(['Sorry, you may only type ahead 1 command.'])
+          expect(described_class.bput('get my gem from my pouch', { 'no_resend' => true, 'timeout' => 0 }, 'You get')).to eq('')
+          expect(sent).to eq(['get my gem from my pouch'])
+        end
+      end
+
       it 'resends once after a real "...wait N seconds." refusal' do
         game(['...wait 1 seconds.'], ['You get a gem from inside your pouch.'])
         expect(described_class.bput('get my gem from my pouch', 'You get')).to eq('You get')

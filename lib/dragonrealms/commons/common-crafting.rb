@@ -2198,18 +2198,19 @@ module Lich
         utc >= Time.utc(utc.year, 3, march, 7) && utc < Time.utc(utc.year, 11, november, 6)
       end
 
-      # MARK <notice> to extend the private forge rental. MARK pays, so it is
-      # sent once: roundtime is waited out first, and bput is told to ignore
-      # roundtime, so a "...wait" line meant for another command does not
-      # make it send MARK again (bput's resend). A MARK the game itself
-      # refuses with "...wait" then times out as :no_reply.
+      # MARK <notice> to extend the private forge rental. Each MARK pays the
+      # fee and adds an hour: the notice says "There is *NO* confirmation --
+      # you *WILL* be charged if you have the coins on you." So MARK is sent
+      # exactly once (bput's no_resend): a refusal line that may answer
+      # another command ("...wait", type-ahead, stunned, ...) never makes it
+      # send MARK again. A MARK the game itself refuses that way times out
+      # as :no_reply.
       #
       # @param notice [String] how to name the notice: "#<id>" or "notice"
       # @return [Symbol] :renewed; :no_coin (the sentry wants coin not on
       #   hand); :no_notice (nothing to mark here); :no_reply (bput timed out)
       def renew_private_forge_rental(notice = 'notice')
-        waitrt?
-        result = DRC.bput("mark #{notice}", { 'ignore_rt' => true }, PRIVATE_FORGE_RENTAL_RENEWED, *PRIVATE_FORGE_RENTAL_NO_COIN, *PRIVATE_FORGE_NOTICE_MISSING)
+        result = DRC.bput("mark #{notice}", { 'no_resend' => true }, PRIVATE_FORGE_RENTAL_RENEWED, *PRIVATE_FORGE_RENTAL_NO_COIN, *PRIVATE_FORGE_NOTICE_MISSING)
         return :renewed if result.match?(PRIVATE_FORGE_RENTAL_RENEWED)
         return :no_reply if result.empty?
         return :no_coin if PRIVATE_FORGE_RENTAL_NO_COIN.any? { |pattern| result.match?(pattern) }
