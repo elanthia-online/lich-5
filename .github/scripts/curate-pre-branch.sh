@@ -309,6 +309,9 @@ cherry_pick_merged_pr() {
 # run, one pair per line. A later PR whose base is one of these heads is a
 # stack layer on that PR.
 CURATED_HEADS=""
+# Base label of each open PR fetched in this run, one per line. A later PR
+# whose head is one of these is a parent listed after its child.
+CURATED_BASES=""
 
 # Args: $1 = PR number, $2 = title, $3 = PR head label, $4 = PR base label
 # (both optional; without them the PR is never treated as a stack layer)
@@ -327,13 +330,24 @@ cherry_pick_open_pr() {
   if [[ -n "$base_label" ]]; then
     parent="$(awk -v label="$base_label" '$1 == label { branch = $2 } END { print branch }' <<< "$CURATED_HEADS")"
   fi
+  if [[ "$SQUASH_SAFE" == "true" && -n "$head_label" ]] &&
+    grep -Fxq -- "$head_label" <<< "$CURATED_BASES"; then
+    die "PR #${pr_num} is the parent of a stacked PR listed before it; list stacked PRs parent first"
+  fi
   if [[ -n "$head_label" ]]; then
     CURATED_HEADS+="${head_label} ${pr_branch}"$'\n'
+  fi
+  if [[ -n "$base_label" ]]; then
+    CURATED_BASES+="${base_label}"$'\n'
   fi
 
   if [[ "$SQUASH_SAFE" == "true" && -n "$parent" ]]; then
     squash_stack_layer "$pr_num" "$pr_branch" "$parent" "$title"
   elif [[ "$SQUASH_SAFE" == "true" ]]; then
+    if change_already_applied "$(git merge-base HEAD "$pr_branch")" "$pr_branch"; then
+      log_warn "PR #${pr_num}: change already in the destination; skipped"
+      return 0
+    fi
     # Squash merge
     if ! squash_merge "$pr_branch" $GIT_STRATEGY_FLAG; then
       if ! handle_merge_conflict "PR #${pr_num}"; then
@@ -342,8 +356,7 @@ cherry_pick_open_pr() {
       fi
     fi
     if git diff --cached --quiet; then
-      log_warn "PR #${pr_num}: change already in the destination; skipped"
-      return 0
+      die "PR #${pr_num}: nothing applied; the conflict strategy kept the destination's side of every change"
     fi
     create_commit "$title"
   else
@@ -365,20 +378,41 @@ cherry_pick_open_pr() {
   fi
 }
 
+# True when the PR's change, from BASE to REF, is already in HEAD: merging it
+# with no conflict strategy is clean and leaves HEAD's tree as it is. This runs
+# before the strategy does, because "-X ours" can also leave nothing to apply.
+# Stops on any git error other than a conflict (exit 1). Needs git 2.40+.
+# Args: $1 = merge base, $2 = PR ref
+change_already_applied() {
+  local tree status=0
+  tree="$(git merge-tree --write-tree --merge-base="$1" HEAD "$2")" || status=$?
+  [[ "$status" -eq 1 ]] && return 1
+  [[ "$status" -eq 0 ]] || die "git merge-tree failed (exit ${status})"
+  [[ "${tree%%$'\n'*}" == "$(git rev-parse 'HEAD^{tree}')" ]]
+}
+
 # Squash only a stack layer's own change. A squash merge of the layer's head
 # would apply its parent PR's change a second time, because the parent was
 # itself squashed into the destination. Instead, put the layer's tree on top
-# of the point where it left its parent as one throwaway commit and
-# cherry-pick that. Using that point, not the parent's current head, keeps
-# parent commits the layer has not yet been restacked onto.
+# of its parent's head as one throwaway commit and cherry-pick that.
 # Args: $1 = PR number, $2 = PR branch, $3 = parent PR branch, $4 = title
 squash_stack_layer() {
   local pr_num="$1" pr_branch="$2" parent="$3" title="$4"
   log_info "PR #${pr_num} is a stack layer on ${parent}; squashing its own change only"
 
+  # The layer must be restacked onto its parent's current head and hold no
+  # base-branch commit the parent lacks. Otherwise its change would carry an
+  # older copy of the parent or of the base branch.
+  if ! git merge-base --is-ancestor "$parent" "$pr_branch" ||
+    ! git merge-base --is-ancestor "$(git merge-base "origin/${BASE_SAFE}" "$pr_branch")" "$parent"; then
+    die "PR #${pr_num} is not on the head of its parent PR #${parent#pr-}; restack it onto that PR and curate again"
+  fi
+  if change_already_applied "$parent" "$pr_branch"; then
+    log_warn "PR #${pr_num}: change already in the destination; skipped"
+    return 0
+  fi
   local layer
-  layer="$(git commit-tree "${pr_branch}^{tree}" \
-    -p "$(git merge-base "$parent" "$pr_branch")" -m "$title")"
+  layer="$(git commit-tree "${pr_branch}^{tree}" -p "$parent" -m "$title")"
 
   if cherry_pick "$layer" $GIT_STRATEGY_FLAG; then
     # Drop the -x line, which names the throwaway commit.
@@ -386,12 +420,11 @@ squash_stack_layer() {
     return 0
   fi
 
-  # A pick that fails with nothing conflicted and nothing staged was empty:
-  # the layer's change is already in the destination.
+  # The change was not already applied, so a pick that leaves nothing
+  # conflicted and nothing staged lost every change to the conflict strategy.
   if [[ -z "$(get_conflicted_files)" ]] && git diff --cached --quiet; then
     cherry_pick_abort
-    log_warn "PR #${pr_num}: change already in the destination; skipped"
-    return 0
+    die "PR #${pr_num}: nothing applied; the conflict strategy kept the destination's side of every change"
   fi
 
   if [[ "$GIT_STRATEGY_FLAG" == "-X theirs" ]] && resolve_modify_delete_theirs; then

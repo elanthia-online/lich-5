@@ -5,8 +5,9 @@
 #
 # The main fixture is a stack: three PRs where each head contains the layers
 # below it. Squashing the layers in order onto the base they share must leave
-# the tree of the top layer. Union updates of an already-curated PR, which are
-# squashed with theirs, are covered at the end.
+# the tree of the top layer. Also covered: union updates of an already-curated
+# PR, stack layering and its ordering and restack checks, skipping a change
+# already in the destination, and a change that ours discards.
 # =============================================================================
 
 set -euo pipefail
@@ -152,6 +153,7 @@ recurate() {
   local clone="$1" pr
   STRAT_SAFE="$2"
   DEST_SAFE="$3"
+  BASE_SAFE=main
   MODE_SAFE=head
   SQUASH_SAFE=true
   GITHUB_REPOSITORY=test/test
@@ -393,7 +395,8 @@ fi
 # -----------------------------------------------------------------------------
 
 # Clone the origin and curate PRs onto a fresh pre/beta the way process_prs
-# does, with PRs 2, 3, 42 and 52 based on the heads of PRs 1, 2, 41 and 51.
+# does, with PRs 2, 3, 42, 52, 82 and 92 based on the heads of PRs 1, 2, 41,
+# 51, 81 and 91.
 # Args: $1 = clone path, $2 = conflict strategy, $3... = PR numbers
 curate_stack() {
   local clone="$1" pr
@@ -402,7 +405,8 @@ curate_stack() {
   MODE_SAFE=head
   SQUASH_SAFE=true
   GITHUB_REPOSITORY=test/test
-  STACK_BASES=$'2 test:pr1\n3 test:pr2\n42 test:pr41\n52 test:pr51'
+  BASE_SAFE=main
+  STACK_BASES=$'2 test:pr1\n3 test:pr2\n42 test:pr41\n52 test:pr51\n82 test:pr81\n92 test:pr91'
   shift 2
 
   git clone -q "$ORIGIN" "$clone"
@@ -451,7 +455,16 @@ else
   fail "stack: a stacked PR curated without its parent is squashed whole" "Exit status: $RUN_STATUS"
 fi
 
-# A layer not yet restacked onto its parent's newest commit keeps that commit.
+# A parent listed after its child stops the run instead of curating out of order.
+childfirst="${WORK_DIR}/childfirst"
+run curate_stack "$childfirst" theirs 2 1 3
+if [[ $RUN_STATUS -ne 0 ]] && grep -q 'PR #1 is the parent of a stacked PR listed before it' "$LOG_FILE"; then
+  pass "stack: a parent listed after its child stops the run"
+else
+  fail "stack: a parent listed after its child stops the run" "Exit status: $RUN_STATUS"
+fi
+
+# A layer not yet restacked onto its parent's newest commit stops the run.
 branch_from stale1 main
 put stale.txt "parent before the fix"
 commit_all "feat(all): stale parent"
@@ -467,13 +480,10 @@ publish_pr stale1 41
 
 stale="${WORK_DIR}/stale"
 run curate_stack "$stale" abort 41 42
-if [[ $RUN_STATUS -eq 0 ]]; then
-  assert_equals "parent after the fix" "$(git -C "$stale" show HEAD:stale.txt)" \
-    "stack: a layer cut before its parent's fix does not revert the fix"
-  assert_equals "child" "$(git -C "$stale" show HEAD:stale_child.txt 2>/dev/null || true)" \
-    "stack: that layer's own change is still applied"
+if [[ $RUN_STATUS -ne 0 ]] && grep -q 'PR #42 is not on the head of its parent PR #41' "$LOG_FILE"; then
+  pass "stack: a layer cut before its parent's fix stops and asks for a restack"
 else
-  fail "stack: a layer cut before its parent's fix does not revert the fix" "Exit status: $RUN_STATUS"
+  fail "stack: a layer cut before its parent's fix stops and asks for a restack" "Exit status: $RUN_STATUS"
 fi
 
 # A failed metadata request gives "null" labels, which must not chain PRs.
@@ -521,15 +531,17 @@ fi
 # A change already in the destination is skipped, on both paths
 # -----------------------------------------------------------------------------
 
-# Re-curate PRs into an existing destination, with PR 62 based on PR 61's head.
+# Re-curate PRs into an existing destination, with PRs 62 and 73 based on the
+# heads of PRs 61 and 72.
 # Args: $1 = clone path, $2 = conflict strategy, $3 = destination, $4... = PRs
 recurate_stack() {
-  STACK_BASES='62 test:pr61'
+  STACK_BASES=$'62 test:pr61\n73 test:pr72'
   recurate "$@"
 }
 
 # PR 62 is stacked on PR 61, and pre/beta/refresh holds both. PR 61 then gets a
-# fix, so re-curating 61,62 leaves PR 62 with nothing new to apply.
+# fix and PR 62 is restacked onto it, so re-curating 61,62 leaves PR 62 with
+# nothing new to apply.
 branch_from p61 main
 put refresh_parent.txt "parent"
 commit_all "feat(all): refresh parent"
@@ -544,10 +556,24 @@ commit_all "feat(all): change 61 (#61)"
 put refresh_child.txt "child"
 commit_all "feat(all): change 62 (#62)"
 git -C "$SEED" push -q origin pre/beta/refresh
+# The squash path skips a PR whose change is already in the destination.
+same="${WORK_DIR}/same"
+run recurate "$same" abort pre/beta/refresh 62
+if [[ $RUN_STATUS -eq 0 ]] && grep -q 'PR #62: change already in the destination; skipped' "$LOG_FILE"; then
+  pass "squash: re-curating an unchanged PR is skipped"
+  assert_equals "0" "$(git -C "$same" rev-list --count origin/pre/beta/refresh..HEAD)" \
+    "squash: nothing is committed for the unchanged PR"
+else
+  fail "squash: re-curating an unchanged PR is skipped" "Exit status: $RUN_STATUS"
+fi
+
 git -C "$SEED" checkout -q p61
 put refresh_fix.txt "parent fix"
 commit_all "fix(all): refresh parent fix"
 publish_pr p61 61
+git -C "$SEED" checkout -q p62
+git -C "$SEED" merge -q --no-edit p61
+publish_pr p62 62
 
 for strategy in abort theirs; do
   refresh="${WORK_DIR}/refresh-${strategy}"
@@ -569,21 +595,82 @@ for strategy in abort theirs; do
       pass "${strategy}: the unchanged layer is not reported as a conflict"
     fi
     assert_equals "" "$(git -C "$refresh" status --porcelain)" \
-      "${strategy}: no cherry-pick is left in progress"
+      "${strategy}: the clone is left clean"
+    if git -C "$refresh" rev-parse -q --verify CHERRY_PICK_HEAD >/dev/null; then
+      fail "${strategy}: no cherry-pick is left in progress"
+    else
+      pass "${strategy}: no cherry-pick is left in progress"
+    fi
   else
     fail "${strategy}: a stack refresh after a parent-only fix completes" "Exit status: $RUN_STATUS"
   fi
 done
 
-# The squash path skips a PR whose change is already in the destination.
-same="${WORK_DIR}/same"
-run recurate "$same" abort pre/beta/refresh 62
-if [[ $RUN_STATUS -eq 0 ]] && grep -q 'PR #62: change already in the destination; skipped' "$LOG_FILE"; then
-  pass "squash: re-curating an unchanged PR is skipped"
-  assert_equals "0" "$(git -C "$same" rev-list --count origin/pre/beta/refresh..HEAD)" \
-    "squash: nothing is committed for the unchanged PR"
+
+# -----------------------------------------------------------------------------
+# ours: a change the strategy discards is not reported as applied
+# -----------------------------------------------------------------------------
+
+# The destination holds PR 71's first version; its second version changes the
+# same line, so -X ours keeps the destination's side of every change.
+branch_from pre/beta/ours main
+put shared.txt "first line" "setting = v1" "last line"
+commit_all "feat(all): change 71 (#71)"
+git -C "$SEED" push -q origin pre/beta/ours
+branch_from pr71_v2 main
+put shared.txt "first line" "setting = v2" "last line"
+commit_all "feat(all): change 71, second version"
+publish_pr pr71_v2 71
+
+ours_squash="${WORK_DIR}/ours-squash"
+run recurate "$ours_squash" ours pre/beta/ours 71
+if [[ $RUN_STATUS -ne 0 ]] && grep -q 'PR #71: nothing applied' "$LOG_FILE"; then
+  pass "ours: a squash that keeps only the destination's side stops and says so"
 else
-  fail "squash: re-curating an unchanged PR is skipped" "Exit status: $RUN_STATUS"
+  fail "ours: a squash that keeps only the destination's side stops and says so" "Exit status: $RUN_STATUS"
+fi
+if grep -q 'PR #71: change already in the destination' "$LOG_FILE"; then
+  fail "ours: the discarded squash is not reported as already applied"
+else
+  pass "ours: the discarded squash is not reported as already applied"
+fi
+
+# Layer 73 on 72 changes the line the destination already changed.
+branch_from p72 main
+put layer72.txt "layer 72"
+commit_all "feat(all): layer 72"
+publish_pr p72 72
+branch_from p73 p72
+put shared.txt "first line" "setting = v3" "last line"
+commit_all "feat(all): layer 73"
+publish_pr p73 73
+branch_from pre/beta/ours-layer main
+put layer72.txt "layer 72"
+commit_all "feat(all): change 72 (#72)"
+put shared.txt "first line" "setting = destination" "last line"
+commit_all "feat(all): destination edit"
+git -C "$SEED" push -q origin pre/beta/ours-layer
+
+ours_layer="${WORK_DIR}/ours-layer"
+run recurate_stack "$ours_layer" ours pre/beta/ours-layer 72 73
+if [[ $RUN_STATUS -ne 0 ]] && grep -q 'PR #73: nothing applied' "$LOG_FILE"; then
+  pass "ours: a layer that keeps only the destination's side stops and says so"
+else
+  fail "ours: a layer that keeps only the destination's side stops and says so" "Exit status: $RUN_STATUS"
+fi
+if grep -q 'PR #72: change already in the destination; skipped' "$LOG_FILE"; then
+  pass "ours: the unchanged parent is still skipped as already applied"
+else
+  fail "ours: the unchanged parent is still skipped as already applied"
+fi
+
+# An unchanged layer is still skipped under ours.
+ours_same="${WORK_DIR}/ours-same"
+run recurate_stack "$ours_same" ours pre/beta/refresh 61 62
+if [[ $RUN_STATUS -eq 0 ]] && grep -q 'PR #62: change already in the destination; skipped' "$LOG_FILE"; then
+  pass "ours: re-curating an unchanged layer is still skipped"
+else
+  fail "ours: re-curating an unchanged layer is still skipped" "Exit status: $RUN_STATUS"
 fi
 
 # The YAML check passes a curated file's name to Ruby as an argument. A name
@@ -606,6 +693,63 @@ if grep -q 'Potential YAML syntax issue in ./bad.yml' "$LOG_FILE"; then
   pass "the YAML check still flags a malformed file"
 else
   fail "the YAML check still flags a malformed file"
+fi
+
+# -----------------------------------------------------------------------------
+# A layer not on its parent's head stops and asks for a restack
+# -----------------------------------------------------------------------------
+
+# PR 82 merged main into itself after PR 81 was cut; main then moved on.
+git -C "$SEED" checkout -q main
+put restack.txt "x = 0"
+commit_all "feat(all): restack fixture"
+git -C "$SEED" push -q origin main
+branch_from rs81 main
+put restack_parent.txt "parent"
+commit_all "feat(all): restack parent"
+publish_pr rs81 81
+branch_from rs82 rs81
+put restack_child.txt "child"
+commit_all "feat(all): restack child"
+git -C "$SEED" checkout -q main
+put restack.txt "x = 3"
+commit_all "fix(all): main before the child merges it"
+git -C "$SEED" push -q origin main
+git -C "$SEED" checkout -q rs82
+git -C "$SEED" merge -q --no-edit main
+publish_pr rs82 82
+git -C "$SEED" checkout -q main
+put restack.txt "x = 5"
+commit_all "fix(all): main after the child merged it"
+git -C "$SEED" push -q origin main
+
+run curate_stack "${WORK_DIR}/merged-main" theirs 81 82
+if [[ $RUN_STATUS -ne 0 ]] && grep -q 'PR #82 is not on the head of its parent PR #81' "$LOG_FILE"; then
+  pass "stack: a layer that merged main stops and asks for a restack"
+else
+  fail "stack: a layer that merged main stops and asks for a restack" "Exit status: $RUN_STATUS"
+fi
+
+# PR 91 is amended after PR 92 was cut from it, and PR 92 is not restacked.
+branch_from am91 main
+put amend.txt "parent v1"
+commit_all "feat(all): amended parent"
+publish_pr am91 91
+branch_from am92 am91
+put amend_child.txt "child"
+commit_all "feat(all): child of the amended parent"
+publish_pr am92 92
+git -C "$SEED" checkout -q am91
+put amend.txt "parent v2"
+git -C "$SEED" add -A
+git -C "$SEED" commit -q --amend -m "feat(all): amended parent"
+git -C "$SEED" push -q -f origin am91:refs/pull/91/head
+
+run curate_stack "${WORK_DIR}/amended" theirs 91 92
+if [[ $RUN_STATUS -ne 0 ]] && grep -q 'PR #92 is not on the head of its parent PR #91' "$LOG_FILE"; then
+  pass "stack: a layer cut from an amended parent stops and asks for a restack"
+else
+  fail "stack: a layer cut from an amended parent stops and asks for a restack" "Exit status: $RUN_STATUS"
 fi
 
 echo
