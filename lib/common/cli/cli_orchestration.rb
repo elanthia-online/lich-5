@@ -320,7 +320,9 @@ module Lich
                                 Lich::Common::Authentication::CLIPassword.prompt_and_confirm_password('Enter new master password for enhanced encryption')
                               end
             if master_password.nil?
-              puts 'error: Master password creation cancelled'
+              # Without a terminal the prompt has already said to add
+              # --password-stdin; nothing was cancelled.
+              puts 'error: Master password creation cancelled' if Lich::Common::Authentication::CLIPassword.master_password_prompt_available?
               exit 1
             end
 

@@ -75,6 +75,29 @@ RSpec.describe Lich::Common::CLI::EncryptionModeChange do
       allow($stdout).to receive(:print)
     end
 
+    context 'with no terminal and no --password-stdin' do
+      let(:existing) { 'existing-secret' }
+
+      around do |example|
+        original_stdin = $stdin
+        $stdin = StringIO.new("piped-secret\n")
+        example.run
+      ensure
+        $stdin = original_stdin
+      end
+
+      it 'exits 4 without reading the pipe, and does not call the refusal a cancellation' do
+        allow(Lich).to receive(:log)
+
+        expect(described_class.change_mode(:standard)).to eq(4)
+        expect($stdin.pos).to eq(0)
+        expect(entry_store).not_to have_received(:change_encryption_mode)
+        expect($stdout).to have_received(:puts).with(a_string_including('add --password-stdin'))
+        expect($stdout).not_to have_received(:puts).with('Cancelled')
+        expect(Lich).not_to have_received(:log).with(a_string_including('cancelled by user'))
+      end
+    end
+
     context 'with a short existing master password' do
       let(:existing) { 'short' }
 

@@ -996,6 +996,49 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       expect(manager).to have_received(:store_master_password).with(' padded secret ')
       expect($stdout.string).not_to include('padded secret')
     end
+
+    context 'when the prompt gets no answer' do
+      let(:no_terminal) { 'No terminal to prompt for the master password on' }
+      let(:not_in_a_pipe) { 'not in a pipe' }
+
+      def write_enhanced_entry
+        File.write(yaml_file, YAML.dump('encryption_mode'                 => 'enhanced',
+                                        'master_password_validation_test' => manager.create_validation_test('existing-secret'),
+                                        'accounts'                        => { 'DOUG' => { 'password' => 'encrypted_pass' } }))
+      end
+
+      it 'gives the reason once for a refused pipe when recovering, reading nothing' do
+        write_enhanced_entry
+        $stdin = StringIO.new("piped-secret\n")
+
+        expect(described_class.recover_master_password).to eq(1)
+        expect($stdin.pos).to eq(0)
+        expect($stdout.string.lines.grep(/^error:/)).to eq(["error: #{no_terminal}. To read it from a pipe, " \
+                                                            "add --password-stdin (see: lich --help accounts).\n"])
+        expect($stdout.string).not_to include(not_in_a_pipe)
+      end
+
+      it 'gives the reason once for a refused pipe when creating or unlocking a master password' do
+        %i[prompt_and_confirm_password prompt_for_master_password].each do |prompt|
+          $stdout = StringIO.new
+          $stdin = StringIO.new("piped-secret\npiped-secret\n")
+
+          expect(described_class.public_send(prompt)).to be_nil
+          expect($stdout.string.scan('error:').length).to eq(1), prompt.to_s
+          expect($stdout.string).to include(no_terminal)
+          expect($stdout.string).not_to include(not_in_a_pipe)
+        end
+      end
+
+      it 'says the input ended, once, when a terminal prompt gets Ctrl-D' do
+        write_enhanced_entry
+        $stdin = hidden_terminal.new(nil)
+
+        expect(described_class.recover_master_password).to eq(1)
+        expect($stdout.string.lines.grep(/^error:/)).to eq(["error: Unable to read password from STDIN / terminal\n"])
+        expect($stdout.string).not_to include(no_terminal, not_in_a_pipe)
+      end
+    end
   end
 
   describe '.refresh_characters' do

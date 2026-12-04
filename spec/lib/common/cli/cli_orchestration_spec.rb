@@ -768,12 +768,24 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
         expect(Lich::Common::CLI::CLIConversion).to have_received(:convert).with(DATA_DIR, 'enhanced')
       end
 
-      it 'exits 1 without converting when password confirmation is cancelled' do
+      it 'exits 1 without converting when password confirmation is cancelled at a terminal' do
         allow(Lich::Common::Authentication::CLIPassword).to receive(:prompt_and_confirm_password).and_return(nil)
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:master_password_prompt_available?).and_return(true)
         stub_const('ARGV', ['--convert-entries', 'enhanced'])
 
-        expect { described_class.handle_convert_entries }.to raise_error(SystemExit)
+        expect { described_class.handle_convert_entries }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+        expect($stdout.string).to include('error: Master password creation cancelled')
         expect(Lich::Common::GUI::MasterPasswordManager).not_to have_received(:store_master_password)
+        expect(Lich::Common::CLI::CLIConversion).not_to have_received(:convert)
+      end
+
+      it 'exits 1 without converting, and without calling it a cancellation, when there is no terminal' do
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:prompt_and_confirm_password).and_return(nil)
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:master_password_prompt_available?).and_return(false)
+        stub_const('ARGV', ['--convert-entries', 'enhanced'])
+
+        expect { described_class.handle_convert_entries }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+        expect($stdout.string).not_to include('cancelled')
         expect(Lich::Common::CLI::CLIConversion).not_to have_received(:convert)
       end
 

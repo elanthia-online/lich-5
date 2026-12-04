@@ -169,6 +169,34 @@ module Lich
           nil
         end
 
+        # @api private
+        # Whether a master-password prompt can be shown: false without a
+        # terminal, where read_master_password_line refuses to read.
+        #
+        # @param input [IO] where the prompt would read from (defaults to $stdin)
+        # @return [Boolean]
+        def self.master_password_prompt_available?(input = $stdin)
+          input.tty?
+        end
+
+        # @api private
+        # Reports a master-password prompt that returned nil, once. Without a
+        # terminal, read_master_password_line has already said why and pointed
+        # at --password-stdin, so nothing more is printed. On a terminal the
+        # input ended (Ctrl-D, or Ctrl-Z then Enter on Windows).
+        #
+        # @param context [String] what failed, for the debug log
+        # @param input [IO] where the prompt read from (defaults to $stdin)
+        # @return [void]
+        def self.report_unread_master_password(context, input: $stdin)
+          if master_password_prompt_available?(input)
+            puts 'error: Unable to read password from STDIN / terminal'
+            Lich.log "error: #{context} - input ended"
+          else
+            Lich.log "error: #{context} - no terminal and no --password-stdin"
+          end
+        end
+
         # Changes account password in entry.yaml
         # Handles all encryption modes (plaintext, standard, enhanced)
         #
@@ -589,18 +617,14 @@ module Lich
             if new_password.nil?
               input = read_master_password_line("Enter new master password: ")
               if input.nil?
-                puts 'error: Unable to read password from STDIN / terminal'
-                puts 'Please run this command interactively (not in a pipe or automated script without input)'
-                Lich.log 'error: CLI change master password failed - stdin unavailable'
+                report_unread_master_password('CLI change master password failed')
                 return 1
               end
               new_password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
 
               input = read_master_password_line("Confirm new master password: ")
               if input.nil?
-                puts 'error: Unable to read password from STDIN / terminal'
-                puts 'Please run this command interactively (not in a pipe or automated script without input)'
-                Lich.log 'error: CLI change master password failed - stdin unavailable'
+                report_unread_master_password('CLI change master password failed')
                 return 1
               end
               confirm_password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
@@ -836,9 +860,7 @@ module Lich
             if master_password.nil?
               input = read_master_password_line("Enter master password: ")
               if input.nil?
-                puts 'error: Unable to read password from STDIN / terminal'
-                puts 'Please run this command interactively (not in a pipe or automated script without input)'
-                Lich.log 'error: CLI recover master password failed - stdin unavailable'
+                report_unread_master_password('CLI recover master password failed')
                 return 1
               end
               master_password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
@@ -882,18 +904,14 @@ module Lich
         def self.prompt_and_confirm_password(prompt = "Enter password")
           input = read_master_password_line("#{prompt}: ")
           if input.nil?
-            puts 'error: Unable to read password from STDIN / terminal'
-            puts 'Please run this command interactively (not in a pipe or automated script without input)'
-            Lich.log 'error: Password prompt failed - stdin unavailable'
+            report_unread_master_password('Password prompt failed')
             return nil
           end
           password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
 
           input = read_master_password_line("Confirm #{prompt.downcase}: ")
           if input.nil?
-            puts 'error: Unable to read password from STDIN / terminal'
-            puts 'Please run this command interactively (not in a pipe or automated script without input)'
-            Lich.log 'error: Password confirmation failed - stdin unavailable'
+            report_unread_master_password('Password confirmation failed')
             return nil
           end
           confirm_password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
@@ -940,8 +958,7 @@ module Lich
         def self.prompt_for_master_password
           input = read_master_password_line("Enter master password: ")
           if input.nil?
-            puts 'error: Unable to read password from STDIN / terminal'
-            Lich.log 'error: Master password prompt failed - stdin unavailable'
+            report_unread_master_password('Master password prompt failed')
             return nil
           end
           Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
