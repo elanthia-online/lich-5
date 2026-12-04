@@ -495,6 +495,88 @@ RSpec.describe 'do_client command dispatch' do
     end
   end
 
+  describe ';scriptlog <script>' do
+    def debuglog_helper
+      <<~RUBY
+        def logging_script(name, opens: true)
+          s = Object.new
+          s.define_singleton_method(:name) { name }
+          s.define_singleton_method(:debug_log?) { @open == true }
+          s.define_singleton_method(:debug_log_path) { @open ? "/logs/\#{name}/run.log" : nil }
+          s.define_singleton_method(:debug_log_dir) { "/logs/\#{name}" }
+          s.define_singleton_method(:debug_log=) do |v|
+            puts "DEBUG_LOG= \#{v}"
+            @open = v && opens
+          end
+          s
+        end
+      RUBY
+    end
+
+    def debuglog_probe(lines, running: ['bigshot'], hidden: [], opens: true)
+      probe(<<~RUBY)
+        #{debuglog_helper}
+        running = #{running.inspect}.map { |n| logging_script(n, opens: #{opens}) }
+        hidden = #{hidden.inspect}.map { |n| logging_script(n, opens: #{opens}) }
+        Script.define_singleton_method(:running) { running }
+        Script.define_singleton_method(:hidden) { hidden }
+        #{lines.map { |l| "do_client(#{l.inspect})" }.join("\n")}
+      RUBY
+    end
+
+    it 'turns a running script\'s debug log on and off, with on/off and true/false' do
+      out = debuglog_probe([';scriptlog bigshot on', ';scriptlog bigshot off', ';scriptlog bigshot true', ';scriptlog bigshot FALSE'])
+      expect(out.scan('DEBUG_LOG= true').length).to eq(2)
+      expect(out.scan('DEBUG_LOG= false').length).to eq(2)
+      expect(out).to include('R:--- Lich: debug log on for bigshot: /logs/bigshot/run.log')
+      expect(out).to include('R:--- Lich: debug log off for bigshot: /logs/bigshot/run.log')
+    end
+
+    it 'reports the state with no on/off' do
+      out = debuglog_probe([';scriptlog bigshot', ';scriptlog bigshot on', ';scriptlog bigshot'])
+      expect(out).to include('R:--- Lich: bigshot has no debug log open; its logs go to /logs/bigshot')
+      expect(out).to include('R:--- Lich: bigshot is logging to /logs/bigshot/run.log')
+    end
+
+    it 'finds a script by prefix, and a hidden one' do
+      out = debuglog_probe([';scriptlog big on', ';scriptlog quiet on'], hidden: ['quietscript'])
+      expect(out).to include('R:--- Lich: debug log on for bigshot: /logs/bigshot/run.log')
+      expect(out).to include('R:--- Lich: debug log on for quietscript: /logs/quietscript/run.log')
+    end
+
+    it 'says so when the script is not running, or the log could not open, or it had none' do
+      out = debuglog_probe([';scriptlog eloot on'])
+      expect(out).to include('R:--- Lich: eloot does not appear to be running!')
+      out = debuglog_probe([';scriptlog bigshot on'], opens: false)
+      expect(out).to include('R:--- Lich: could not open a debug log for bigshot; see the Lich log')
+      out = debuglog_probe([';scriptlog bigshot off'])
+      expect(out).to include('R:--- Lich: bigshot had no debug log open')
+    end
+
+    it 'shows usage for a bare ;scriptlog instead of starting a script' do
+      out = debuglog_probe([';scriptlog'])
+      expect(out).to include('R:--- Lich: usage: ;scriptlog <script name> [on|off]')
+      expect(out).not_to include('DEBUG_LOG=')
+    end
+
+    it 'rejects a state other than on/off/true/false without touching the script' do
+      out = debuglog_probe([';scriptlog bigshot maybe'])
+      expect(out).to include('R:--- Lich: usage: ;scriptlog <script name> [on|off]')
+      expect(out).not_to include('DEBUG_LOG=')
+    end
+
+    it "leaves ;debuglog and ;debuglogs to Lich's own retention command" do
+      out = probe(<<~RUBY)
+        Lich.define_singleton_method(:max_debug_logs) { @l || 0 }
+        Lich.define_singleton_method(:max_debug_logs=) { |v| @l = v }
+        do_client(';debuglog 25')
+        do_client(';debuglogs bigshot')
+      RUBY
+      expect(out).to include('R:--- Lich: debug log retention set to 25 files')
+      expect(out).to include('R:--- Lich: invalid argument. Usage: ;debuglogs [number]')
+    end
+  end
+
   describe 'lich5-update' do
     it 'passes arguments through and defaults to --help with none' do
       out = probe(<<~RUBY)
