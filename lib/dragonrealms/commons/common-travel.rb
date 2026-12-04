@@ -246,6 +246,13 @@ module Lich
       #   +:timeout+ and does not order again, so a slow sale is never paid
       #   for twice.
       #
+      # Each ORDER pays, so it goes through bput's +no_resend+ option: a
+      # type-ahead, +...wait+ or stun line (which may answer another
+      # script's command) is only read, never answered with a second ORDER.
+      # When the game refuses this ORDER itself that way, the result is
+      # +:timeout+ (or a fresh search if the NPC left), and nothing is
+      # bought.
+      #
       # Like {.order_item_result} it returns +:hands_full+ without searching
       # when both hands hold something, and matches
       # {ORDER_HANDS_FULL_PATTERN} on the ORDER.
@@ -285,7 +292,7 @@ module Lich
             return :not_found
           end
 
-          case DRC.bput("order #{item_number} from #{npc}", ORDER_FROM_NPC_SUCCESS_PATTERN, ORDER_FROM_NPC_NO_COINS_PATTERN, ORDER_HANDS_FULL_PATTERN).to_s
+          case DRC.bput("order #{item_number} from #{npc}", { 'no_resend' => true }, ORDER_FROM_NPC_SUCCESS_PATTERN, ORDER_FROM_NPC_NO_COINS_PATTERN, ORDER_HANDS_FULL_PATTERN).to_s
           when ORDER_FROM_NPC_SUCCESS_PATTERN then return :bought
           when ORDER_FROM_NPC_NO_COINS_PATTERN then return :no_coins
           when ORDER_HANDS_FULL_PATTERN then return :hands_full

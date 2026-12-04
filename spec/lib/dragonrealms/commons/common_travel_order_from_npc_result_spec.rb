@@ -159,9 +159,23 @@ RSpec.describe 'DRCT.order_from_npc_result' do
       expect(result).to eq(:hands_full)
     end
 
-    it 'is not fooled by the sale quoted in speech' do
+    it 'is not fooled by the refusal quoted in speech' do
       game(["Mahtra says, \"#{no_coins}\"", sold])
       expect(result).to eq(:bought)
+    end
+
+    # Each ORDER pays, so a refusal line (perhaps answering another script's
+    # command) must not make bput send it again (mrhoribu, lich-5#2537).
+    [
+      'Sorry, you may only type ahead 1 command.',
+      '...wait 2 seconds.',
+      'You are still stunned.'
+    ].each do |refusal|
+      it "sends the ORDER once when '#{refusal}' comes before the sale" do
+        game([refusal, sold], [sold])
+        expect(result).to eq(:bought)
+        expect(sent).to eq(['order 103 from theurgist'])
+      end
     end
 
     it 'sends the menu number as given, Integer or String' do
@@ -179,6 +193,12 @@ RSpec.describe 'DRCT.order_from_npc_result' do
         expect(result).to eq(:timeout)
         expect(sent).to eq(['order 103 from theurgist'])
         expect(finds.size).to eq(1)
+      end
+
+      it 'returns :timeout with one ORDER when the game refuses it with a type-ahead line' do
+        game(['Sorry, you may only type ahead 1 command.'])
+        expect(result).to eq(:timeout)
+        expect(sent).to eq(['order 103 from theurgist'])
       end
 
       it 'searches again and orders when the NPC walked off during the order' do
