@@ -3116,6 +3116,11 @@ module Lich
       # passes to {#debug_msg}. Turning it off flushes and closes the file.
       # Idempotent in both directions.
       #
+      # It does not have to be called by the script itself: any running
+      # script's log can be switched on from outside it, which is what
+      # +;scriptlog <script> on|off+ does, so a user can be asked for a
+      # transcript of a script that never calls this.
+      #
       # @param enabled [Boolean] true to open a log, false to close it
       # @return [Object] the value assigned (Ruby setter semantics)
       # @see #debug_msg

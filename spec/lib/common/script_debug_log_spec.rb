@@ -58,7 +58,8 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
 
   after do
     described_class.close_all
-    described_class.retained_runs = nil
+    described_class.retained_files = nil
+    described_class.lines_per_file = nil
     FileUtils.remove_entry(log_root) if File.directory?(log_root)
   end
 
@@ -415,7 +416,7 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
 
   describe 'retention' do
     it 'prunes old runs down to the retained-file limit' do
-      allow(described_class).to receive(:retained_runs).and_return(3)
+      allow(described_class).to receive(:retained_files).and_return(3)
       directory = script_dir('bigshot')
       FileUtils.mkdir_p(directory)
       %w[20200101-000001-000.log 20200101-000002-000.log 20200101-000003-000.log 20200101-000004-000.log].each do |name|
@@ -428,7 +429,7 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
     end
 
     it 'keeps the newest runs and deletes the oldest' do
-      allow(described_class).to receive(:retained_runs).and_return(2)
+      allow(described_class).to receive(:retained_files).and_return(2)
       directory = script_dir('bigshot')
       FileUtils.mkdir_p(directory)
       %w[20200101-000001-000.log 20200101-000009-000.log].each do |name|
@@ -441,20 +442,20 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
       expect(Dir.children(directory)).not_to include('20200101-000001-000.log')
     end
 
-    it 'defaults to DEFAULT_RETAINED_RUNS' do
-      expect(described_class.retained_runs).to eq(Lich::Common::ScriptDebugLog::DEFAULT_RETAINED_RUNS)
+    it 'defaults to DEFAULT_RETAINED_FILES' do
+      expect(described_class.retained_files).to eq(Lich::Common::ScriptDebugLog::DEFAULT_RETAINED_FILES)
     end
 
     it 'honours a process-wide override' do
-      described_class.retained_runs = 5
+      described_class.retained_files = 5
 
-      expect(described_class.retained_runs).to eq(5)
+      expect(described_class.retained_files).to eq(5)
     end
 
     it 'falls back to the default for a nonsense override' do
-      described_class.retained_runs = 0
+      described_class.retained_files = 0
 
-      expect(described_class.retained_runs).to eq(Lich::Common::ScriptDebugLog::DEFAULT_RETAINED_RUNS)
+      expect(described_class.retained_files).to eq(Lich::Common::ScriptDebugLog::DEFAULT_RETAINED_FILES)
     end
 
     it 'does not consult Lich debug log retention, which governs Lich internals' do
@@ -462,11 +463,11 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
 
       build_script('bigshot').debug_log = true
 
-      expect(described_class.retained_runs).to eq(Lich::Common::ScriptDebugLog::DEFAULT_RETAINED_RUNS)
+      expect(described_class.retained_files).to eq(Lich::Common::ScriptDebugLog::DEFAULT_RETAINED_FILES)
     end
 
     it 'prunes same-second collision filenames alongside each other' do
-      allow(described_class).to receive(:retained_runs).and_return(2)
+      allow(described_class).to receive(:retained_files).and_return(2)
       directory = script_dir('bigshot')
       FileUtils.mkdir_p(directory)
       %w[20200101-000001-000.log 20200101-000001-001.log].each do |name|
@@ -479,7 +480,7 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
     end
 
     it 'numbers a same-second run above the runs pruning kept, so it sorts newest' do
-      allow(described_class).to receive(:retained_runs).and_return(2)
+      allow(described_class).to receive(:retained_files).and_return(2)
       allow(Time).to receive(:now).and_return(Time.new(2026, 8, 4, 18, 25, 0))
       script = build_script('bigshot')
       paths = Array.new(3) do
@@ -495,7 +496,7 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
     end
 
     it 'never prunes a file another instance of the script is still writing' do
-      allow(described_class).to receive(:retained_runs).and_return(1)
+      allow(described_class).to receive(:retained_files).and_return(1)
       first = build_script('bigshot')
       first.debug_log = true
       first_path = first.debug_log_path
@@ -509,7 +510,7 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
     end
 
     it 'leaves unrelated files in the directory alone' do
-      allow(described_class).to receive(:retained_runs).and_return(1)
+      allow(described_class).to receive(:retained_files).and_return(1)
       directory = script_dir('bigshot')
       FileUtils.mkdir_p(directory)
       File.write(File.join(directory, 'notes.txt'), 'keep me')
@@ -517,6 +518,75 @@ RSpec.describe 'Lich::Common::ScriptDebugLog' do
       build_script('bigshot').debug_log = true
 
       expect(Dir.children(directory)).to include('notes.txt')
+    end
+  end
+
+  describe 'rolling over to a new file' do
+    def files_in(script_name)
+      Dir.children(script_dir(script_name)).sort.map { |name| File.join(script_dir(script_name), name) }
+    end
+
+    it 'moves on to a new file every lines_per_file lines, each naming the other, losing no line' do
+      described_class.lines_per_file = 5
+      script = build_script('bigshot')
+      script.debug_log = true
+      first_path = script.debug_log_path
+
+      12.times { |i| script.debug_msg("entry #{i}") }
+      script.debug_log = false
+
+      files = files_in('bigshot')
+      expect(files.length).to eq(3)
+      expect(files.first).to eq(first_path)
+      expect(File.readlines(files[0]).last).to include("debug log continued in #{File.basename(files[1])}")
+      expect(File.readlines(files[1]).first).to include("debug log continued from #{File.basename(files[0])} (script: bigshot | part 2)")
+      entries = files.flat_map { |f| File.readlines(f) }.grep(/MSG  entry \d+$/).map { |l| l[/entry \d+/] }
+      expect(entries).to eq(Array.new(12) { |i| "entry #{i}" })
+      expect(File.readlines(files.last).last).to include('debug log closed')
+    end
+
+    it 'counts each line of a multi-line entry toward the limit' do
+      described_class.lines_per_file = 4
+      script = build_script('bigshot')
+      script.debug_log = true # the header is line 1
+
+      script.debug_msg("a\nb\nc") # lines 2-4: this file is full
+      script.debug_msg('d')
+
+      expect(files_in('bigshot').length).to eq(2)
+      expect(File.read(files_in('bigshot').last)).to include('MSG  d')
+    end
+
+    it 'keeps debug_log_path on the file being written' do
+      described_class.lines_per_file = 3
+      script = build_script('bigshot')
+      script.debug_log = true
+
+      5.times { |i| script.debug_msg("entry #{i}") }
+
+      expect(script.debug_log_path).to eq(files_in('bigshot').last)
+      script.debug_msg('latest')
+      expect(File.read(script.debug_log_path)).to include('latest')
+    end
+
+    it 'prunes to retained_files as it rolls over, never the file being written' do
+      described_class.lines_per_file = 3
+      described_class.retained_files = 2
+      script = build_script('bigshot')
+      script.debug_log = true
+
+      20.times { |i| script.debug_msg("entry #{i}") }
+
+      files = files_in('bigshot')
+      expect(files.length).to eq(2)
+      expect(files.last).to eq(script.debug_log_path)
+      expect(File.read(files.last)).to include('entry 19')
+    end
+
+    it 'defaults to DEFAULT_LINES_PER_FILE and falls back to it for nonsense' do
+      expect(described_class.lines_per_file).to eq(100_000)
+      described_class.lines_per_file = 0
+      expect(described_class.lines_per_file).to eq(Lich::Common::ScriptDebugLog::DEFAULT_LINES_PER_FILE)
     end
   end
 

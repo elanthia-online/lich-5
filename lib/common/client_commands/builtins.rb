@@ -382,6 +382,60 @@ module Lich
           respond "--- Lich: could not read display settings: #{e.message}"
         end
 
+        # ---- script debug logs ------------------------------------------
+
+        # ;scriptlog <script> [on|off|true|false]: a running script's own debug
+        # log (Script#debug_log=), whether or not the script uses that API
+        # itself, so a user can be asked for a transcript of any script. With
+        # no state it reports whether one is open. Not ;debuglog: that word is
+        # ;debuglogs, Lich's own debug log retention. Name resolution is the
+        # ;kill <name> order: exact, then prefix, each running before hidden.
+        command(/^scriptlog\s+(?<name>\S+)(?:\s+(?<state>\S+))?\s*$/i) do |m|
+          state = m[:state]&.downcase
+          unless state.nil? || %w[on off true false].include?(state)
+            respond "--- Lich: usage: #{$clean_lich_char}scriptlog <script name> [on|off]"
+            next
+          end
+          target = m[:name]
+          script = Script.running.find { |s| s.name == target } ||
+                   Script.hidden.find { |s| s.name == target }
+          if script.nil?
+            prefix = user_regexp(target, prefix: '^', options: Regexp::IGNORECASE) or next
+            script = Script.running.find { |s| s.name =~ prefix } ||
+                     Script.hidden.find { |s| s.name =~ prefix }
+          end
+          if script.nil?
+            respond "--- Lich: #{target} does not appear to be running! " \
+                    "Use '#{$clean_lich_char}list' or '#{$clean_lich_char}listall' to see what's active."
+          elsif state.nil?
+            if script.debug_log?
+              respond "--- Lich: #{script.name} is logging to #{script.debug_log_path}"
+            else
+              respond "--- Lich: #{script.name} has no debug log open; its logs go to #{script.debug_log_dir}"
+            end
+          elsif %w[on true].include?(state)
+            script.debug_log = true
+            if script.debug_log?
+              respond "--- Lich: debug log on for #{script.name}: #{script.debug_log_path}"
+            else
+              respond "--- Lich: could not open a debug log for #{script.name}; see the Lich log"
+            end
+          else
+            path = script.debug_log_path
+            script.debug_log = false
+            if path
+              respond "--- Lich: debug log off for #{script.name}: #{path}"
+            else
+              respond "--- Lich: #{script.name} had no debug log open"
+            end
+          end
+        end
+
+        # Bare ;scriptlog: usage, rather than trying to start a script by that name.
+        command(/^scriptlog$/i) do
+          respond "--- Lich: usage: #{$clean_lich_char}scriptlog <script name> [on|off]"
+        end
+
         # ---- debug logs -------------------------------------------------
 
         # These three MUST keep this order: numeric form, then exact bare form,

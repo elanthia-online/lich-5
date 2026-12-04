@@ -20,12 +20,16 @@ module Lich
     # twice.
     #
     # Files land at:
-    #   LOG_DIR/debug/<game>-<character>/<script>/<YYYYmmdd-HHMMSS>.log
+    #   LOG_DIR/debug/<game>-<character>/<script>/<YYYYmmdd-HHMMSS>-<NNN>.log
     #
-    # One file per run, so runs are never concatenated. Old files are pruned on
-    # open to {DEFAULT_RETAINED_RUNS}. Retention here is script-level and
-    # self-contained: Lich's own debug logging and its retention preference are
-    # a separate concern and are not involved.
+    # Each run starts a new file, so runs are never concatenated, and a run
+    # moves on to a new file every {lines_per_file} lines (100,000 by default,
+    # about an hour of a hunt's raw XML, about 23 MB), with a line at the end of
+    # one file and the start of the next naming the other. Old files are pruned
+    # whenever a file is opened, to {retained_files} per script directory, so a
+    # directory is bounded by lines as well as by count. Retention here is
+    # script-level and self-contained: Lich's own debug logging and its
+    # retention preference are a separate concern and are not involved.
     #
     # There is deliberately no writer thread. Writes go to a buffered append
     # handle, which makes the common case a userspace copy rather than a
@@ -72,10 +76,17 @@ module Lich
       # typed command (see main.rb's client thread); dropped from +YOU+ lines.
       CLIENT_COMMAND_PREFIX = '<c>'
 
-      # Per-run files kept per script directory, unless overridden via
-      # ScriptDebugLog.retained_runs=. Script-level retention only; Lich's own
+      # Files kept per script directory, unless overridden via
+      # ScriptDebugLog.retained_files=. Script-level retention only; Lich's own
       # debug log retention is a separate concern and is not consulted.
-      DEFAULT_RETAINED_RUNS = 50
+      DEFAULT_RETAINED_FILES = 50
+
+      # Lines written to one file before the run moves on to a new one, unless
+      # overridden via ScriptDebugLog.lines_per_file=. Raw XML runs about
+      # 90,000 lines an hour of hunting at about 230 bytes a line (stamp and tag
+      # included), so a file is about an hour and about 23 MB, and a script
+      # directory at {DEFAULT_RETAINED_FILES} tops out near 1.2 GB.
+      DEFAULT_LINES_PER_FILE = 100_000
 
       # Keyed by identity: the registry is scoped to specific live Script
       # objects, and compare_by_identity says so without hashing object_ids.
@@ -193,25 +204,44 @@ module Lich
           __directory_for(script.name.to_s)
         end
 
-        # Number of per-run files to keep per script directory.
+        # Number of files to keep per script directory, counting every file of
+        # every run (a long run spans several, see {lines_per_file}).
         #
         # Deliberately independent of Lich's own debug log retention: that
         # setting governs Lich's internal/API logging, and a user tuning it
         # should not silently change how many script transcripts are kept.
         #
         # @return [Integer]
-        def retained_runs
-          limit = (@retained_runs || DEFAULT_RETAINED_RUNS).to_i
-          limit > 0 ? limit : DEFAULT_RETAINED_RUNS
+        def retained_files
+          limit = (@retained_files || DEFAULT_RETAINED_FILES).to_i
+          limit > 0 ? limit : DEFAULT_RETAINED_FILES
         end
 
-        # Overrides how many per-run files to keep per script directory, for the
-        # life of this process. Not persisted; nil restores {DEFAULT_RETAINED_RUNS}.
+        # Overrides how many files to keep per script directory, for the life
+        # of this process. Not persisted; nil restores {DEFAULT_RETAINED_FILES}.
         #
-        # @param limit [Integer, nil] runs to keep, or nil for the default
+        # @param limit [Integer, nil] files to keep, or nil for the default
         # @return [Integer, nil] the value assigned (Ruby setter semantics)
-        def retained_runs=(limit)
-          @retained_runs = limit.nil? ? nil : limit.to_i
+        def retained_files=(limit)
+          @retained_files = limit.nil? ? nil : limit.to_i
+        end
+
+        # Lines written to one file before a run moves on to a new one.
+        #
+        # @return [Integer]
+        def lines_per_file
+          limit = (@lines_per_file || DEFAULT_LINES_PER_FILE).to_i
+          limit > 0 ? limit : DEFAULT_LINES_PER_FILE
+        end
+
+        # Overrides {lines_per_file} for the life of this process. Not
+        # persisted; nil restores {DEFAULT_LINES_PER_FILE}. Takes effect at
+        # each open writer's next line.
+        #
+        # @param limit [Integer, nil] lines per file, or nil for the default
+        # @return [Integer, nil] the value assigned (Ruby setter semantics)
+        def lines_per_file=(limit)
+          @lines_per_file = limit.nil? ? nil : limit.to_i
         end
 
         # Rebuilds the lock-free read snapshot. Caller must hold the mutex.
@@ -258,6 +288,8 @@ module Lich
         @script_name = script.name.to_s
         @mutex = Mutex.new
         @pending = 0
+        @lines = 0
+        @part = 1
         @last_flush = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
         directory = self.class.__send__(:__directory_for, @script_name)
@@ -294,7 +326,11 @@ module Lich
         @mutex.synchronize do
           next if @io.nil?
 
+          # Before the write, not after: a run that stops right at the limit
+          # leaves no new file holding only its "continued from" line.
+          __rollover if @lines >= self.class.lines_per_file
           @io.puts(entry)
+          @lines += entry.count("\n") + 1
           @pending += 1
           if channel == :message || channel == :upstream || text.include?(FLUSH_ON)
             @io.flush
@@ -393,6 +429,38 @@ module Lich
         nil
       end
 
+      # Moves the run on to a new file once this one holds {lines_per_file}
+      # lines, just before the next line is written. The new file is opened first, so each file can name the other:
+      # the old one ends with "continued in <next>", and the new one starts
+      # with "continued from <previous>". Then the directory is pruned with no
+      # room reserved, since the new file already counts. Caller must hold the
+      # mutex.
+      #
+      # @return [void]
+      def __rollover
+        old_path = @path
+        directory = File.dirname(old_path)
+        new_path, new_io = self.class.__send__(:__open_unique_file, directory)
+        @io.puts("#{__stamp} #{CHANNELS[:message]} debug log continued in #{File.basename(new_path)}")
+        @io.close
+        @path = new_path
+        @io = new_io
+        @part += 1
+        self.class.__send__(:__prune, directory, reserve: 0)
+        @io.puts("#{__stamp} #{CHANNELS[:message]} debug log continued from #{File.basename(old_path)} " \
+                 "(script: #{@script_name} | part #{@part})")
+        @io.flush
+        @lines = 1
+        @pending = 0
+        @last_flush = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        nil
+      end
+
+      # @return [String] the bracketed timestamp every line starts with
+      def __stamp
+        "[#{Time.now.strftime('%Y-%m-%d %H:%M:%S.%L')}]"
+      end
+
       # Closes the handle after a write failure so one bad file cannot spam the
       # game stream on every subsequent line.
       #
@@ -435,18 +503,21 @@ module Lich
           segment.empty? ? 'unknown' : segment
         end
 
-        # Keeps the newest {retained_runs} logs in +directory+. Filenames sort
-        # newest-last lexicographically -- see {RUN_FILENAME_PATTERN}.
+        # Keeps the newest {retained_files} logs in +directory+, less +reserve+
+        # for files about to be opened. Filenames sort newest-last
+        # lexicographically -- see {RUN_FILENAME_PATTERN}. A file a registered
+        # writer has open is never deleted.
         #
         # @param directory [String]
+        # @param reserve [Integer] room to leave for files not yet created
         # @return [void]
-        def __prune(directory)
-          limit = retained_runs
+        def __prune(directory, reserve: 1)
+          keep = [retained_files - reserve, 0].max
           open_names = __open_paths.select { |path| File.dirname(path) == directory }.map { |path| File.basename(path) }
           existing = Dir.children(directory).select { |name| name.match?(RUN_FILENAME_PATTERN) }
-          return if existing.length < limit
+          return if existing.length <= keep
 
-          (existing.sort.reverse[(limit - 1)..-1].to_a - open_names).each do |name|
+          (existing.sort.reverse[keep..-1].to_a - open_names).each do |name|
             File.delete(File.join(directory, name))
           rescue StandardError
             nil
