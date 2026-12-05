@@ -1,5 +1,25 @@
 # Changelog
 
+## [5.26.0](https://github.com/elanthia-online/lich-5/compare/v5.25.1...v5.26.0) (2026-12-05)
+
+
+### Features
+
+* **all:** add --bypass-gemcheck and LICH_BYPASS_GEMCHECK to skip the gem check ([#2514](https://github.com/elanthia-online/lich-5/issues/2514)) ([8785db7](https://github.com/elanthia-online/lich-5/commit/8785db76aa977421c5ecddba05017acad91cd4cb))
+* **all:** refuse passwords on the command line ([#2536](https://github.com/elanthia-online/lich-5/issues/2536)) ([d11caf1](https://github.com/elanthia-online/lich-5/commit/d11caf11368650db9a8920fdeacbeb95e4611aeb))
+* **dr:** add DRCT.order_from_npc_result for wandering NPCs ([#2537](https://github.com/elanthia-online/lich-5/issues/2537)) ([818ec9a](https://github.com/elanthia-online/lich-5/commit/818ec9a38609e2e9ac502c825f64a09b28359e38))
+* **dr:** common-items.rb - wear/remove replies from the player's gear entries ([#2397](https://github.com/elanthia-online/lich-5/issues/2397)) ([3612368](https://github.com/elanthia-online/lich-5/commit/36123685af78e662aed804ad6225bda13c35f3f7))
+* **dr:** share the private forge rental protocol in DRCC ([#2534](https://github.com/elanthia-online/lich-5/issues/2534)) ([c7494bb](https://github.com/elanthia-online/lich-5/commit/c7494bb428083249b2719e8896025fecfe8c76b4))
+
+
+### Bug Fixes
+
+* **all:** add PipeIO#flush so spawn works in --pipe mode ([#2530](https://github.com/elanthia-online/lich-5/issues/2530)) ([69a4221](https://github.com/elanthia-online/lich-5/commit/69a4221c2cb21ba649996a6f73bbda13d16af1b5))
+* **all:** leave gem copies outside the Ruby runtime in place during repair ([#2524](https://github.com/elanthia-online/lich-5/issues/2524)) ([7c8d706](https://github.com/elanthia-online/lich-5/commit/7c8d70607cbaca0acff23cfaa40913fd70ad8f1b))
+* **dr:** ADJUST the held tongs by id in get_adjust_tongs? ([#2532](https://github.com/elanthia-online/lich-5/issues/2532)) ([e1682af](https://github.com/elanthia-online/lich-5/commit/e1682aff7486d0ac6cabe7d48d1e7127f8093fbf))
+* **dr:** check the bank balance after a deposit-all ([#2526](https://github.com/elanthia-online/lich-5/issues/2526)) ([7ed0593](https://github.com/elanthia-online/lich-5/commit/7ed059373bcb696f2c712234ab25fb222ca4b097))
+* **dr:** common-items.rb - DRCI.remove_item? recognises yanking a sling off a belt ([#2396](https://github.com/elanthia-online/lich-5/issues/2396)) ([b6bc15f](https://github.com/elanthia-online/lich-5/commit/b6bc15f926f4eb07e46a25b74c718a4713be0204))
+
 ## [5.25.1](https://github.com/elanthia-online/lich-5/compare/v5.25.0...v5.25.1) (2026-12-02)
 
 
