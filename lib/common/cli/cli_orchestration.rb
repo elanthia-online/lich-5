@@ -9,7 +9,6 @@ require_relative 'cli_encryption_mode_change'
 require_relative '../authentication/cli'
 require_relative '../authentication/login_helpers'
 require_relative '../authentication/web_login'
-require_relative '../gui/game_selection'
 require_relative 'cli_option_validator'
 
 module Lich
@@ -311,7 +310,7 @@ module Lich
           end
 
           # For enhanced mode, prompt for master password and store in keychain before conversion
-          # This way migrate_from_legacy will find it in keychain and not try to show GUI dialog
+          # so migrate_from_legacy finds it in the keychain
           if encryption_mode_str == 'enhanced'
             require_relative '../gui/master_password_manager'
             master_password = if ARGV.include?(PASSWORD_STDIN_FLAG)

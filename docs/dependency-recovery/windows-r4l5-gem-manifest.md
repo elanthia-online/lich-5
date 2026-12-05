@@ -126,9 +126,11 @@ or override build is unpromotable, even if its versions happen to match.
 
 The accepted manifest is Windows startup version policy. The static shared
 reader reads selected Gemfile declarations without evaluating plugins or needing
-a shipped lockfile. Default roots always apply; GTK also applies unless the user
-passes `--no-gtk` or `--no-gui`. The build-time non-GTK contract still includes
-the profanity group independently of these launch-time groups.
+a shipped lockfile. Current WebUI startup checks only default runtime roots;
+it does not request GTK recovery. `--no-gui` and its legacy alias `--no-gtk`
+suppress the WebUI launcher, not dependency validation. The build-time non-GTK
+contract still includes the profanity group independently of these launch-time
+groups.
 
 Lich validates every unit in the applicable ABI/platform target before selecting
 required roots and their complete recovery closures. Every selected package's
@@ -241,13 +243,13 @@ compatibility failures and retain maintainer guidance.
 
 `--bypass-gemcheck`, or `LICH_BYPASS_GEMCHECK` set to anything but empty, `0`,
 `false`, `no` or `off`, skips the startup gem check on every platform. It also
-skips the sqlite3 and gtk3 load repairs in `lib/init.rb`. Neither checks, pins
+skips the sqlite3 load repair in `lib/init.rb`. Neither checks, pins
 or repairs gems: normal RubyGems version resolution applies, and a missing gem
 raises its `LoadError` where it is required. The few built-in
 loaders that use `Lich::Util.install_gem_requirements` (for `ffi`, `os` and
 `kramdown`) still install a missing gem. A launch with only the flag still opens
 the GUI launcher. The flag carries over only to sessions Lich starts directly,
-such as those the GTK and WebUI launchers start through `SessionLauncher`; the
+such as those the WebUI launcher starts through `SessionLauncher`; the
 variable reaches them through the environment. A session Saga starts gets
 neither from Lich's command line: Saga builds its own. Set the variable instead,
 which works only if Saga passes its environment to the Lich it starts. Startup prints a warning and records it in
@@ -361,7 +363,7 @@ over the R4L5 cairo, is kept. Standalone packages such as `ox` and `curses`,
 which no other package of their unit depends on, are kept when strictly newer,
 and also at `version` when their package carries the flag.
 
-If a kept self-built gtk3 or sqlite3 then fails to load, the existing
+If a kept self-built sqlite3 then fails to load, the existing
 load-failure repair in `init.rb` installs the R4L5 build and moves the
 self-built copy aside. A copy outside the runtime's gem home is not moved: the
 repair stops and names it (see Recovery transaction). Other native packages
@@ -417,7 +419,7 @@ before on every Lich release.
 - **The Lich debug log** (`temp/debug-*.log`) holds everything noted on a
   start that continues, such as the recommended entry above.
 - A start can stop after GemCheck queued a note and before `init.rb` writes
-  it, for example when activation fails or a later `sqlite3` or `gtk3` load
+  it, for example when activation fails or a later `sqlite3` load
   alerts. The missing-gems entry for that stop then carries the queued notes
   under "Noted earlier in this start", and they are not written again.
 - A start that stops without an alert before `init.rb` writes the notes (an
@@ -491,10 +493,16 @@ recorded Ruby4Lich5 reinstall guidance. The producer's vendored static reader
 must match the selected Lich candidate when building a new contract.
 
 Other platforms retain their existing recovery paths: macOS may consent to
-private non-GTK Bundler recovery, while Linux uses its existing missing-gem
-notice. Neither fetches Windows policy at startup. GTK/headless selection is
-explicit; terminal, `DISPLAY` and cron state do not implicitly select headless
-operation.
+private non-GTK [Bundler recovery](macos-bundler-recovery.md), while Linux uses
+its existing missing-gem notice. Neither fetches Windows policy at startup.
+Neither graphical startup nor the script-local compatibility shim requires
+native GTK. Terminal, `DISPLAY` and cron state do not implicitly select a
+headless launch.
+
+The schema example below retains a historical GTK ZIP unit to illustrate ordered
+native-suite replacement. That recovery mechanism still exists, but the unit is
+not requested by current startup. Example digests are placeholders, not usable
+release checksums or a statement that the listed assets are current.
 
 ```json
 {
@@ -554,8 +562,8 @@ operation.
 }
 ```
 
-The GTK example is abbreviated only for readability. Production must list its
-complete tested closure in dependency order. ZIP package filenames must be at
+The historical GTK example is abbreviated only for readability. An actual native
+suite must list its complete tested closure in dependency order. ZIP package filenames must be at
 the archive root, and `install_order` must name every package exactly once.
 
 Lich extracts ZIP bundles in-process with Zlib (`Lich::Archive.extract_zip`) and starts
