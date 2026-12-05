@@ -24,7 +24,7 @@ on:
         required: true
         default: "main"
       prs:
-        description: "Comma-separated PR numbers (e.g., 12,27,43)"
+        description: "Comma-separated PR numbers (e.g., 12,27,43); list stacked PRs parent first"
         required: true
       mode:
         description: "auto | merged | head"

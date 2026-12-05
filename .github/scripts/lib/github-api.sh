@@ -60,6 +60,16 @@ pr_head_sha() {
   pr_field "$1" "head.sha"
 }
 
+# Get PR head label ("owner:branch")
+pr_head_label() {
+  pr_field "$1" "head.label"
+}
+
+# Get PR base label ("owner:branch")
+pr_base_label() {
+  pr_field "$1" "base.label"
+}
+
 # Fetch PR head as local branch
 fetch_pr_head() {
   local pr_number="$1" local_branch="$2"
