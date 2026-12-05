@@ -58,59 +58,40 @@ module Lich
           account = CliOptionValidator.require_positional(account, name: 'ACCOUNT', usage: usage)
 
           password_stdin = ARGV.include?(PASSWORD_STDIN_FLAG)
-          new_password = command_line_secret(ARGV[idx + 2], name: 'NEWPASSWORD', after: 'ACCOUNT', command: ARGV[idx],
-                                                            password_stdin: password_stdin, usage: usage)
-          new_password ||= if password_stdin
-                             read_secret_or_exit('New password: ', from_stdin: true, usage: usage)
-                           else
-                             read_confirmed_secret_or_exit('New password: ', 'Confirm new password: ', usage: usage)
-                           end
+          reject_command_line_secret(ARGV[idx + 2], name: 'NEWPASSWORD', usage: usage)
+          new_password = if password_stdin
+                           read_secret_or_exit('New password: ', from_stdin: true, usage: usage)
+                         else
+                           read_confirmed_secret_or_exit('New password: ', 'Confirm new password: ', usage: usage)
+                         end
 
           exit Lich::Common::Authentication::CLIPassword.change_account_password(account, new_password)
         end
 
-        # Returns a secret given on the command line, after warning that the
-        # form is deprecated, or nil when the slot holds no secret.
+        # Exits with an error when the word in a secret's position is a
+        # password given on the command line.
         #
-        # RETIRE in 5.26.0 (POSITIONAL_PASSWORD_REMOVAL): once a command-line
-        # secret is an error, the callers stop reading these slots and this
-        # method goes away with its warning.
-        #
-        # Until then the slot keeps the meaning it has always had: whatever word
-        # is there is the secret, option-shaped or not. The one exception is
-        # --password-stdin, which is new, so no existing command changes meaning.
-        # The warning never includes the secret.
+        # Until 5.26.0 that word was used as the secret, with a deprecation
+        # warning: a password on the command line is saved in shell history
+        # and visible to other users in the process list. It is now refused.
+        # An option-shaped word is left for the option parser, so
+        # `-cap ACCOUNT --password-stdin` and `-aa ACCOUNT --frontend wizard`
+        # read their flags. The error never includes the secret.
         #
         # @param slot [String, nil] the word in the secret's position
-        # @param name [String] the secret's name in the usage text
-        # @param after [String, nil] what the slot follows, when the user may
-        #   have meant the word there as another option
-        # @param command [String] the command flag as typed
-        # @param password_stdin [Boolean] true when --password-stdin was given
-        # @param usage [String] usage text printed with an error
-        # @return [String, nil] the secret, or nil if none was given
-        def self.command_line_secret(slot, name:, command:, password_stdin:, usage:, after: nil)
-          return nil if slot.nil? || slot == PASSWORD_STDIN_FLAG
-
-          if password_stdin
-            $stdout.puts 'error: Give the password either on the command line or with --password-stdin, not both'
-            $stdout.puts usage
-            exit 1
-          end
-          if slot.empty?
-            $stdout.puts 'error: Password cannot be empty'
-            $stdout.puts usage
-            exit 1
-          end
+        # @param name [String] the secret's name in the error
+        # @param usage [String] usage text printed with the error
+        # @return [void]
+        def self.reject_command_line_secret(slot, name:, usage:)
+          return if slot.nil? || slot.start_with?('-')
 
           # On $stdout like every other CLI message: lib/init.rb has already
           # pointed $stderr at the debug log, where the user would never see it.
-          $stdout.puts "warning: Passing #{name} on the command line is deprecated: it is saved in your shell history " \
+          $stdout.puts "error: #{name} on the command line is no longer accepted: it is saved in your shell history " \
                        'and visible to other users in the process list.'
-          $stdout.puts "warning: It will be an error starting with Lich #{POSITIONAL_PASSWORD_REMOVAL}. " \
-                       "Leave #{name} off to be prompted for it, or pipe it in with --password-stdin."
-          $stdout.puts "warning: The word after #{after} was read as #{name}. Put any other option before #{command}." if after
-          slot
+          $stdout.puts "Leave #{name} off to be prompted for it, or pipe it in with --password-stdin."
+          $stdout.puts usage
+          exit 1
         end
 
         # Reads a secret for a command handler, exiting with the usage text
@@ -147,10 +128,6 @@ module Lich
         # Flag that tells a command to read its password from stdin.
         PASSWORD_STDIN_FLAG = '--password-stdin'
 
-        # Release in which a password given on the command line stops being
-        # accepted. Named in the deprecation warnings.
-        POSITIONAL_PASSWORD_REMOVAL = '5.26.0'
-
         def self.handle_add_account
           idx = ARGV.index { |a| a =~ /^--add-account$|^-aa$/ }
           account = ARGV[idx + 1]
@@ -163,52 +140,23 @@ module Lich
           account = CliOptionValidator.require_positional(account, name: 'ACCOUNT', usage: usage)
 
           password_stdin = ARGV.include?(PASSWORD_STDIN_FLAG)
-          positional_password = positional_add_account_password(ARGV, idx)
-          if positional_password && password_stdin
-            $stdout.puts 'error: Give the password either on the command line or with --password-stdin, not both'
-            $stdout.puts usage
-            exit 1
-          end
-          # Refused like an empty prompt or piped line (CLIPassword.read_secret),
-          # so `-aa NAME "$PW"` with PW unset never sends an empty password.
-          if positional_password && positional_password.empty?
-            $stdout.puts 'error: Password cannot be empty'
-            $stdout.puts usage
-            exit 1
-          end
+          reject_command_line_secret(ARGV[idx + 2], name: 'PASSWORD', usage: usage)
 
           # Validated before the password is read and before the legacy conversion
           # below, so a malformed command exits without prompting or writing
-          # entry.yaml. ACCOUNT, and PASSWORD when one was given, are left out of
-          # the search so a password of literally '--frontend' isn't read as the flag.
-          password_slots = positional_password ? 2 : 1
+          # entry.yaml.
           frontend = CliOptionValidator.extract_flag_value(
             '--frontend',
             usage: usage,
-            valid_values: Lich::Common::Authentication::LoginHelpers::VALID_FRONTENDS,
-            argv: ARGV[0..idx] + ARGV.drop(idx + 1 + password_slots)
+            valid_values: Lich::Common::Authentication::LoginHelpers::VALID_FRONTENDS
           )
 
-          if positional_password
-            # On $stdout like every other CLI message: lib/init.rb has already
-            # pointed $stderr at the debug log, where the user would never see it.
-            $stdout.puts 'warning: Passing PASSWORD on the command line is deprecated: it is saved in your shell history ' \
-                         'and visible to other users in the process list.'
-            $stdout.puts "warning: It will be an error starting with Lich #{POSITIONAL_PASSWORD_REMOVAL}. " \
-                         'Leave PASSWORD off to be prompted for it, or pipe it in with --password-stdin.'
-            # `-aa NAME --no-gui` lands here too: the slot after ACCOUNT is read
-            # as PASSWORD whatever it holds. Say so without echoing it.
-            $stdout.puts 'warning: The word right after ACCOUNT was read as PASSWORD. ' \
-                         'Put any other option before --add-account.'
-            password = positional_password
-          else
-            begin
-              password = Lich::Common::Authentication::CLIPassword.read_secret('Password: ', from_stdin: password_stdin)
-            rescue Lich::Common::Authentication::CLIPassword::SecretInputError => e
-              $stdout.puts "error: #{e.message}"
-              $stdout.puts usage
-              exit 1
-            end
+          begin
+            password = Lich::Common::Authentication::CLIPassword.read_secret('Password: ', from_stdin: password_stdin)
+          rescue Lich::Common::Authentication::CLIPassword::SecretInputError => e
+            $stdout.puts "error: #{e.message}"
+            $stdout.puts usage
+            exit 1
           end
 
           # Check if YAML file exists; if not, check for DAT and auto-convert to plaintext
@@ -244,37 +192,6 @@ module Lich
           exit Lich::Common::Authentication::CLIPassword.add_account(
             account, password, frontend, prompt_frontend: !password_stdin
           )
-        end
-
-        # Returns the PASSWORD given on the --add-account command line, or nil
-        # when the user left it off.
-        #
-        # RETIRE in 5.26.0 (POSITIONAL_PASSWORD_REMOVAL): once a command-line
-        # password is an error, ARGV[idx + 2] is never a password and this
-        # method goes away with its ambiguity.
-        #
-        # Until then the slot after ACCOUNT is the password, with two exceptions.
-        # --password-stdin is always the flag; it is new, so no existing
-        # command changes meaning. --frontend is the flag when a value follows it
-        # and no later --frontend exists; reading it as the password there would
-        # leave that value unused. Every other command that parsed fully before
-        # keeps its meaning: `-aa DOUG --frontend` and
-        # `-aa DOUG --frontend --frontend wizard` still use '--frontend' as the
-        # password.
-        #
-        # @param argv [Array<String>] the command line
-        # @param idx [Integer] index of --add-account / -aa in +argv+
-        # @return [String, nil] the positional password, or nil if none was given
-        def self.positional_add_account_password(argv, idx)
-          slot = argv[idx + 2]
-          return nil if slot.nil? || slot == PASSWORD_STDIN_FLAG
-
-          if slot == '--frontend'
-            value = argv[idx + 3]
-            return nil if value && !value.start_with?('-') && !argv.drop(idx + 3).include?('--frontend')
-          end
-
-          slot
         end
 
         def self.handle_refresh_characters
@@ -347,13 +264,9 @@ module Lich
                   'With --password-stdin, reads the current password from the first line of stdin and the new one from the second.'
 
           password_stdin = ARGV.include?(PASSWORD_STDIN_FLAG)
-          old_password = command_line_secret(ARGV[idx + 1], name: 'OLDPASSWORD', after: ARGV[idx], command: ARGV[idx],
-                                                            password_stdin: password_stdin, usage: usage)
+          reject_command_line_secret(ARGV[idx + 1], name: 'OLDPASSWORD', usage: usage)
           new_password = nil
-          if old_password
-            # NEWPASSWORD is only read behind an OLDPASSWORD; the warning above covers both.
-            new_password = ARGV[idx + 2]
-          elsif password_stdin
+          if password_stdin
             old_password = read_secret_or_exit('Current master password: ', from_stdin: true, usage: usage)
             new_password = read_secret_or_exit('New master password: ', from_stdin: true, usage: usage)
           else
@@ -373,9 +286,8 @@ module Lich
                   'Prompts for the master password; with --password-stdin, reads one line from stdin instead.'
 
           password_stdin = ARGV.include?(PASSWORD_STDIN_FLAG)
-          master_password = command_line_secret(ARGV[idx + 1], name: 'PASSWORD', after: ARGV[idx], command: ARGV[idx],
-                                                               password_stdin: password_stdin, usage: usage)
-          master_password ||= read_secret_or_exit('Enter master password: ', from_stdin: true, usage: usage) if password_stdin
+          reject_command_line_secret(ARGV[idx + 1], name: 'PASSWORD', usage: usage)
+          master_password = (read_secret_or_exit('Enter master password: ', from_stdin: true, usage: usage) if password_stdin)
 
           # Left nil, recover_master_password prompts for it.
           exit Lich::Common::Authentication::CLIPassword.recover_master_password(master_password)
@@ -408,7 +320,9 @@ module Lich
                                 Lich::Common::Authentication::CLIPassword.prompt_and_confirm_password('Enter new master password for enhanced encryption')
                               end
             if master_password.nil?
-              puts 'error: Master password creation cancelled'
+              # Without a terminal the prompt has already said to add
+              # --password-stdin; nothing was cancelled.
+              puts 'error: Master password creation cancelled' if Lich::Common::Authentication::CLIPassword.master_password_prompt_available?
               exit 1
             end
 
@@ -469,15 +383,19 @@ module Lich
 
           new_mode = mode_arg.to_sym
 
-          # The deprecated way to supply the new master password for Enhanced mode.
-          password_stdin = ARGV.include?(PASSWORD_STDIN_FLAG)
-          mp_index = ARGV.index('--master-password') || ARGV.index('-mp')
-          master_password = if mp_index
-                              command_line_secret(ARGV[mp_index + 1], name: "#{ARGV[mp_index]} PASSWORD", command: ARGV[idx],
-                                                                      password_stdin: password_stdin, usage: usage)
-                            end
+          # --master-password PASSWORD put the new master password on the
+          # command line. Deprecated until 5.26.0; now refused.
+          mp_flag = ARGV.find { |a| ['--master-password', '-mp'].include?(a) }
+          if mp_flag
+            $stdout.puts "error: #{mp_flag} is no longer accepted: a password on the command line is saved in your " \
+                         'shell history and visible to other users in the process list.'
+            $stdout.puts 'Leave it off to be prompted for the master password, or pipe it in with --password-stdin.'
+            $stdout.puts usage
+            exit 1
+          end
 
-          exit Lich::Common::CLI::EncryptionModeChange.change_mode(new_mode, master_password, password_stdin: password_stdin)
+          password_stdin = ARGV.include?(PASSWORD_STDIN_FLAG)
+          exit Lich::Common::CLI::EncryptionModeChange.change_mode(new_mode, password_stdin: password_stdin)
         end
 
         # Standalone probe of the HTTPS web-login fallback path (see

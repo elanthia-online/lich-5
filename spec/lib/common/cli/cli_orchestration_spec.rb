@@ -77,90 +77,51 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       status
     end
 
-    def expect_deprecation_warning
-      expect($stdout.string).to include('Passing PASSWORD on the command line is deprecated')
-      expect($stdout.string).to include("error starting with Lich #{described_class::POSITIONAL_PASSWORD_REMOVAL}")
+    def expect_command_line_refusal
+      expect($stdout.string).to include('error: PASSWORD on the command line is no longer accepted')
+      expect($stdout.string).to include('--password-stdin')
+      expect(cli_password).not_to have_received(:add_account)
     end
 
-    context 'with the password on the command line (deprecated)' do
+    context 'with a password on the command line (no longer accepted)' do
       # A pipe that would fail the example if anything read the password from it.
       let(:untouched_stdin) { StringIO.new("should-not-be-read\n") }
 
-      it 'passes an explicit valid --frontend through and warns' do
-        expect(run_add_account(['--add-account', 'DOUG', 'secret', '--frontend', 'wizard'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', 'secret', 'wizard', prompt_frontend: true)
-        expect_deprecation_warning
-        expect(untouched_stdin.pos).to eq(0)
-      end
-
-      it 'passes nil when --frontend is omitted' do
-        expect(run_add_account(['-aa', 'DOUG', 'secret'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', 'secret', nil, prompt_frontend: true)
-        expect_deprecation_warning
-      end
-
-      it 'says the word after ACCOUNT was read as PASSWORD when it is an option' do
-        expect(run_add_account(['-aa', 'DOUG', '--no-gui'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', '--no-gui', nil, prompt_frontend: true)
-        expect($stdout.string).to include('The word right after ACCOUNT was read as PASSWORD')
-        expect($stdout.string).to include('Put any other option before --add-account')
-        expect($stdout.string).not_to include('--no-gui')
-      end
-
-      it 'exits 1 without adding the account when PASSWORD is empty' do
-        expect(run_add_account(['-aa', 'DOUG', ''], stdin: untouched_stdin)).to eq(1)
-        expect($stdout.string).to include('error: Password cannot be empty')
-        expect(cli_password).not_to have_received(:add_account)
-        expect(untouched_stdin.pos).to eq(0)
-      end
-
-      it 'never echoes the password in the warning or on stdout' do
-        run_add_account(['-aa', 'DOUG', 'hunter2-unique'], stdin: untouched_stdin)
-
+      it 'exits 1 without reading stdin or adding the account, and never echoes the password' do
+        expect(run_add_account(['-aa', 'DOUG', 'hunter2-unique'], stdin: untouched_stdin)).to eq(1)
+        expect_command_line_refusal
         expect($stdout.string).not_to include('hunter2-unique')
-      end
-
-      it 'accepts a PASSWORD that starts with a dash' do
-        expect(run_add_account(['--add-account', 'DOUG', '-secret'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', '-secret', nil, prompt_frontend: true)
-        expect_deprecation_warning
-      end
-
-      it 'accepts a PASSWORD that is literally --frontend' do
-        expect(run_add_account(['--add-account', 'DOUG', '--frontend'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', '--frontend', nil, prompt_frontend: true)
-        expect_deprecation_warning
-      end
-
-      it 'reads --frontend after a PASSWORD that is literally --frontend' do
-        expect(run_add_account(['--add-account', 'DOUG', '--frontend', '--frontend', 'wizard'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', '--frontend', 'wizard', prompt_frontend: true)
-      end
-
-      it 'keeps --frontend as the PASSWORD when a later --frontend supplies the frontend' do
-        expect(run_add_account(['-aa', 'DOUG', '--frontend', 'wizard', '--frontend', 'avalon'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', '--frontend', 'avalon', prompt_frontend: true)
-      end
-
-      it 'reads a PASSWORD of literally --frontend when the next word is a flag' do
-        expect(run_add_account(['-aa', 'DOUG', '--frontend', '-x'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', '--frontend', nil, prompt_frontend: true)
-      end
-
-      it 'reads --frontend given before the command' do
-        expect(run_add_account(['--frontend', 'wizard', '--add-account', 'DOUG', 'secret'], stdin: untouched_stdin)).to eq(0)
-        expect(cli_password).to have_received(:add_account).with('DOUG', 'secret', 'wizard', prompt_frontend: true)
-      end
-
-      it 'exits 1 without reading stdin or adding the account when --password-stdin is also given' do
-        expect(run_add_account(['-aa', 'DOUG', 'secret', '--password-stdin'], stdin: untouched_stdin)).to eq(1)
-        expect($stdout.string).to include('not both')
         expect(untouched_stdin.pos).to eq(0)
-        expect(cli_password).not_to have_received(:add_account)
       end
 
-      it 'treats --frontend followed by --password-stdin as a password plus the flag, and rejects the pair' do
-        expect(run_add_account(['-aa', 'DOUG', '--frontend', '--password-stdin'], stdin: untouched_stdin)).to eq(1)
+      it 'refuses it before an explicit --frontend' do
+        expect(run_add_account(['--add-account', 'DOUG', 'secret', '--frontend', 'wizard'], stdin: untouched_stdin)).to eq(1)
+        expect_command_line_refusal
+      end
+
+      it 'refuses it after --frontend given before the command' do
+        expect(run_add_account(['--frontend', 'wizard', '--add-account', 'DOUG', 'secret'], stdin: untouched_stdin)).to eq(1)
+        expect_command_line_refusal
+      end
+
+      it 'refuses an empty PASSWORD, so an unset shell variable never reaches the server' do
+        expect(run_add_account(['-aa', 'DOUG', ''], stdin: untouched_stdin)).to eq(1)
+        expect_command_line_refusal
+      end
+
+      it 'refuses it alongside --password-stdin without reading stdin' do
+        expect(run_add_account(['-aa', 'DOUG', 'secret', '--password-stdin'], stdin: untouched_stdin)).to eq(1)
+        expect_command_line_refusal
+        expect(untouched_stdin.pos).to eq(0)
+      end
+
+      it 'reads --frontend right after ACCOUNT as the flag, so a missing value is an error before any prompt' do
+        tty = terminal.new('typed')
+
+        expect(run_add_account(['-aa', 'DOUG', '--frontend'], stdin: tty)).to eq(1)
+        expect($stdout.string).to include('error: --frontend requires a value')
+        expect($stdout.string).not_to include('no longer accepted')
+        expect(tty.prompts).to be_empty
         expect(cli_password).not_to have_received(:add_account)
       end
     end
@@ -266,10 +227,24 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       end
     end
 
-    it 'exits 1 without converting legacy entries or adding the account when --frontend is invalid' do
+    it 'exits 1 without reading the password, converting legacy entries or adding the account when --frontend is invalid' do
       allow(Lich::Common::CLI::CLIConversion).to receive(:conversion_needed?).and_return(true)
+      pipe = StringIO.new("piped-secret\n")
 
-      expect(run_add_account(['--add-account', 'DOUG', 'secret', '--frontend', 'bogus'], stdin: StringIO.new)).to eq(1)
+      expect(run_add_account(['--add-account', 'DOUG', '--frontend', 'bogus', '--password-stdin'], stdin: pipe)).to eq(1)
+      expect($stdout.string).to include('error: Invalid value for --frontend: bogus')
+      expect(pipe.pos).to eq(0)
+      expect(Lich::Common::CLI::CLIConversion).not_to have_received(:convert)
+      expect(cli_password).not_to have_received(:add_account)
+    end
+
+    it 'exits 1 without reading the password, converting legacy entries or adding the account when --frontend has no value' do
+      allow(Lich::Common::CLI::CLIConversion).to receive(:conversion_needed?).and_return(true)
+      pipe = StringIO.new("piped-secret\n")
+
+      expect(run_add_account(['--add-account', 'DOUG', '--frontend', '--password-stdin'], stdin: pipe)).to eq(1)
+      expect($stdout.string).to include('error: --frontend requires a value')
+      expect(pipe.pos).to eq(0)
       expect(Lich::Common::CLI::CLIConversion).not_to have_received(:convert)
       expect(cli_password).not_to have_received(:add_account)
     end
@@ -282,28 +257,6 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
     it 'exits 1 when ACCOUNT is missing' do
       expect(run_add_account(['-aa'], stdin: StringIO.new)).to eq(1)
       expect(cli_password).not_to have_received(:add_account)
-    end
-  end
-
-  describe 'POSITIONAL_PASSWORD_REMOVAL' do
-    # Release tripwire: the deprecation warning tells users the positional
-    # password stops working in this release. Read from lib/version.rb, the
-    # file release-please bumps, so the release PR for that version (or one of
-    # its prereleases) fails here until the removal has landed or the date
-    # has been moved on purpose.
-    it 'is later than the Lich version being built' do
-      version_file = File.expand_path('../../../../lib/version.rb', __dir__)
-      lich_version = File.read(version_file)[/^LICH_VERSION = '([^']+)'/, 1]
-      removal = described_class::POSITIONAL_PASSWORD_REMOVAL
-
-      message = "Lich #{lich_version} reaches POSITIONAL_PASSWORD_REMOVAL (#{removal}): retire every site marked " \
-                "\"RETIRE in #{removal}\". Make a password on the --add-account command line an error and retire " \
-                'positional_add_account_password; make a password on the command line of the other password ' \
-                'commands an error and retire command_line_secret; and stop reading an unflagged master-password ' \
-                'pipe in CLIPassword.read_master_password_line (UNFLAGGED_PIPE_REMOVAL). Or move the constants ' \
-                'to a later release and update the warnings'
-
-      expect(Gem::Version.new(lich_version).release).to be < Gem::Version.new(removal), message
     end
   end
 
@@ -553,16 +506,9 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       status
     end
 
-    def expect_deprecation_warning(name)
-      expect($stdout.string).to include("Passing #{name} on the command line is deprecated")
-      expect($stdout.string).to include("error starting with Lich #{described_class::POSITIONAL_PASSWORD_REMOVAL}")
-    end
-  end
-
-  describe 'the release that ends the deprecated password forms' do
-    it 'is the same for command-line passwords and unflagged piped master passwords' do
-      expect(Lich::Common::Authentication::CLIPassword::UNFLAGGED_PIPE_REMOVAL)
-        .to eq(described_class::POSITIONAL_PASSWORD_REMOVAL)
+    def expect_command_line_refusal(name)
+      expect($stdout.string).to include("error: #{name} on the command line is no longer accepted")
+      expect($stdout.string).to include('--password-stdin')
     end
   end
 
@@ -633,27 +579,29 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       end
     end
 
-    context 'with the password on the command line (deprecated)' do
-      it 'still passes it through, warns, and never echoes it' do
-        expect(run_handler(:handle_change_account_password, ['-cap', 'DOUG', 's3cret-value'], stdin: StringIO.new)).to eq(0)
-        expect(cli_password).to have_received(:change_account_password).with('DOUG', 's3cret-value')
-        expect_deprecation_warning('NEWPASSWORD')
-        expect($stdout.string).to include('The word after ACCOUNT was read as NEWPASSWORD. Put any other option before -cap.')
+    context 'with a password on the command line (no longer accepted)' do
+      it 'exits 1 without reading stdin or changing anything, and never echoes it' do
+        pipe = StringIO.new("piped\n")
+
+        expect(run_handler(:handle_change_account_password, ['-cap', 'DOUG', 's3cret-value'], stdin: pipe)).to eq(1)
+        expect_command_line_refusal('NEWPASSWORD')
         expect($stdout.string).not_to include('s3cret-value')
+        expect(pipe.pos).to eq(0)
+        expect(cli_password).not_to have_received(:change_account_password)
       end
 
-      it 'exits 1 without reading stdin when --password-stdin is also given' do
+      it 'refuses it alongside --password-stdin without reading stdin' do
         pipe = StringIO.new("piped\n")
 
         expect(run_handler(:handle_change_account_password, ['-cap', 'DOUG', 'secret', '--password-stdin'], stdin: pipe)).to eq(1)
+        expect_command_line_refusal('NEWPASSWORD')
         expect(pipe.pos).to eq(0)
-        expect($stdout.string).to include('not both')
         expect(cli_password).not_to have_received(:change_account_password)
       end
 
       it 'refuses an empty password' do
         expect(run_handler(:handle_change_account_password, ['-cap', 'DOUG', ''], stdin: StringIO.new)).to eq(1)
-        expect($stdout.string).to include('Password cannot be empty')
+        expect_command_line_refusal('NEWPASSWORD')
         expect(cli_password).not_to have_received(:change_account_password)
       end
     end
@@ -724,26 +672,22 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       end
     end
 
-    context 'with passwords on the command line (deprecated)' do
-      it 'passes both OLDPASSWORD and NEWPASSWORD through and warns without echoing either' do
-        expect(run_handler(:handle_change_master_password, ['--change-master-password', 'oldpass', 'newpass'], stdin: StringIO.new)).to eq(0)
-        expect(cli_password).to have_received(:change_master_password).with('oldpass', 'newpass')
-        expect_deprecation_warning('OLDPASSWORD')
-        expect($stdout.string).to include('The word after --change-master-password was read as OLDPASSWORD.')
-        expect($stdout.string).not_to include('oldpass', 'newpass')
-      end
-
-      it 'passes nil for NEWPASSWORD when omitted' do
-        expect(run_handler(:handle_change_master_password, ['-cmp', 'oldpass'], stdin: StringIO.new)).to eq(0)
-        expect(cli_password).to have_received(:change_master_password).with('oldpass', nil)
-      end
-
-      it 'exits 1 without reading stdin when --password-stdin is also given' do
+    context 'with passwords on the command line (no longer accepted)' do
+      it 'exits 1 without reading stdin or changing anything, and never echoes either password' do
         pipe = StringIO.new("a\nb\n")
 
-        expect(run_handler(:handle_change_master_password, ['-cmp', 'oldpass', '--password-stdin'], stdin: pipe)).to eq(1)
+        expect(run_handler(:handle_change_master_password, ['--change-master-password', 'oldpass', 'newpass'], stdin: pipe)).to eq(1)
+        expect_command_line_refusal('OLDPASSWORD')
+        expect($stdout.string).not_to include('oldpass', 'newpass')
         expect(pipe.pos).to eq(0)
-        expect($stdout.string).to include('not both')
+        expect(cli_password).not_to have_received(:change_master_password)
+      end
+
+      it 'refuses OLDPASSWORD alone, and alongside --password-stdin' do
+        [['-cmp', 'oldpass'], ['-cmp', 'oldpass', '--password-stdin']].each do |argv|
+          expect(run_handler(:handle_change_master_password, argv, stdin: StringIO.new("a\nb\n"))).to eq(1)
+        end
+        expect_command_line_refusal('OLDPASSWORD')
         expect(cli_password).not_to have_received(:change_master_password)
       end
     end
@@ -779,15 +723,19 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       expect(cli_password).not_to have_received(:recover_master_password)
     end
 
-    it 'still passes a command-line password through, and warns without echoing it' do
-      expect(run_handler(:handle_recover_master_password, ['-rmp', 'recoveredpass'], stdin: StringIO.new)).to eq(0)
-      expect(cli_password).to have_received(:recover_master_password).with('recoveredpass')
-      expect_deprecation_warning('PASSWORD')
+    it 'exits 1 for a password on the command line, never echoing it' do
+      expect(run_handler(:handle_recover_master_password, ['-rmp', 'recoveredpass'], stdin: StringIO.new)).to eq(1)
+      expect_command_line_refusal('PASSWORD')
       expect($stdout.string).not_to include('recoveredpass')
+      expect(cli_password).not_to have_received(:recover_master_password)
     end
 
-    it 'exits 1 when a command-line password and --password-stdin are both given' do
-      expect(run_handler(:handle_recover_master_password, ['-rmp', 'recoveredpass', '--password-stdin'], stdin: StringIO.new("x\n"))).to eq(1)
+    it 'refuses a command-line password alongside --password-stdin without reading stdin' do
+      pipe = StringIO.new("x\n")
+
+      expect(run_handler(:handle_recover_master_password, ['-rmp', 'recoveredpass', '--password-stdin'], stdin: pipe)).to eq(1)
+      expect_command_line_refusal('PASSWORD')
+      expect(pipe.pos).to eq(0)
       expect(cli_password).not_to have_received(:recover_master_password)
     end
   end
@@ -837,12 +785,24 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
         expect(Lich::Common::CLI::CLIConversion).to have_received(:convert).with(DATA_DIR, 'enhanced')
       end
 
-      it 'exits 1 without converting when password confirmation is cancelled' do
+      it 'exits 1 without converting when password confirmation is cancelled at a terminal' do
         allow(Lich::Common::Authentication::CLIPassword).to receive(:prompt_and_confirm_password).and_return(nil)
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:master_password_prompt_available?).and_return(true)
         stub_const('ARGV', ['--convert-entries', 'enhanced'])
 
-        expect { described_class.handle_convert_entries }.to raise_error(SystemExit)
+        expect { described_class.handle_convert_entries }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+        expect($stdout.string).to include('error: Master password creation cancelled')
         expect(Lich::Common::GUI::MasterPasswordManager).not_to have_received(:store_master_password)
+        expect(Lich::Common::CLI::CLIConversion).not_to have_received(:convert)
+      end
+
+      it 'exits 1 without converting, and without calling it a cancellation, when there is no terminal' do
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:prompt_and_confirm_password).and_return(nil)
+        allow(Lich::Common::Authentication::CLIPassword).to receive(:master_password_prompt_available?).and_return(false)
+        stub_const('ARGV', ['--convert-entries', 'enhanced'])
+
+        expect { described_class.handle_convert_entries }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+        expect($stdout.string).not_to include('cancelled')
         expect(Lich::Common::CLI::CLIConversion).not_to have_received(:convert)
       end
 
@@ -914,7 +874,7 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       stub_const('ARGV', ['--change-encryption-mode', 'enhanced'])
 
       expect { described_class.handle_change_encryption_mode }.to raise_error(SystemExit)
-      expect(mode_change).to have_received(:change_mode).with(:enhanced, nil, password_stdin: false)
+      expect(mode_change).to have_received(:change_mode).with(:enhanced, password_stdin: false)
       expect($stdout.string).to be_empty
     end
 
@@ -922,26 +882,26 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       stub_const('ARGV', ['-cem', 'enhanced', '--password-stdin'])
 
       expect { described_class.handle_change_encryption_mode }.to raise_error(SystemExit)
-      expect(mode_change).to have_received(:change_mode).with(:enhanced, nil, password_stdin: true)
+      expect(mode_change).to have_received(:change_mode).with(:enhanced, password_stdin: true)
     end
 
     %w[--master-password -mp].each do |flag|
-      it "still passes a #{flag} value through, and warns without echoing it" do
+      it "exits 1 for #{flag} without changing mode, never echoing its value" do
         stub_const('ARGV', ['--change-encryption-mode', 'enhanced', flag, 's3cret-value'])
 
-        expect { described_class.handle_change_encryption_mode }.to raise_error(SystemExit)
-        expect(mode_change).to have_received(:change_mode).with(:enhanced, 's3cret-value', password_stdin: false)
-        expect($stdout.string).to include("Passing #{flag} PASSWORD on the command line is deprecated")
-        expect($stdout.string).to include("error starting with Lich #{described_class::POSITIONAL_PASSWORD_REMOVAL}")
+        expect { described_class.handle_change_encryption_mode }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+        expect($stdout.string).to include("error: #{flag} is no longer accepted")
+        expect($stdout.string).to include('--password-stdin')
         expect($stdout.string).not_to include('s3cret-value')
+        expect(mode_change).not_to have_received(:change_mode)
       end
     end
 
-    it 'exits 1 without changing mode when --master-password and --password-stdin are both given' do
+    it 'exits 1 for --master-password alongside --password-stdin without changing mode' do
       stub_const('ARGV', ['-cem', 'enhanced', '--master-password', 'secret', '--password-stdin'])
 
       expect { described_class.handle_change_encryption_mode }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
-      expect($stdout.string).to include('not both')
+      expect($stdout.string).to include('error: --master-password is no longer accepted')
       expect(mode_change).not_to have_received(:change_mode)
     end
 
@@ -949,7 +909,7 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       stub_const('ARGV', ['-cem', 'standard'])
 
       expect { described_class.handle_change_encryption_mode }.to raise_error(SystemExit)
-      expect(mode_change).to have_received(:change_mode).with(:standard, nil, password_stdin: false)
+      expect(mode_change).to have_received(:change_mode).with(:standard, password_stdin: false)
     end
 
     it 'exits 1 without changing mode when MODE is missing, and shows the new usage' do
