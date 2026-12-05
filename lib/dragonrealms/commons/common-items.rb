@@ -811,10 +811,22 @@ module Lich
       # bucket, it would be thrown out onto the floor about five minutes
       # later, wherever the character is by then.
       #
+      # Room trash first (opt-in): with a worn trashcan and +room_first+
+      # (or, when the caller leaves +room_first+ nil, the character setting
+      # +prefer_room_trash: true+), the room's trash is tried before the worn
+      # trashcan: room meta-tagged trashcan, then room objects, then the worn
+      # trashcan, then the floor. A room receptacle that shares the worn
+      # trashcan's noun is skipped, since an untargeted "put ... in bucket"
+      # could reach the worn bucket and sit there unflushed. Without a worn
+      # trashcan the order is the same either way.
+      #
       # @param item [String] item noun to dispose of
       # @param worn_trashcan [String, nil] worn container for trash (e.g., "shroud")
       # @param worn_trashcan_verb [String, nil] verb to activate the worn trashcan after use
       # @param retries [Integer] remaining retry attempts before giving up (default 3)
+      # @param room_first [Boolean, nil] true tries the room's trash before
+      #   the worn trashcan, false never does; nil (the default) follows the
+      #   +prefer_room_trash+ setting ({prefer_room_trash?})
       # @return [Boolean, nil] true if disposed, false if failed, nil if item is nil or not held
       #
       # The item is fetched only here, before the first command. Once it is in
@@ -829,13 +841,17 @@ module Lich
       #
       # @example Dispose into a worn trashcan
       #   DRCI.dispose_trash("rock", "shroud", "tap")
-      def dispose_trash(item, worn_trashcan = nil, worn_trashcan_verb = nil, retries: 3)
+      #
+      # @example Room trash if there is any, else the worn trashcan
+      #   DRCI.dispose_trash("rock", "bucket", "tap", room_first: true)
+      def dispose_trash(item, worn_trashcan = nil, worn_trashcan_verb = nil, retries: 3, room_first: nil)
         return unless item
         return false if dispose_retries_exhausted?(retries)
         return unless DRCI.get_item_if_not_held?(item)
 
+        room_first = worn_trashcan ? prefer_room_trash? : false if room_first.nil?
         before = dispose_item_hands(item).values.map(&:first).compact
-        disposed = dispose_held_trash(item, worn_trashcan, worn_trashcan_verb, retries: retries)
+        disposed = dispose_held_trash(item, worn_trashcan, worn_trashcan_verb, retries: retries, room_first: room_first)
         (before - held_ids).each { |id| note_thrown_away(id) } if disposed == true
         disposed
       end
@@ -894,16 +910,35 @@ module Lich
       # then. The item then goes on to the room's trash and, failing that, is
       # dropped here, with a message saying so and why.
       #
+      # With +room_first+ and a worn trash can, the room's trash is tried
+      # first ({dispose_in_room_trash}), skipping receptacles that share the
+      # worn trash can's noun; only when none takes the item does it go in
+      # the worn trash can, and from there (unflushed) straight to the floor,
+      # since the room's trash already said no.
+      #
       # @param unflushed [Hash, nil] set once the worn trash can failed to
       #   flush: :trashcan (as configured), :noun (its GameObj noun, or nil)
       #   and :why (what the verb got). Room receptacles with that noun are
       #   skipped, since "put ... in bucket" could reach the worn bucket again.
-      def dispose_held_trash(item, worn_trashcan = nil, worn_trashcan_verb = nil, retries:, unflushed: nil)
+      # @param room_first [Boolean] try the room's trash before the worn trash can
+      def dispose_held_trash(item, worn_trashcan = nil, worn_trashcan_verb = nil, retries:, unflushed: nil, room_first: false)
         return false if dispose_retries_exhausted?(retries)
+
+        room_tried = false
+        if worn_trashcan && room_first && unflushed.nil?
+          # The worn list's noun when it has one; else the configured name's,
+          # so an unlisted worn bucket still keeps "put ... in bucket" off it.
+          avoid = { trashcan: worn_trashcan, noun: worn_trashcan_noun(worn_trashcan) || DRC.get_noun(worn_trashcan) }
+          result = dispose_in_room_trash(item, retries, avoid: avoid, retry_args: [worn_trashcan, worn_trashcan_verb], room_first: true)
+          return true if result == :success
+          return result unless result == :failure
+
+          room_tried = true
+        end
 
         if worn_trashcan
           hands_before = dispose_item_hands(item).values
-          result = execute_dispose_command("put #{item_ref(item)} in #{item_ref(worn_trashcan)}", item, retries, worn_trashcan, worn_trashcan_verb)
+          result = execute_dispose_command("put #{item_ref(item)} in #{item_ref(worn_trashcan)}", item, retries, worn_trashcan, worn_trashcan_verb, room_first: room_first)
           if result == :success
             return true unless worn_trashcan_verb
 
@@ -923,8 +958,44 @@ module Lich
           end
         end
 
+        unless room_tried
+          result = dispose_in_room_trash(item, retries, avoid: unflushed, unflushed: unflushed)
+          return true if result == :success
+          return result unless result == :failure
+        end
+
+        # No trash bins or not able to put item in a bin, just drop it.
+        announce_unflushed_drop(unflushed) if unflushed
+        result = execute_dispose_command("drop #{item_ref(item)}", item, retries, unflushed: unflushed)
+        case result
+        when :success
+          true
+        when :failure
+          Lich::Messaging.msg("bold", "DRCI: Failed to dispose of '#{item}'.")
+          false
+        else
+          result
+        end
+      end
+
+      # Tries the room's trash: the room's meta:trashcan tag, then room
+      # objects whose noun is a recognized receptacle ({trash_storage}).
+      # Sends nothing when the room has none.
+      #
+      # @param item [String] the item, in hand
+      # @param retries [Integer] remaining retry attempts
+      # @param avoid [Hash, nil] :trashcan and :noun of a worn trash can whose
+      #   noun the room receptacle must not share ({unflushed_receptacle?});
+      #   :why when it just failed to flush
+      # @param unflushed [Hash, nil] passed on to a retry
+      # @param retry_args [Array] worn trash can and verb for a retry
+      # @param room_first [Boolean] passed on to a retry
+      # @return [Symbol, Boolean] :success, :failure (no room trash took it),
+      #   or a final boolean for dispose_trash to return
+      # @api private
+      def dispose_in_room_trash(item, retries, avoid: nil, unflushed: nil, retry_args: [], room_first: false)
         # Check for meta:trashcan tag on the room to identify a specific trashcan to use.
-        metatag_match = Room.current.tags.find { |t| t =~ /meta:trashcan:(?<trashcan>.*)/ }&.match(/meta:trashcan:(?<trashcan>.*)/)
+        metatag_match = Room.current&.tags.to_a.find { |t| t =~ /meta:trashcan:(?<trashcan>.*)/ }&.match(/meta:trashcan:(?<trashcan>.*)/)
         if metatag_match
           metatag_trashcan = metatag_match[:trashcan]
 
@@ -936,12 +1007,12 @@ module Lich
             metatag_trash_command = "put #{item_ref(item)} in #{metatag_trashcan}"
           end
 
-          metatag_trash_command = nil if unflushed_receptacle?(metatag_trashcan.split, unflushed)
+          metatag_trash_command = nil if unflushed_receptacle?(metatag_trashcan.split, avoid)
 
           # gelapod is not here - probably winter move on to next attempt to get rid of
           unless metatag_trash_command.nil?
-            result = execute_dispose_command(metatag_trash_command, item, retries, unflushed: unflushed)
-            return true if result == :success
+            result = execute_dispose_command(metatag_trash_command, item, retries, *retry_args, unflushed: unflushed, room_first: room_first)
+            return :success if result == :success
             return result unless result == :failure
           end
         end
@@ -983,25 +1054,14 @@ module Lich
 
           trash_command = "put #{item_ref(item)} in #{trashcan}" unless trashcan == 'gelapod'
           # After the mapping above: "bucket of viscous gloop" is put in as "bucket".
-          next if unflushed_receptacle?(trashcan.split, unflushed)
+          next if unflushed_receptacle?(trashcan.split, avoid)
 
-          result = execute_dispose_command(trash_command, item, retries, unflushed: unflushed)
-          return true if result == :success
+          result = execute_dispose_command(trash_command, item, retries, *retry_args, unflushed: unflushed, room_first: room_first)
+          return :success if result == :success
           return result unless result == :failure
         end
 
-        # No trash bins or not able to put item in a bin, just drop it.
-        announce_unflushed_drop(unflushed) if unflushed
-        result = execute_dispose_command("drop #{item_ref(item)}", item, retries, unflushed: unflushed)
-        case result
-        when :success
-          true
-        when :failure
-          Lich::Messaging.msg("bold", "DRCI: Failed to dispose of '#{item}'.")
-          false
-        else
-          result
-        end
+        :failure
       end
 
       # @return [Boolean] true (after saying so) when no retries remain
@@ -1011,6 +1071,24 @@ module Lich
 
         Lich::Messaging.msg("bold", "DRCI: dispose_trash exceeded max retries")
         true
+      end
+
+      # Whether the character opted in to room trash before the worn trash
+      # can: the +prefer_room_trash: true+ setting. Read on each call, so a
+      # settings change applies at once; false when settings are unavailable
+      # (no dr-scripts, early boot, or a raising accessor).
+      #
+      # @return [Boolean]
+      #
+      # @example In the character's YAML
+      #   prefer_room_trash: true
+      def prefer_room_trash?
+        return false unless defined?(get_settings)
+
+        settings = get_settings
+        !settings.nil? && settings[:prefer_room_trash] == true
+      rescue StandardError
+        false
       end
 
       # Executes a dispose command and handles common retry/recovery patterns.
@@ -1023,11 +1101,12 @@ module Lich
       # @param retries [Integer] remaining retry attempts
       # @param retry_args [Array] extra args to pass to dispose_held_trash on retry
       # @param unflushed [Hash, nil] passed to dispose_held_trash on retry
+      # @param room_first [Boolean] passed to dispose_held_trash on retry
       # @return [Symbol, Boolean] :success, :failure (try the next way), or a
       #   final boolean for dispose_trash to return
       #
       # @api private
-      def execute_dispose_command(command, item, retries, *retry_args, unflushed: nil)
+      def execute_dispose_command(command, item, retries, *retry_args, unflushed: nil, room_first: false)
         hands_before = dispose_item_hands(item)
         case DRC.bput(command, DROP_TRASH_SUCCESS_PATTERNS, DROP_TRASH_FAILURE_PATTERNS, DROP_TRASH_RETRY_PATTERNS, /^Perhaps you should be holding that first/, /^But you aren't holding that/)
         when *DROP_TRASH_SUCCESS_PATTERNS
@@ -1039,7 +1118,7 @@ module Lich
         when *DROP_TRASH_RETRY_PATTERNS
           return dispose_item_not_held(item) unless in_hands?(item)
 
-          dispose_held_trash(item, *retry_args, retries: retries - 1, unflushed: unflushed)
+          dispose_held_trash(item, *retry_args, retries: retries - 1, unflushed: unflushed, room_first: room_first)
         else
           # No reply matched before bput's timeout. If a hand that held the
           # item now holds something else, count it as disposed. That only
@@ -1139,9 +1218,11 @@ module Lich
         nil
       end
 
-      # Whether a room receptacle named by +words+ must be skipped because the
-      # worn trash can just failed to flush and shares its noun: an untargeted
-      # "put ... in bucket" could reach the worn bucket again.
+      # Whether a room receptacle named by +words+ must be skipped because it
+      # shares the worn trash can's noun: an untargeted "put ... in bucket"
+      # could reach the worn bucket. Says so (once per receptacle) only when
+      # the worn trash can just failed to flush (+:why+); before the worn
+      # trash can is tried (room first), the item simply goes on to it.
       #
       # @param words [Array<String>] the receptacle's name, as words
       # @param unflushed [Hash, nil] see {dispose_held_trash}
@@ -1150,6 +1231,7 @@ module Lich
       def unflushed_receptacle?(words, unflushed)
         return false unless unflushed && unflushed[:noun]
         return false unless words.map(&:downcase).include?(unflushed[:noun].downcase)
+        return true unless unflushed[:why]
 
         name = words.join(' ')
         skipped = (unflushed[:skipped] ||= [])

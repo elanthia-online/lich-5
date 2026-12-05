@@ -456,6 +456,202 @@ RSpec.describe 'DRCI.dispose_trash with a worn trash can that may not flush' do
       expect(game.commands).to eq(['put #25735696 in my bucket'])
     end
   end
+
+  describe 'room trash first (opt-in)' do
+    def dispose_room_first(item = '#25735696', room_first: true)
+      drci.dispose_trash(item, 'bucket', 'tap', room_first: room_first)
+    end
+
+    # A room bin that refuses the item, the way a non-trash container would.
+    def refusing_bin
+      allow(DRC).to receive(:bput) do |command, *_patterns|
+        if command.match?(/ in waste bin$/)
+          game.commands << command
+          "You can't do that."
+        else
+          game.handle(command)
+        end
+      end
+    end
+
+    context 'when the room has a trash bin' do
+      let(:room_objs) { ['waste bin'] }
+
+      it 'puts the item in the bin and never touches the bucket' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in waste bin'])
+        expect(game.binned.size).to eq(1)
+        expect(messages).to be_empty
+      end
+
+      it 'records the id as thrown away' do
+        dispose_room_first
+        expect(drci.thrown_away?('25735696')).to be true
+      end
+    end
+
+    context 'when a room tag names the trash can' do
+      before { allow(Room).to receive(:current).and_return(OpenStruct.new(tags: ['meta:trashcan:urn'])) }
+
+      it 'uses it before the bucket' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in urn'])
+      end
+    end
+
+    context 'when the room has no trash' do
+      before { game.taps = [primed, :flush] }
+
+      it 'uses the bucket as before' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in my bucket', 'tap my bucket', 'tap my bucket'])
+      end
+    end
+
+    context 'when the room trash is a bucket, like the worn one' do
+      let(:room_objs) { ['large waste bucket'] }
+
+      before { game.taps = [primed, :flush] }
+
+      it 'skips it without a message and uses the worn bucket' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in my bucket', 'tap my bucket', 'tap my bucket'])
+        expect(game.binned).to be_empty
+        expect(messages).to be_empty
+      end
+    end
+
+    context 'when the worn bucket is not on the worn list and the room trash is a bucket' do
+      let(:room_objs) { ['large waste bucket'] }
+      let(:worn) { [] }
+
+      before { game.taps = [primed, :flush] }
+
+      it "still skips it, by the configured trash can's noun" do
+        expect(dispose_room_first).to be true
+        expect(game.commands.first).to eq('put #25735696 in my bucket')
+      end
+    end
+
+    context 'when the room bin refuses the item' do
+      let(:room_objs) { ['waste bin'] }
+
+      before do
+        refusing_bin
+        game.taps = [primed, :flush]
+      end
+
+      it 'goes on to the bucket' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in waste bin', 'put #25735696 in my bucket', 'tap my bucket', 'tap my bucket'])
+      end
+    end
+
+    context 'when the room bin refuses and the bucket does not flush' do
+      let(:room_objs) { ['waste bin'] }
+
+      before do
+        refusing_bin
+        game.taps = [no_effect, no_effect]
+      end
+
+      it 'takes the item back and drops it, without asking the bin again' do
+        expect(dispose_room_first).to be true
+        expect(game.commands.grep(/ in waste bin$/).size).to eq(1)
+        expect(game.commands.last(2)).to eq(['get #25735696', 'drop #25735696'])
+        expect(messages.join("\n")).to include('Dropping the wool yarn on the floor here')
+      end
+    end
+
+    context 'when the room put is answered with "try doing that again"' do
+      let(:room_objs) { ['waste bin'] }
+
+      before do
+        tried = false
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          if command.match?(/ in waste bin$/) && !tried
+            tried = true
+            game.commands << command
+            'Something appears different about the yarn, perhaps try doing that again.'
+          else
+            game.handle(command)
+          end
+        end
+      end
+
+      it 'retries with the room first again, never reaching the bucket' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in waste bin', 'put #25735696 in waste bin'])
+      end
+    end
+
+    context 'when the room is not in the map' do
+      before do
+        allow(Room).to receive(:current).and_return(nil)
+        game.taps = [primed, :flush]
+      end
+
+      it 'has no tag to read and uses the bucket' do
+        expect(dispose_room_first).to be true
+        expect(game.commands.first).to eq('put #25735696 in my bucket')
+      end
+    end
+
+    describe 'the prefer_room_trash setting' do
+      let(:room_objs) { ['waste bin'] }
+
+      before { game.taps = [primed, :flush] }
+
+      def setting(value)
+        allow(drci).to receive(:get_settings).and_return(OpenStruct.new(prefer_room_trash: value))
+      end
+
+      it 'puts the bucket first when the setting is absent (the default)' do
+        allow(drci).to receive(:get_settings).and_return(OpenStruct.new)
+        expect(dispose).to be true
+        expect(game.commands.first).to eq('put #25735696 in my bucket')
+      end
+
+      it 'puts the room first when the setting is true and the caller does not say' do
+        setting(true)
+        expect(dispose).to be true
+        expect(game.commands).to eq(['put #25735696 in waste bin'])
+      end
+
+      it 'is opted in only by true, not by a truthy string' do
+        setting('yes')
+        dispose
+        expect(game.commands.first).to eq('put #25735696 in my bucket')
+      end
+
+      it 'gives way to room_first: false from the caller' do
+        setting(true)
+        expect(dispose_room_first(room_first: false)).to be true
+        expect(game.commands.first).to eq('put #25735696 in my bucket')
+      end
+
+      it 'is not read without a worn trash can' do
+        expect(drci).not_to receive(:get_settings)
+        expect(drci.dispose_trash('#25735696')).to be true
+        expect(game.commands).to eq(['put #25735696 in waste bin'])
+      end
+
+      it 'is not read when the caller says' do
+        expect(drci).not_to receive(:get_settings)
+        dispose_room_first
+      end
+
+      it 'reads as false when settings raise' do
+        allow(drci).to receive(:get_settings).and_raise(StandardError, 'no settings')
+        expect(drci.prefer_room_trash?).to be false
+      end
+
+      it 'reads as false when settings are nil' do
+        allow(drci).to receive(:get_settings).and_return(nil)
+        expect(drci.prefer_room_trash?).to be false
+      end
+    end
+  end
 end
 
 # The flush wait through the real DRC.bput: the drum line comes first, so the
