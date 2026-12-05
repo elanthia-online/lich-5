@@ -379,6 +379,33 @@ RSpec.describe 'DRCI.dispose_trash with a worn trash can that may not flush' do
       expect(game.commands.grep(/^drop /).size).to eq(2)
       expect(messages.count { |m| m.include?('Dropping') }).to eq(1)
     end
+
+    context 'when the room has a bin that refused the item' do
+      let(:room_objs) { ['waste bin'] }
+
+      before do
+        game.taps = [no_effect, no_effect]
+        warned = false
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          if command.match?(/ in waste bin$/)
+            game.commands << command
+            "You can't do that."
+          elsif command.start_with?('drop') && !warned
+            warned = true
+            game.commands << command
+            'If you still wish to drop it, you will need to DROP it again.'
+          else
+            game.handle(command)
+          end
+        end
+      end
+
+      it 'sends the second DROP straight after the first, without asking the bin again' do
+        expect(dispose).to be true
+        expect(game.commands.grep(/ in waste bin$/).size).to eq(1)
+        expect(game.commands.last(2)).to eq(['drop #25735696', 'drop #25735696'])
+      end
+    end
   end
 
   context 'with a trash can whose verb reply has no confirming line' do
@@ -530,6 +557,101 @@ RSpec.describe 'DRCI.dispose_trash with a worn trash can that may not flush' do
       it "still skips it, by the configured trash can's noun" do
         expect(dispose_room_first).to be true
         expect(game.commands.first).to eq('put #25735696 in my bucket')
+      end
+    end
+
+    # The bucket is configured but not worn: the game has no "my bucket".
+    def bucket_not_worn
+      allow(DRC).to receive(:bput) do |command, *_patterns|
+        if command.match?(/ in my bucket$/)
+          game.commands << command
+          'What were you referring to?'
+        else
+          game.handle(command)
+        end
+      end
+    end
+
+    context 'when the room trash is a bucket and the worn bucket is not there' do
+      let(:room_objs) { ['sturdy bucket'] }
+      let(:worn) { [] }
+
+      before { bucket_not_worn }
+
+      it 'puts the item in the room bucket once the worn one is not found, as the default order does' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in my bucket', 'put #25735696 in sturdy bucket'])
+        expect(game.binned.size).to eq(1)
+        expect(game.floor).to be_empty
+      end
+    end
+
+    context 'when the worn bucket is not there and the room also has a bin that refuses' do
+      let(:room_objs) { ['waste bin', 'sturdy bucket'] }
+      let(:worn) { [] }
+
+      before do
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          if command.match?(/ in my bucket$/)
+            game.commands << command
+            'What were you referring to?'
+          elsif command.match?(/ in waste bin$/)
+            game.commands << command
+            "You can't do that."
+          else
+            game.handle(command)
+          end
+        end
+      end
+
+      it 'asks only the skipped bucket, not the bin again' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in waste bin', 'put #25735696 in my bucket', 'put #25735696 in sturdy bucket'])
+      end
+    end
+
+    context 'when the worn trash can is named by an id the game does not find' do
+      let(:room_objs) { ['waste bin'] }
+
+      before do
+        # The real DRC.get_noun finds no noun in "#999".
+        allow(DRC).to receive(:get_noun) { |name| name.start_with?('#') ? nil : name.to_s.split.last }
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          if command.match?(/ in #999$/)
+            game.commands << command
+            'What were you referring to?'
+          elsif command.match?(/ in waste bin$/)
+            game.commands << command
+            "You can't do that."
+          else
+            game.handle(command)
+          end
+        end
+      end
+
+      it 'drops the item without asking the bin that refused a second time' do
+        expect(drci.dispose_trash('#25735696', '#999', 'tap', room_first: true)).to be true
+        expect(game.commands).to eq(['put #25735696 in waste bin', 'put #25735696 in #999', 'drop #25735696'])
+      end
+    end
+
+    context 'when the worn bucket refuses the item and the room trash is a bucket' do
+      let(:room_objs) { ['sturdy bucket'] }
+
+      before do
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          if command.match?(/ in my bucket$/)
+            game.commands << command
+            "You can't do that."
+          else
+            game.handle(command)
+          end
+        end
+      end
+
+      it 'still keeps "put ... in bucket" off the worn bucket and drops the item' do
+        expect(dispose_room_first).to be true
+        expect(game.commands).to eq(['put #25735696 in my bucket', 'drop #25735696'])
       end
     end
 
