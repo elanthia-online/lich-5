@@ -270,6 +270,21 @@ RSpec.describe Lich::Common::Authentication do
       expect(described_class).not_to have_received(:sleep)
     end
 
+    it 'fails fast on a connect timeout raised as IO::TimeoutError (Ruby fast-fallback connect to a multi-address host)' do
+      # Socket.tcp raises IO::TimeoutError, not Errno::ETIMEDOUT, when
+      # eaccess.play.net (two A records) never answers the SYN.
+      allow(Lich::Common::Authentication::EAccess).to receive(:auth)
+        .and_raise(IO::TimeoutError, 'user specified timeout for eaccess.play.net:7910')
+      allow(Lich::Common::Authentication::WebLogin).to receive(:auth_with_timeout).and_return(auth_result)
+
+      result = described_class.authenticate(account: 'testuser', password: 'testpass', character: 'TestChar', game_code: 'GS3')
+
+      expect(result).to eq(auth_result)
+      expect(Lich::Common::Authentication::EAccess).to have_received(:auth).once
+      expect(described_class).not_to have_received(:sleep)
+      expect(Lich::Common::Authentication::WebLogin).to have_received(:auth_with_timeout).once
+    end
+
     it 'logs the actual number of attempts made, not always MAX_AUTH_RETRIES, when fast-failing early' do
       allow(Lich::Common::Authentication::EAccess).to receive(:auth).and_raise(SocketError, 'getaddrinfo failed')
       allow(Lich::Common::Authentication::WebLogin).to receive(:auth_with_timeout).and_return(auth_result)
@@ -361,7 +376,8 @@ RSpec.describe Lich::Common::Authentication do
     it 'is true for connection-level errors' do
       [
         SocketError.new, Errno::ECONNREFUSED.new, Errno::ECONNRESET.new, Errno::ETIMEDOUT.new,
-        Errno::EHOSTUNREACH.new, Errno::ENETUNREACH.new, OpenSSL::SSL::SSLError.new
+        Errno::EHOSTUNREACH.new, Errno::ENETUNREACH.new, OpenSSL::SSL::SSLError.new,
+        IO::TimeoutError.new('user specified timeout for eaccess.play.net:7910')
       ].each do |error|
         expect(described_class.unreachable_error?(error)).to be(true), "expected #{error.class} to be unreachable"
       end
