@@ -80,7 +80,9 @@ jobs:
         id: app-token
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.APP_ID }}
+          # `app-id` is deprecated in create-github-app-token v3. The Client ID
+          # is public (GET /apps/eo-release-bot), so it needs no secret.
+          client-id: Iv23liwDrHUabLQrygXq # eo-release-bot
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: write
           permission-workflows: write
