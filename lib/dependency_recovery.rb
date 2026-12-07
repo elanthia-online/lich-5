@@ -894,7 +894,9 @@ module Lich
         rollback_dir = Dir.mktmpdir('.lich-previous-runtime-', @gem_home)
         moved = []
         replacements = []
+        plugin_stubs = {}
         begin
+          plugin_stubs = plugin_stub_snapshot(payload.fetch('packages'))
           backup_existing_packages(payload.fetch('packages'), rollback_dir, moved, preserve_newer: payload['preserve_newer'] == true)
           refresh_rubygems!
           payload.fetch('packages').each do |package|
@@ -910,7 +912,8 @@ module Lich
           verify_replacement!(payload.fetch('packages'))
         rescue StandardError => error
           failures = []
-          [-> { remove_replacement_packages(replacements) }, -> { restore_backup(moved) }].each do |rollback|
+          [-> { remove_replacement_packages(replacements) }, -> { restore_backup(moved) },
+           -> { restore_plugin_stubs(plugin_stubs) }].each do |rollback|
             rollback.call
           rescue StandardError => rollback_error
             failures << rollback_error.message
@@ -1078,6 +1081,55 @@ module Lich
       [installer.gem_dir, installer.spec_file, installer.spec.extension_dir].uniq
     end
 
+    # The RubyGems plugin stubs (+plugins/<name>_plugin.rb+ in the gem home)
+    # that installing +packages+ can write, with their current bytes, or nil
+    # where none exists yet. Gem::Installer writes a stub for each gem with a
+    # rubygems_plugin.rb (the GTK family's gobject-introspection, glib2 and
+    # others), outside the gem's own folder, so rolling back the gem folders
+    # alone leaves a stub pointing at a removed gem and every later RubyGems
+    # command reports a plugin load error. The stubs are recorded, not moved,
+    # so a successful install that RubyGems leaves a newer gem's stub alone
+    # for (Gem::Installer#generate_plugins) loses nothing.
+    # @param packages [Array<Hash>] with 'path' to each verified .gem
+    # @return [Hash{String=>String, nil}] stub path => prior bytes or nil
+    # @api private
+    def plugin_stub_snapshot(packages)
+      plugins = Gem.plugindir(@gem_home)
+      packages.each_with_object({}) do |package, stubs|
+        spec = Gem::Installer.at(package.fetch('path'), install_dir: @gem_home).spec
+        # Spec#plugins globs the installed files, which do not exist yet, so
+        # match the package's file list the way that glob would.
+        sources = spec.files.select do |file|
+          spec.require_paths.include?(File.dirname(file)) && File.basename(file).match?(/\Arubygems#{Gem.plugin_suffix_regexp}/)
+        end
+        sources.each do |plugin|
+          path = File.join(plugins, "#{spec.name}_plugin#{File.extname(plugin)}")
+          stubs[path] = File.file?(path) ? File.binread(path) : nil
+        end
+      end
+    end
+
+    # Puts the plugin stubs back exactly as #plugin_stub_snapshot found them:
+    # removes a stub the failed install created, and rewrites one it changed.
+    # @param stubs [Hash{String=>String, nil}]
+    # @return [void]
+    # @api private
+    def restore_plugin_stubs(stubs)
+      failures = []
+      stubs.each do |path, bytes|
+        next unless path_within?(path, @gem_home)
+
+        if bytes.nil?
+          FileUtils.rm_f(path)
+        elsif !File.file?(path) || File.binread(path) != bytes
+          File.binwrite(path, bytes)
+        end
+      rescue StandardError => error
+        failures << error.message
+      end
+      raise Error, failures.join('; ') unless failures.empty?
+    end
+
     # Restores every available backup even if another path cannot be restored.
     # Never move into an occupied destination or delete a recoverable backup.
     # @param moved [Array<Array<String>>]
@@ -1152,21 +1204,33 @@ module Lich
     # @return [void]
     def verify_native_load!(packages, entrypoints)
       label = entrypoints.include?('gtk3') ? 'GTK runtime' : 'sqlite3 runtime'
+      # The replacement gems must come from the gem home, but their runtime
+      # dependencies may be gems the Ruby installation itself ships (rake,
+      # for the GTK family), which live in its default gem directory. That is
+      # a different directory when RubyInstaller is installed for all users:
+      # its operating_system.rb then sets GEM_HOME to the per-user gem
+      # directory. So the check searches both, and confirms that every
+      # replacement it activated came from the gem home.
       script = <<~RUBY
         require 'rubygems'
-        Gem.use_paths(ARGV.shift)
-        ARGV.each_slice(2) { |name, version| gem(name, "= \#{version}") }
+        home = ARGV.shift
+        Gem.use_paths(home, [home, ARGV.shift].uniq)
+        ARGV.each_slice(2) do |name, version|
+          gem(name, "= \#{version}")
+          loaded = Gem.loaded_specs.fetch(name)
+          raise "\#{name} \#{version} was activated from \#{loaded.base_dir}, not the replacement gem home" unless File.identical?(loaded.base_dir, home)
+        end
         #{entrypoints.inspect}.each { |name| require name }
       RUBY
       versions = packages.flat_map { |package| [package.fetch('name'), package.fetch('version')] }
       # RubyGems can activate a parent bundle before this script starts, even
       # without RUBYOPT. Verify the manifest's gems in the replacement home.
       environment = {
-        'GEM_HOME' => @gem_home, 'GEM_PATH' => @gem_home, 'RUBYOPT' => nil, 'RUBYLIB' => nil,
+        'GEM_HOME' => @gem_home, 'GEM_PATH' => [@gem_home, Gem.default_dir].uniq.join(File::PATH_SEPARATOR), 'RUBYOPT' => nil, 'RUBYLIB' => nil,
         'BUNDLER_SETUP' => nil, 'RUBYGEMS_GEMDEPS' => nil
       }
       Tempfile.create(['lich-native-load-', '.log'], @temp_dir) do |log|
-        pid = Process.spawn(environment, rubyw_binary, '-e', script, @gem_home, *versions, out: log, err: log)
+        pid = Process.spawn(environment, rubyw_binary, '-e', script, @gem_home, Gem.default_dir, *versions, out: log, err: log)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + NATIVE_LOAD_TIMEOUT_SECONDS
         loop do
           if (finished = Process.waitpid2(pid, Process::WNOHANG))
