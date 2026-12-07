@@ -30,6 +30,15 @@ module Lich
   class DependencyRecovery
     DEFAULT_MANIFEST_URL = 'https://github.com/elanthia-online/Ruby4Lich5/releases/download/' \
                            'R4L5-gem-bundle-x64-mingw-ucrt/R4L5-gem-manifest.json'
+    # Ruby4Lich5 publishes one manifest per Windows platform. Only platforms
+    # with their own published manifest are listed. Every other runtime (x64,
+    # x86, a Ruby Ruby4Lich5 does not target) keeps DEFAULT_MANIFEST_URL, so it
+    # still reads a real manifest, finds no target for itself and takes the
+    # unsupported-runtime fallback instead of failing on a missing URL.
+    PLATFORM_MANIFEST_URLS = {
+      'aarch64-mingw-ucrt' => 'https://github.com/elanthia-online/Ruby4Lich5/releases/download/' \
+                              'R4L5-gem-bundle-aarch64-mingw-ucrt/R4L5-gem-manifest.json'
+    }.freeze
     LOCK_FILENAME = '.lich-dependency-recovery.lock'
     HTTP_OPEN_TIMEOUT_SECONDS = 10
     HTTP_READ_TIMEOUT_SECONDS = 60
@@ -164,7 +173,15 @@ module Lich
       end
     end
 
-    # @param manifest_url [String] HTTPS manifest location
+    # The manifest this runtime reads unless LICH_GEM_MANIFEST_URL is set.
+    # @param platform [Gem::Platform, String] the running Ruby's platform
+    # @return [String] HTTPS manifest location
+    def self.default_manifest_url(platform = Gem::Platform.local)
+      PLATFORM_MANIFEST_URLS.fetch(platform.to_s, DEFAULT_MANIFEST_URL)
+    end
+
+    # @param manifest_url [String] HTTPS manifest location; LICH_GEM_MANIFEST_URL
+    #   when set, else this platform's (#default_manifest_url)
     # @param gem_home [String] runtime-owned installation directory
     # @param temp_dir [String] Lich-owned directory for transient recovery files
     # @param http_get [#call, nil] test seam returning binary response content
@@ -181,7 +198,7 @@ module Lich
     #   GemCheck's startup check passes a path.
     # @param sleeper [#call] called with the retry pause in seconds (Numeric)
     #   before the second manifest fetch; a test seam
-    def initialize(manifest_url: ENV.fetch('LICH_GEM_MANIFEST_URL', DEFAULT_MANIFEST_URL),
+    def initialize(manifest_url: ENV.fetch('LICH_GEM_MANIFEST_URL') { self.class.default_manifest_url },
                    gem_home: Gem.dir, temp_dir: (defined?(TEMP_DIR) ? TEMP_DIR : Dir.tmpdir),
                    http_get: nil, install_gem: nil, extract_zip: nil,
                    helper_launcher: nil, lich_version: (defined?(LICH_VERSION) ? LICH_VERSION : nil),
