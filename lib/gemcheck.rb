@@ -27,6 +27,12 @@ module Lich
     CONSENT_TIMEOUT_SECONDS = 120
     BUNDLER_RECOVERY_TIMEOUT_SECONDS = 120
     ALERT_TIMEOUT_SECONDS = 120
+    # Notice openings per consent_failure_reason.
+    CONSENT_NOTICE = {
+      'user consent timed out'     => "The gem repair prompt was not answered within #{CONSENT_TIMEOUT_SECONDS / 60} minutes, so nothing was installed.",
+      'user declined installation' => 'The gem repair was declined, so nothing was installed.',
+      'user consent not available' => 'Lich could not show the gem repair prompt, so nothing was installed.'
+    }.freeze
     # Developer escape hatch: skip the startup gem check and the gem repairs
     # init.rb offers, for example while changing the Gemfile before the
     # Ruby4Lich5 manifest follows. See bypass_requested?.
@@ -119,7 +125,7 @@ module Lich
         recovery.save_accepted_manifest(check.plan)
         return true
       end
-      exit 1 unless recovery_units_approved?(check.plan.units, groups)
+      exit 1 unless recovery_units_approved?(check.plan.units, groups, needed: check.needed)
 
       write_recovery_log(missing: check.needed, groups: groups, units: check.plan.units)
       result = recovery.recover(check.needed, force: true, plan: check.plan, restart: true, preserve_newer: true)
@@ -374,12 +380,14 @@ module Lich
     # @param units [Array<Hash>] validated manifest units
     # @param groups [Array<Symbol>] dependency groups being recovered
     # @return [Boolean]
-    def recovery_units_approved?(units, groups)
+    # @param needed [Array<String>, nil] the packages the repair would install
+    #   (the accepted-version check's +needed+); nil means every unit member
+    def recovery_units_approved?(units, groups, needed: nil)
       decision = confirm_recovery_units(units)
       return true if decision == :approved
 
       reason = consent_failure_reason(decision)
-      report_consent_failure(units, groups, reason)
+      report_consent_failure(units, groups, reason, needed: needed)
       false
     end
 
@@ -462,11 +470,37 @@ module Lich
     # @param groups [Array<Symbol>] dependency groups being recovered
     # @param reason [String] user-decision or UI-availability reason
     # @return [void]
-    def report_consent_failure(units, groups, reason)
+    # @param needed [Array<String>, nil] the packages the repair would install;
+    #   nil means every unit member
+    def report_consent_failure(units, groups, reason, needed: nil)
       error = ConsentError.new(reason)
-      missing = units.flat_map { |unit| Array(unit['members']) }.uniq
-      write_log(missing: missing, groups: groups, error: error)
-      show_notice("Required gem#{'s' if missing.length != 1} #{missing.join(', ')} not installed. Exiting.")
+      names = (needed || units.flat_map { |unit| Array(unit['members']) }).uniq
+      write_log(missing: names, groups: groups, error: error)
+      show_notice(consent_failure_notice(reason, names))
+    end
+
+    # The notice after a repair prompt was not approved. It says why nothing
+    # was installed, and tells gems that are not installed at all apart from
+    # installed gems that only need a version repair (an accepted-version
+    # repair of gems the user already has).
+    # @param reason [String] from #consent_failure_reason
+    # @param names [Array<String>] the gems the repair would have installed
+    # @return [String]
+    def consent_failure_notice(reason, names)
+      missing, repair = names.partition { |name| installed_versions(name).empty? }
+      lines = [CONSENT_NOTICE.fetch(reason, 'The gem repair was not approved, so nothing was installed.')]
+      lines << "Not installed: #{missing.join(', ')}" unless missing.empty?
+      lines << "Installed, but need a version repair: #{repair.join(', ')}" unless repair.empty?
+      lines << 'Lich cannot start without them. Start Lich again to be asked again. Details are in the missing-gems log in your Lich temp folder.'
+      lines.join("\n")
+    end
+
+    # @param name [String]
+    # @return [Array<Gem::Version>] every installed version of +name+
+    def installed_versions(name)
+      Gem::Specification.find_all_by_name(name).map(&:version).sort
+    rescue StandardError
+      []
     end
 
     # @param missing [Array<String>]
@@ -584,6 +618,8 @@ module Lich
         "This Ruby installation has a missing gem dependency.\nRepair or reinstall Ruby4Lich5, then retry."
       when AcceptedGemPolicy::PolicyError
         "Installed gems cannot satisfy the accepted runtime policy and declared dependencies.\nAsk the release maintainer to check compatibility for this Lich version."
+      when ConsentError
+        "No gem repair ran: #{error.message}.\nThe gems listed below were not changed; start Lich again to be asked again."
       when DeclarationError
         "Lich could not read its required gem declarations.\nRestore the Gemfile or correct its permissions, then retry."
       else message
@@ -766,8 +802,17 @@ module Lich
         f.puts
 
         if missing.any?
-          f.puts '  Missing gems (detected):'
-          missing.each { |name| f.puts "    - #{name}" }
+          # A repair also covers installed gems at a version this start does
+          # not accept, so the not-installed ones are listed on their own.
+          absent, repair = missing.partition { |name| installed_versions(name).empty? }
+          unless absent.empty?
+            f.puts '  Missing gems (detected):'
+            absent.each { |name| f.puts "    - #{name}" }
+          end
+          unless repair.empty?
+            f.puts '  Installed gems needing a version repair:'
+            repair.each { |name| f.puts "    - #{name} (installed: #{installed_versions(name).join(', ')})" }
+          end
         else
           f.puts '  Missing gems (detected): none identified by GemCheck'
         end
@@ -781,7 +826,7 @@ module Lich
         end
 
         f.puts '  Declared dependencies in requested groups:'
-        safe_call { dependency_report(groups, floors: error.is_a?(AcceptedGemPolicy::RubyInventoryFloorError) ? error.gems : []) }.to_s.each_line do |line|
+        safe_call { dependency_report(groups, floors: error.is_a?(AcceptedGemPolicy::RubyInventoryFloorError) ? error.gems : [], repairs: missing) }.to_s.each_line do |line|
           f.puts "    #{line.chomp}"
         end
         f.puts
@@ -821,7 +866,9 @@ module Lich
     # @param groups [Array<Symbol>]
     # @param floors [Array<Hash>] RubyInventoryFloorError#gems entries
     # @return [String]
-    def dependency_report(groups, floors: [])
+    # @param repairs [Array<String>] gems this start's repair would install; an
+    #   installed one is shown as needing a version repair, not as OK
+    def dependency_report(groups, floors: [], repairs: [])
       deps = required_dependencies(groups)
       return '(none)' if deps.empty?
 
@@ -829,6 +876,7 @@ module Lich
       deps.sort_by(&:name).map do |dep|
         installed = Gem::Specification.find_all_by_name(dep.name, dep.requirement)
         status = installed.any? ? "OK (#{installed.map(&:version).join(', ')})" : 'MISSING'
+        status = "NEEDS VERSION REPAIR (#{installed.map(&:version).join(', ')} installed)" if installed.any? && Array(repairs).include?(dep.name)
         status = "BELOW FLOOR #{below[dep.name].fetch(:floor)} (#{installed.any? ? installed.map(&:version).join(', ') : 'none installed'})" if below.key?(dep.name)
         "#{dep.name.ljust(24)} #{dep.requirement.to_s.ljust(20)} #{status}"
       end.join("\n")

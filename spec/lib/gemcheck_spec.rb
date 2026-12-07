@@ -222,7 +222,7 @@ RSpec.describe Lich::GemCheck do
 
       it 'requires consent and forces the complete planned repair before restarting' do
         check.needed = ['sqlite3']
-        expect(described_class).to receive(:recovery_units_approved?).with(units, [:default]).and_return(true)
+        expect(described_class).to receive(:recovery_units_approved?).with(units, [:default], needed: ['sqlite3']).and_return(true)
         expect(recovery).to receive(:recover).with(['sqlite3'], force: true, plan: plan, restart: true, preserve_newer: true)
                                              .and_return(Lich::DependencyRecovery::Result.new(installed_gems: [], restart_required: true))
         expect(policy).not_to receive(:activate!)
@@ -550,7 +550,7 @@ RSpec.describe Lich::GemCheck do
           units.first['install_order'].unshift('closure')
           units.first['packages'] << { 'name' => 'closure', 'version' => '1.0', 'filename' => 'closure-1.0.gem', 'sha256' => "sha256:#{'b' * 64}" }
           installed['sqlite3'] = [installed_spec('sqlite3', '2.10.1', 'closure' => '>= 1')]
-          expect(described_class).to receive(:recovery_units_approved?).once.with(units, [:default]).and_return(true)
+          expect(described_class).to receive(:recovery_units_approved?).once.with(units, [:default], needed: ['closure']).and_return(true)
           expect(recovery).to receive(:recover).once do |names, force:, plan:, restart:, preserve_newer:|
             expect(names).to eq(['closure'])
             expect([force, restart, preserve_newer]).to eq([true, true, true])
@@ -577,7 +577,7 @@ RSpec.describe Lich::GemCheck do
     it 'logs and warns when native consent UI is unavailable' do
       allow(described_class).to receive(:confirm_recovery_units).with([unit]).and_return(:unavailable)
       expect(described_class).to receive(:report_consent_failure)
-        .with([unit], [:default], 'user consent not available')
+        .with([unit], [:default], 'user consent not available', needed: nil)
 
       expect(described_class.recovery_units_approved?([unit], [:default])).to be(false)
     end
@@ -592,9 +592,51 @@ RSpec.describe Lich::GemCheck do
     it 'logs a timeout distinctly from a declined or unavailable prompt' do
       allow(described_class).to receive(:confirm_recovery_units).with([unit]).and_return(:timed_out)
       expect(described_class).to receive(:report_consent_failure)
-        .with([unit], [:default], 'user consent timed out')
+        .with([unit], [:default], 'user consent timed out', needed: nil)
 
       expect(described_class.recovery_units_approved?([unit], [:default])).to be(false)
+    end
+
+    it 'reports only the packages the accepted-version repair needs, not every unit member' do
+      gtk = { 'id' => 'gtk3-runtime', 'members' => %w[cairo glib2 gtk3] }
+      allow(described_class).to receive(:confirm_recovery_units).and_return(:timed_out)
+      expect(described_class).to receive(:report_consent_failure)
+        .with([gtk], [:default], 'user consent timed out', needed: %w[gtk3])
+
+      expect(described_class.recovery_units_approved?([gtk], [:default], needed: %w[gtk3])).to be(false)
+    end
+  end
+
+  # A start whose repair prompt was not approved must say why nothing was
+  # installed, and must not call installed gems that only need a version
+  # repair "not installed" (Windows ARM64 soak report, Ruby4Lich5 #62).
+  describe '.consent_failure_notice' do
+    before do
+      allow(described_class).to receive(:installed_versions).and_return([])
+      allow(described_class).to receive(:installed_versions).with('gtk3').and_return([Gem::Version.new('4.3.6')])
+      allow(described_class).to receive(:installed_versions).with('ox').and_return([Gem::Version.new('2.14.28')])
+    end
+
+    it 'names a timed-out prompt and separates version repairs from missing gems' do
+      notice = described_class.consent_failure_notice('user consent timed out', %w[gtk3 ox sqlite3])
+      expect(notice).to start_with('The gem repair prompt was not answered within 2 minutes, so nothing was installed.')
+      expect(notice).to include("Not installed: sqlite3\n", 'Installed, but need a version repair: gtk3, ox')
+      expect(notice).not_to include('not installed. Exiting')
+    end
+
+    it 'names a declined and an unavailable prompt, and omits empty lists' do
+      declined = described_class.consent_failure_notice('user declined installation', %w[gtk3])
+      expect(declined).to start_with('The gem repair was declined').and include('version repair: gtk3')
+      expect(declined).not_to include('Not installed')
+      unavailable = described_class.consent_failure_notice('user consent not available', %w[sqlite3])
+      expect(unavailable).to start_with('Lich could not show the gem repair prompt').and include('Not installed: sqlite3')
+      expect(unavailable).not_to include('version repair')
+    end
+
+    it 'shows the notice and logs the same packages when consent fails' do
+      expect(described_class).to receive(:write_log).with(missing: %w[gtk3], groups: [:default], error: an_instance_of(described_class::ConsentError))
+      expect(described_class).to receive(:show_notice).with(a_string_including('not answered within 2 minutes', 'version repair: gtk3'))
+      described_class.report_consent_failure([{ 'members' => %w[cairo gtk3] }], [:default], 'user consent timed out', needed: %w[gtk3])
     end
   end
 
@@ -1011,11 +1053,24 @@ RSpec.describe Lich::GemCheck do
     end
 
     it 'writes missing gem names when provided' do
+      allow(described_class).to receive(:installed_versions).and_return([])
       described_class.write_log(missing: %w[ox sqlite3])
       contents = File.read(log_path)
       expect(contents).to include('Missing gems (detected):')
       expect(contents).to include('- ox')
       expect(contents).to include('- sqlite3')
+    end
+
+    it 'lists installed gems that only need a version repair apart from missing ones' do
+      allow(described_class).to receive(:installed_versions).and_call_original
+      allow(described_class).to receive(:installed_versions).with('ox').and_return([Gem::Version.new('2.14.28')])
+      allow(described_class).to receive(:installed_versions).with('sqlite3').and_return([])
+      described_class.write_log(missing: %w[ox sqlite3], error: described_class::ConsentError.new('user consent timed out'))
+      contents = File.read(log_path)
+      expect(contents).to include("Missing gems (detected):\n    - sqlite3\n")
+      expect(contents).to include("Installed gems needing a version repair:\n    - ox (installed: 2.14.28)\n")
+      expect(contents).to include('No gem repair ran: user consent timed out.')
+      expect(contents).not_to include("You're missing required Ruby gems")
     end
 
     it 'notes when the detector identified nothing' do
@@ -1167,6 +1222,13 @@ RSpec.describe Lich::GemCheck do
 
     it 'reports OK with version for installed gems in scope' do
       expect(described_class.dependency_report([:default])).to include('ox').and include('OK')
+    end
+
+    it 'does not call an installed gem OK when this start must repair its version' do
+      row = described_class.dependency_report([:default], repairs: %w[ox atk]).lines.find { |line| line.start_with?('ox') }
+      expect(row).to include('NEEDS VERSION REPAIR (2.14.28 installed)')
+      expect(row).not_to include('OK')
+      expect(described_class.dependency_report([:default], repairs: %w[atk])).to include('MISSING')
     end
 
     it 'reports MISSING for uninstalled gems in scope' do
