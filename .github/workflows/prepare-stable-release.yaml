@@ -179,7 +179,9 @@ jobs:
         if: ${{ steps.classify.outputs.skip != 'true' && steps.guard.outputs.has_releasables == 'true' }}
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.APP_ID }}
+          # `app-id` is deprecated in create-github-app-token v3. The Client ID
+          # is public (GET /apps/eo-release-bot), so it needs no secret.
+          client-id: Iv23liwDrHUabLQrygXq # eo-release-bot
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
@@ -202,7 +204,8 @@ jobs:
         env:
           RELEASEABLE_SHAS: ${{ steps.guard.outputs.releaseable_shas }}
           # Release PRs opened by the step above are authored by the GitHub App
-          # behind APP_ID ("<app-slug>[bot]"); older ones by github-actions[bot].
+          # eo-release-bot, whose key is APP_PRIVATE_KEY ("<app-slug>[bot]"); older
+          # ones by github-actions[bot].
           APP_BOT_LOGIN: ${{ steps.app-token.outputs.app-slug && format('{0}[bot]', steps.app-token.outputs.app-slug) || '' }}
         with:
           script: |
