@@ -1249,6 +1249,25 @@ RSpec.describe Lich::DependencyRecovery do
           expect(File.read(stub)).to eq("# prior gtk3 plugin stub\n")
         end
 
+        context 'when the replacement has no plugin but the installed version had a stub' do
+          let(:package) do
+            path = build_recovery_gem('2.0.0', replacement_body)
+            { 'name' => gem_name, 'version' => '2.0.0', 'filename' => File.basename(path),
+              'path' => path, 'sha256' => sha256(File.binread(path)) }
+          end
+
+          # RubyGems deletes the existing stub when installing a version
+          # without a plugin; a failed replacement must bring it back.
+          it 'restores the stub RubyGems removed' do
+            FileUtils.mkdir_p(File.dirname(stub))
+            File.write(stub, "# prior gtk3 plugin stub\n")
+            expect { subject.send(:run_windows_replacement!, payload) }.to raise_error(described_class::Error, /GTK runtime could not load/)
+
+            expect_original_runtime
+            expect(File.read(stub)).to eq("# prior gtk3 plugin stub\n")
+          end
+        end
+
         context 'when the replacement loads' do
           let(:replacement_body) { "FIXTURE_VERSION = '2.0.0'\n" }
 

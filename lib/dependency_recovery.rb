@@ -1070,8 +1070,9 @@ module Lich
     end
 
     # Tracks gem directories, gemspecs and native extension directories before
-    # installation, which may fail before writing a spec. RubyGems cache files
-    # and executable/plugin artifacts are outside this rollback contract;
+    # installation, which may fail before writing a spec. RubyGems plugin stubs
+    # are rolled back separately (#plugin_stub_snapshot, #restore_plugin_stubs).
+    # RubyGems cache files and executables are outside this rollback contract;
     # a leftover cached .gem does not register an installed package.
     # @param package [Hash] verified local artifact
     # @return [Array<String>] replacement-owned runtime paths
@@ -1082,8 +1083,8 @@ module Lich
     end
 
     # The RubyGems plugin stubs (+plugins/<name>_plugin.rb+ in the gem home)
-    # that installing +packages+ can write, with their current bytes, or nil
-    # where none exists yet. Gem::Installer writes a stub for each gem with a
+    # that installing +packages+ can write or remove, with their current bytes,
+    # or nil where none exists yet. Gem::Installer writes a stub for each gem with a
     # rubygems_plugin.rb (the GTK family's gobject-introspection, glib2 and
     # others), outside the gem's own folder, so rolling back the gem folders
     # alone leaves a stub pointing at a removed gem and every later RubyGems
@@ -1102,10 +1103,12 @@ module Lich
         sources = spec.files.select do |file|
           spec.require_paths.include?(File.dirname(file)) && File.basename(file).match?(/\Arubygems#{Gem.plugin_suffix_regexp}/)
         end
-        sources.each do |plugin|
-          path = File.join(plugins, "#{spec.name}_plugin#{File.extname(plugin)}")
-          stubs[path] = File.file?(path) ? File.binread(path) : nil
-        end
+        targets = sources.map { |plugin| File.join(plugins, "#{spec.name}_plugin#{File.extname(plugin)}") }
+        # A replacement without a plugin makes Gem::Installer#remove_plugins_for
+        # delete this gem's existing stubs, so record those too, with the same
+        # pattern it uses (it cannot match another gem's stub).
+        targets |= Gem::Util.glob_files_in_dir("#{spec.name}#{Gem.plugin_suffix_pattern}", plugins)
+        targets.each { |path| stubs[path] = File.file?(path) ? File.binread(path) : nil }
       end
     end
 
