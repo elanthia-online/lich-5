@@ -84,6 +84,21 @@ RSpec.describe 'Lich::Common::Script.exists?' do
     end
   end
 
+  describe 'a configured scripts directory whose name contains glob characters' do
+    it 'treats it as a literal path, not a pattern' do
+      configured = File.join(@dir, 'scripts[1]')
+      sibling = File.join(@dir, 'scripts1')
+      FileUtils.mkdir_p(File.join(configured, 'custom', 'pack'))
+      File.write(File.join(configured, 'custom', 'pack', 'installed.lic'), '')
+      FileUtils.mkdir_p(File.join(sibling, 'custom'))
+      File.write(File.join(sibling, 'custom', 'elsewhere.lic'), '')
+      stub_const('SCRIPT_DIR', configured)
+
+      expect(script_class.exists?('installed')).to be true
+      expect(script_class.exists?('elsewhere')).to be false
+    end
+  end
+
   describe 'names with an explicit extension' do
     it 'finds a root script by its file name' do
       touch('explicit.lic')
@@ -143,6 +158,36 @@ RSpec.describe 'Lich::Common::Script.exists?' do
     it 'returns false for nil instead of raising' do
       touch('anything.lic')
       expect(script_class.exists?(nil)).to be false
+    end
+  end
+
+  describe 'Script.startable_as?' do
+    it 'is true for a supported script in custom/<subdir>/' do
+      touch('custom', 'owner-repo', 'moonwatch.lic')
+      expect(script_class.startable_as?('moonwatch')).to be true
+    end
+
+    it 'is false for a .lich-only script, which Script.start cannot launch' do
+      touch('custom', 'owner-repo', 'moonwatch.lich')
+      expect(script_class.exists?('moonwatch')).to be true
+      expect(script_class.startable_as?('moonwatch')).to be false
+    end
+
+    it 'is false for a prefix-only match with a different registered name' do
+      touch('moonwatch2.lic')
+      expect(script_class.startable_as?('moonwatch')).to be false
+      expect(script_class.startable_as?('moonwatch2')).to be true
+    end
+
+    it 'matches case the way the launcher does' do
+      touch('Moonwatch.lic')
+      expect(script_class.startable_as?('moonwatch')).to be true
+    end
+
+    it 'returns false for nil and an empty name' do
+      touch('moonwatch.lic')
+      expect(script_class.startable_as?(nil)).to be false
+      expect(script_class.startable_as?('')).to be false
     end
   end
 

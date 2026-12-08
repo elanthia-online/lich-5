@@ -440,14 +440,23 @@ module Lich
       # Exact existence check for a bare script name, used by Script.exists?.
       # Unlike __find_script_file (which Script.start uses) it never
       # prefix-matches, so dependency checks such as Script.exists?('map') stay
-      # false when only mapdupes.lic is installed. Case follows the filesystem
-      # (File.exist?): case-sensitive on Linux, case-insensitive on Windows and
-      # macOS, as Script.exists? always behaved.
+      # false when only mapdupes.lic is installed. Case follows the configured
+      # filesystem: File.exist? delegates to the volume, so a case-insensitive
+      # volume resolves a differently-cased name and a case-sensitive one does
+      # not.
       # It looks in scripts/, custom/ and custom/<subdir>/, and keeps accepting
       # .lich, which Script.exists? has always accepted.
+      #
+      # @param script_name [String, nil] bare script name
+      # @return [Boolean] whether a candidate path exists
+      # @api private
       def Script.__script_file_exists?(script_name)
-        dirs = [SCRIPT_DIR, File.join(SCRIPT_DIR, "custom")]
-        dirs.concat(Dir.glob(File.join(SCRIPT_DIR, "custom", "*/")).map { |p| p.chomp("/") }.sort)
+        custom_dir = File.join(SCRIPT_DIR, "custom")
+        dirs = [SCRIPT_DIR, custom_dir]
+        # A literal base keeps a configured scripts directory whose name
+        # contains glob characters (--script-dir=scripts[1]) out of the
+        # pattern; only the immediate child segment is a wildcard.
+        dirs.concat(Dir.glob("*/", base: custom_dir).map { |entry| File.join(custom_dir, entry.chomp("/")) }.sort)
         extensions = %w[lic lich rb cmd wiz lic.gz rb.gz cmd.gz wiz.gz]
         dirs.any? { |dir| extensions.any? { |ext| File.exist?(File.join(dir, "#{script_name}.#{ext}")) } }
       end
@@ -1567,6 +1576,25 @@ module Lich
 
       def Script.exists?(script_name)
         @@elevated_exists.call(script_name)
+      end
+
+      # Whether {Script.start} would launch a script registered under this
+      # exact name. This is the launcher's own resolution, not
+      # {Script.exists?}: it accepts only lic/rb/cmd/wiz, so a .lich-only
+      # script is visible but not launchable, and it requires the resolved
+      # file to register under +script_name+, so a prefix match such as
+      # +moonwatch2.lic+ is not launchable as +moonwatch+. Matching follows the
+      # launcher, which is case-insensitive.
+      #
+      # @param script_name [String, nil] bare script name
+      # @return [Boolean] whether Script.start has a file to launch
+      def Script.startable_as?(script_name)
+        return false unless script_name.is_a?(String) && !script_name.empty?
+
+        file_name = __find_script_file(script_name)
+        return false if file_name.nil?
+
+        __script_registry_name(file_name).casecmp?(script_name) ? true : false
       end
 
       def Script.new_downstream_xml(line)
