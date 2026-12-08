@@ -83,6 +83,83 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_hosts_dir' do
   end
 end
 
+RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_hosts_file' do
+  source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
+
+  harness_class = Class.new do
+    source = File.read(source_path)
+    method_body = source[/^(?<ind>[ \t]*)def self\.handle_hosts_file\(argv_options\).*?^\k<ind>end$/m]
+    raise 'could not extract handle_hosts_file from argv_options.rb' unless method_body
+
+    module_eval(method_body.sub('def self.handle_hosts_file', 'def handle_hosts_file'))
+
+    attr_reader :announced
+
+    def announce(level, message)
+      (@announced ||= []) << [level, message]
+    end
+  end
+
+  let(:harness) { harness_class.new }
+  let(:lich) { Module.new { singleton_class.send(:attr_accessor, :hosts_file) } }
+
+  before { stub_const('Lich', lich) }
+
+  it 'makes --hosts-file the hosts file Lich edits' do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'hosts')
+      File.write(path, '')
+
+      harness.handle_hosts_file({ hosts_file: path })
+
+      expect(lich.hosts_file).to eq(path)
+      expect(harness.announced).to be_nil
+    end
+  end
+
+  it 'uses DIR/hosts for --hosts-dir' do
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, 'hosts'), '')
+
+      harness.handle_hosts_file({ hosts_dir: "#{dir}/" })
+
+      expect(lich.hosts_file).to eq("#{dir}/hosts")
+    end
+  end
+
+  it 'prefers --hosts-file over --hosts-dir' do
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, 'mine')
+      File.write(path, '')
+
+      harness.handle_hosts_file({ hosts_file: path, hosts_dir: "#{dir}/" })
+
+      expect(lich.hosts_file).to eq(path)
+    end
+  end
+
+  it 'keeps a path that does not exist, and warns that nothing will be redirected' do
+    missing = File.join(Dir.tmpdir, "lich-no-hosts-#{Process.pid}", 'hosts')
+
+    harness.handle_hosts_file({ hosts_file: missing })
+
+    expect(lich.hosts_file).to eq(missing)
+    expect(harness.announced).to eq([['warning', "hosts file #{missing} does not exist; Lich will not redirect the game host through a hosts file"]])
+  end
+
+  it 'leaves the system lookup alone without either option' do
+    harness.handle_hosts_file({})
+
+    expect(lich.hosts_file).to be_nil
+  end
+
+  it 'is wired into SideEffects after --hosts-dir, and --hosts-file is parsed into the option it reads' do
+    source = File.read(source_path)
+    expect(source).to match(/handle_hosts_dir\(argv_options\)\r?\n[ \t]*handle_hosts_file\(argv_options\)/)
+    expect(source).to match(/when \/\^--hosts-file=\(\.\+\)\$\/i\r?\n[ \t]*@argv_options\[:hosts_file\] = \$1/)
+  end
+end
+
 RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sentinel' do
   source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
 

@@ -163,6 +163,7 @@ module Lich
         def self.execute(argv_options)
           StartupTheme.apply(argv_options)
           handle_hosts_dir(argv_options)
+          handle_hosts_file(argv_options)
           handle_bind_address(argv_options)
           handle_detachable_client(argv_options)
           handle_sentinel(argv_options)
@@ -228,6 +229,23 @@ module Lich
               $stdout.puts "warning: given hosts directory does not exist: #{hosts_dir}"
             end
           end
+        end
+
+        # --hosts-file=PATH, or --hosts-dir=DIR for DIR/hosts: the hosts file
+        # Lich edits when it waits for a front end on the game port (the
+        # -g / instance-flag launch without --login). --hosts-file wins when
+        # both are given. A front end that connects to Lich directly can pass
+        # a file of its own, or one that does not exist, so the system hosts
+        # file is never changed.
+        def self.handle_hosts_file(argv_options)
+          path = argv_options[:hosts_file]
+          path ||= "#{argv_options[:hosts_dir]}hosts" if argv_options[:hosts_dir]
+          return unless path
+
+          Lich.hosts_file = path
+          return if File.exist?(path)
+
+          announce('warning', "hosts file #{path} does not exist; Lich will not redirect the game host through a hosts file")
         end
 
         def self.handle_detachable_client(argv_options)
