@@ -245,8 +245,10 @@ module Lich
           Lich.hosts_file = path
           return if File.exist?(path)
 
+          # Name the directory only when nothing is there at all. A directory
+          # that is really a file (--hosts-dir=/etc/hosts) names the full path.
           dir = File.dirname(path)
-          what = File.directory?(dir) ? "hosts file #{path}" : "hosts directory #{dir}"
+          what = File.exist?(dir) ? "hosts file #{path}" : "hosts directory #{dir}"
           announce('warning', "#{what} does not exist; Lich will not redirect the game host through a hosts file")
         end
 

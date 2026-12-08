@@ -242,6 +242,19 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects --hosts-dir through to the 
     expect(harness.announced.size).to eq(1)
     expect(harness.announced.first.last).to include(missing, 'does not exist', 'will not redirect')
   end
+
+  it 'names the full path when --hosts-dir is a file, not a directory' do
+    Dir.mktmpdir do |dir|
+      file = File.join(dir, 'hosts')
+      File.write(file, '')
+      ARGV.replace(["--hosts-dir=#{file}"])
+
+      harness.run({})
+
+      expect(lich.hosts_file).to eq("#{file}/hosts")
+      expect(harness.announced).to eq([['warning', "hosts file #{file}/hosts does not exist; Lich will not redirect the game host through a hosts file"]])
+    end
+  end
 end
 
 RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sentinel' do
