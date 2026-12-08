@@ -59,15 +59,23 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_hosts_dir' do
     end
   end
 
-  it 'warns and records nothing when the directory does not exist' do
+  it 'records a directory that does not exist, so it never falls back to the system hosts file' do
     missing = File.join(Dir.tmpdir, "lich-missing-hosts-#{Process.pid}")
     set_argv("--hosts-dir=#{missing}")
 
-    expect { harness.handle_hosts_dir(argv_options) }
-      .to output(/does not exist: #{Regexp.escape(missing)}/).to_stdout
+    # The warning comes from handle_hosts_file, which resolves DIR/hosts.
+    expect { harness.handle_hosts_dir(argv_options) }.not_to output.to_stdout
 
-    expect(argv_options).not_to have_key(:hosts_dir)
+    expect(argv_options[:hosts_dir]).to eq("#{missing}/")
     expect(ARGV).not_to include("--hosts-dir=#{missing}")
+  end
+
+  it 'normalises backslashes' do
+    set_argv('--hosts-dir=C:\\Lich\\hosts-dir')
+
+    harness.handle_hosts_dir(argv_options)
+
+    expect(argv_options[:hosts_dir]).to eq('C:/Lich/hosts-dir/')
   end
 
   it 'ignores the legacy space-separated form (regression guard for the equals switch)' do
@@ -138,13 +146,25 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_hosts_file' do
     end
   end
 
-  it 'keeps a path that does not exist, and warns that nothing will be redirected' do
-    missing = File.join(Dir.tmpdir, "lich-no-hosts-#{Process.pid}", 'hosts')
+  it 'keeps a path in a directory that does not exist, and warns that nothing will be redirected' do
+    missing_dir = File.join(Dir.tmpdir, "lich-no-hosts-#{Process.pid}")
+    missing = File.join(missing_dir, 'hosts')
 
     harness.handle_hosts_file({ hosts_file: missing })
 
     expect(lich.hosts_file).to eq(missing)
-    expect(harness.announced).to eq([['warning', "hosts file #{missing} does not exist; Lich will not redirect the game host through a hosts file"]])
+    expect(harness.announced).to eq([['warning', "hosts directory #{missing_dir} does not exist; Lich will not redirect the game host through a hosts file"]])
+  end
+
+  it 'keeps a missing file in an existing directory, and names the file' do
+    Dir.mktmpdir do |dir|
+      missing = File.join(dir, 'hosts')
+
+      harness.handle_hosts_file({ hosts_file: missing })
+
+      expect(lich.hosts_file).to eq(missing)
+      expect(harness.announced).to eq([['warning', "hosts file #{missing} does not exist; Lich will not redirect the game host through a hosts file"]])
+    end
   end
 
   it 'leaves the system lookup alone without either option' do
@@ -157,6 +177,70 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_hosts_file' do
     source = File.read(source_path)
     expect(source).to match(/handle_hosts_dir\(argv_options\)\r?\n[ \t]*handle_hosts_file\(argv_options\)/)
     expect(source).to match(/when \/\^--hosts-file=\(\.\+\)\$\/i\r?\n[ \t]*@argv_options\[:hosts_file\] = \$1/)
+  end
+end
+
+RSpec.describe 'Lich::Main::ArgvOptions::SideEffects --hosts-dir through to the hosts file' do
+  # Both handlers in the order SideEffects.execute runs them, so what
+  # handle_hosts_dir records is what handle_hosts_file reads.
+  source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
+
+  harness_class = Class.new do
+    source = File.read(source_path)
+    %w[handle_hosts_dir handle_hosts_file].each do |name|
+      body = source[/^(?<ind>[ \t]*)def self\.#{name}\(argv_options\).*?^\k<ind>end$/m]
+      raise "could not extract #{name} from argv_options.rb" unless body
+
+      module_eval(body.sub("def self.#{name}", "def #{name}"))
+    end
+
+    attr_reader :announced
+
+    def announce(level, message)
+      (@announced ||= []) << [level, message]
+    end
+
+    def run(argv_options)
+      handle_hosts_dir(argv_options)
+      handle_hosts_file(argv_options)
+    end
+  end
+
+  let(:harness) { harness_class.new }
+  let(:lich) { Module.new { singleton_class.send(:attr_accessor, :hosts_file) } }
+
+  before { stub_const('Lich', lich) }
+
+  around do |example|
+    original_argv = ARGV.dup
+    begin
+      example.run
+    ensure
+      ARGV.replace(original_argv)
+    end
+  end
+
+  it 'points Lich at DIR/hosts in an existing directory' do
+    Dir.mktmpdir do |dir|
+      File.write(File.join(dir, 'hosts'), '')
+      ARGV.replace(["--hosts-dir=#{dir}"])
+
+      harness.run({})
+
+      expect(lich.hosts_file).to eq("#{dir}/hosts")
+      expect(harness.announced).to be_nil
+    end
+  end
+
+  it 'never falls back to the system hosts file for a directory that does not exist' do
+    missing = File.join(Dir.tmpdir, "lich-missing-hosts-dir-#{Process.pid}")
+    ARGV.replace(["--hosts-dir=#{missing}"])
+
+    harness.run({})
+
+    expect(lich.hosts_file).to eq("#{missing}/hosts")
+    expect(harness.announced.size).to eq(1)
+    expect(harness.announced.first.last).to include(missing, 'does not exist', 'will not redirect')
   end
 end
 

@@ -217,17 +217,17 @@ module Lich
           announce('warning', result.warning) if result.warning
         end
 
+        # --hosts-dir=DIR: recorded (normalised, with a trailing slash) whether
+        # or not DIR exists. handle_hosts_file turns it into DIR/hosts and warns
+        # when that is missing; dropping a missing DIR here would send Lich back
+        # to the system hosts file, the one the option is there to avoid.
         def self.handle_hosts_dir(argv_options)
           if (arg = ARGV.find { |a| a =~ /^--hosts-dir=(.+)$/i })
             hosts_dir = arg[/^--hosts-dir=(.+)$/i, 1]
             ARGV.delete(arg)
-            if hosts_dir && File.exist?(hosts_dir)
-              hosts_dir = hosts_dir.tr('\\', '/')
-              hosts_dir += '/' unless hosts_dir[-1..-1] == '/'
-              argv_options[:hosts_dir] = hosts_dir
-            else
-              $stdout.puts "warning: given hosts directory does not exist: #{hosts_dir}"
-            end
+            hosts_dir = hosts_dir.tr('\\', '/')
+            hosts_dir += '/' unless hosts_dir[-1..-1] == '/'
+            argv_options[:hosts_dir] = hosts_dir
           end
         end
 
@@ -245,7 +245,9 @@ module Lich
           Lich.hosts_file = path
           return if File.exist?(path)
 
-          announce('warning', "hosts file #{path} does not exist; Lich will not redirect the game host through a hosts file")
+          dir = File.dirname(path)
+          what = File.directory?(dir) ? "hosts file #{path}" : "hosts directory #{dir}"
+          announce('warning', "#{what} does not exist; Lich will not redirect the game host through a hosts file")
         end
 
         def self.handle_detachable_client(argv_options)
