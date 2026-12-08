@@ -1269,6 +1269,12 @@ RSpec.describe Lich::DependencyRecovery do
       end
     end
 
+    it 'reads its own manifest for every platform RuntimeGemContract publishes' do
+      Lich::RuntimeGemContract::PLATFORMS.each do |platform|
+        expect(described_class.default_manifest_url(platform)).to include("/R4L5-gem-bundle-#{platform}/R4L5-gem-manifest.json"), platform
+      end
+    end
+
     it 'defaults to the running platform' do
       allow(Gem::Platform).to receive(:local).and_return(Gem::Platform.new('aarch64-mingw-ucrt'))
       expect(described_class.default_manifest_url).to eq(arm)

@@ -16,6 +16,7 @@ require 'tmpdir'
 require 'uri'
 require 'zlib'
 require_relative 'recovery_unit_policy'
+require_relative 'runtime_gem_contract'
 
 module Lich
   # Restores approved runtime gems from the Ruby4Lich5 manifest when an
@@ -28,17 +29,11 @@ module Lich
   # corruption and mismatched assets; they are not a substitute for signing,
   # because the manifest and assets currently share a publisher.
   class DependencyRecovery
-    DEFAULT_MANIFEST_URL = 'https://github.com/elanthia-online/Ruby4Lich5/releases/download/' \
-                           'R4L5-gem-bundle-x64-mingw-ucrt/R4L5-gem-manifest.json'
-    # Ruby4Lich5 publishes one manifest per Windows platform. Only platforms
-    # with their own published manifest are listed. Every other runtime (x64,
-    # x86, a Ruby Ruby4Lich5 does not target) keeps DEFAULT_MANIFEST_URL, so it
-    # still reads a real manifest, finds no target for itself and takes the
-    # unsupported-runtime fallback instead of failing on a missing URL.
-    PLATFORM_MANIFEST_URLS = {
-      'aarch64-mingw-ucrt' => 'https://github.com/elanthia-online/Ruby4Lich5/releases/download/' \
-                              'R4L5-gem-bundle-aarch64-mingw-ucrt/R4L5-gem-manifest.json'
-    }.freeze
+    # Ruby4Lich5 publishes one manifest per Windows platform, under the
+    # release tag R4L5-gem-bundle-<platform>.
+    MANIFEST_URL_FORMAT = 'https://github.com/elanthia-online/Ruby4Lich5/releases/download/' \
+                          'R4L5-gem-bundle-%s/R4L5-gem-manifest.json'
+    DEFAULT_MANIFEST_URL = format(MANIFEST_URL_FORMAT, RuntimeGemContract::PLATFORM)
     LOCK_FILENAME = '.lich-dependency-recovery.lock'
     HTTP_OPEN_TIMEOUT_SECONDS = 10
     HTTP_READ_TIMEOUT_SECONDS = 60
@@ -173,11 +168,17 @@ module Lich
       end
     end
 
-    # The manifest this runtime reads unless LICH_GEM_MANIFEST_URL is set.
+    # The manifest this runtime reads unless LICH_GEM_MANIFEST_URL is set:
+    # its own platform's when Ruby4Lich5 publishes one
+    # (RuntimeGemContract::PLATFORMS), otherwise the x64 one. A runtime without
+    # its own manifest (x86, a Ruby Ruby4Lich5 does not target) therefore
+    # still reads a real manifest, finds no target for itself and takes the
+    # unsupported-runtime fallback instead of failing on a missing URL. The
+    # list of published platforms lives only in RuntimeGemContract.
     # @param platform [Gem::Platform, String] the running Ruby's platform
     # @return [String] HTTPS manifest location
     def self.default_manifest_url(platform = Gem::Platform.local)
-      PLATFORM_MANIFEST_URLS.fetch(platform.to_s, DEFAULT_MANIFEST_URL)
+      format(MANIFEST_URL_FORMAT, RuntimeGemContract.runtime_platform(platform))
     end
 
     # @param manifest_url [String] HTTPS manifest location; LICH_GEM_MANIFEST_URL
