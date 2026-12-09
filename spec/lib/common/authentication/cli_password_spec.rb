@@ -1274,17 +1274,61 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
         expect(exit_code).to eq(3)
       end
 
-      it 'returns 1 when a character cannot be removed' do
+      it 'removes every unlisted character in one save, so entry.yaml.bak holds them all' do
         allow(Lich::Common::Authentication).to receive(:authenticate).and_return(
-          legacy_list(%w[DR], { char_name: 'Oldchar', game_code: 'DR', game_name: 'DragonRealms' })
+          legacy_list(%w[DR DRT], { char_name: 'Oldchar', game_code: 'DR', game_name: 'DragonRealms' })
         )
-        allow(Lich::Common::GUI::AccountManager).to receive(:remove_character).and_return(false)
+        before_prune = File.read(yaml_file)
+
+        exit_code = Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', prune: true)
+
+        expect(exit_code).to eq(0)
+        expect(stored_keys).to contain_exactly(%w[Oldchar DR], %w[Gschar GS3])
+        expect(YAML.safe_load_file("#{yaml_file}.bak")).to eq(YAML.safe_load(before_prune))
+      end
+
+      it 'returns 1 and removes nothing when the save fails' do
+        allow(Lich::Common::Authentication).to receive(:authenticate).and_return(
+          legacy_list(%w[DR DRT], { char_name: 'Oldchar', game_code: 'DR', game_name: 'DragonRealms' })
+        )
+        allow(Lich::Common::Authentication::EntryStore).to receive(:write_yaml_file).and_raise(Errno::EACCES)
 
         exit_code = nil
         expect {
-          exit_code = Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', prune: true)
-        }.to output(/error: Failed to remove Movedchar \(DR\)/).to_stdout
+          expect {
+            exit_code = Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', prune: true)
+          }.to output(/error: Failed to remove Movedchar \(DR\), Testchar \(DRT\)/).to_stdout
+        }.not_to(change { File.read(yaml_file) })
         expect(exit_code).to eq(1)
+      end
+
+      it 'keys removals on what the server returned, not on what conversion kept' do
+        allow(Lich::Common::Authentication).to receive(:authenticate).and_return(
+          legacy_list(%w[DR],
+                      { char_name: 'Oldchar', game_code: 'DR', game_name: 'DragonRealms' },
+                      { char_name: 'Movedchar', game_code: 'DR', game_name: 'DragonRealms' })
+        )
+        keep_first_only = ->(original, auth_data, frontend) { original.call(auth_data.first(1), frontend) }
+        allow(Lich::Common::GUI::AccountManager).to receive(:convert_auth_data_to_characters).and_wrap_original(&keep_first_only)
+
+        exit_code = Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', prune: true)
+
+        expect(exit_code).to eq(0)
+        expect(stored_keys).to include(%w[Movedchar DR])
+      end
+
+      it 'skips, with a note, an instance whose character list arrived incomplete' do
+        list = Lich::Common::Authentication::EAccess::LegacyCharacterList.new(%w[DRT], %w[DR])
+        list.push({ char_name: 'Oldchar', game_code: 'DR', game_name: 'DragonRealms' })
+        allow(Lich::Common::Authentication).to receive(:authenticate).and_return(list)
+
+        exit_code = nil
+        expect {
+          exit_code = Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', game_codes: %w[DR DRT], prune: true)
+        }.to output(/removed: Testchar \(DRT\).*note: Nothing pruned on DR - its character list did not match its count/m).to_stdout
+
+        expect(exit_code).to eq(0)
+        expect(stored_keys).to contain_exactly(%w[Oldchar DR], %w[Movedchar DR], %w[Movedchar DR], %w[Gschar GS3])
       end
     end
 

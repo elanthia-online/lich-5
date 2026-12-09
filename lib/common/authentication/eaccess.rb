@@ -22,17 +22,23 @@ module Lich
 
         # The result of the legacy enumeration ({.auth} with legacy: true): the
         # character hashes, as an Array, plus the game codes of the instances whose
-        # character list was read. An instance with no characters adds no entries,
-        # so only this list tells "listed, no characters" apart from "not listed"
-        # (not subscribed, or not a Stormfront instance).
+        # character list was read in full. An instance with no characters adds no
+        # entries, so only this list tells "listed, no characters" apart from "not
+        # listed" (not subscribed, or not a Stormfront instance).
         class LegacyCharacterList < Array
-          # @return [Array<String>] game codes whose C reply was read, in server order
+          # @return [Array<String>] game codes whose C reply was read in full, in server order
           attr_reader :enumerated_game_codes
 
-          # @param enumerated_game_codes [Array<String>] game codes already read
-          def initialize(enumerated_game_codes = [])
+          # @return [Array<String>] game codes whose C reply had a header but a different
+          #   number of characters than the header's count, in server order
+          attr_reader :incomplete_game_codes
+
+          # @param enumerated_game_codes [Array<String>] game codes already read in full
+          # @param incomplete_game_codes [Array<String>] game codes already read in part
+          def initialize(enumerated_game_codes = [], incomplete_game_codes = [])
             super()
             @enumerated_game_codes = enumerated_game_codes
+            @incomplete_game_codes = incomplete_game_codes
           end
         end
 
@@ -339,10 +345,15 @@ module Lich
                     if defined?(Lich::Common::Account)
                       Lich::Common::Account.members = response
                     end
-                    # Only a well-formed reply counts as listed: --prune drops stored
-                    # characters an enumerated instance no longer lists.
-                    login_info.enumerated_game_codes << game_code if response =~ C_RESPONSE_HEADER
-                    parse_character_entries(response).each do |char_code, char_name|
+                    # Only a reply read in full counts as listed: --prune drops stored
+                    # characters an enumerated instance no longer lists, so a reply cut
+                    # short must not count, or the characters it lost would be removed.
+                    entries = parse_character_entries(response)
+                    case character_count_matches?(response, entries)
+                    when true then login_info.enumerated_game_codes << game_code
+                    when false then login_info.incomplete_game_codes << game_code
+                    end
+                    entries.each do |char_code, char_name|
                       hash = { :game_code => "#{game_code}", :game_name => "#{game_name}",
                               :char_code => "#{char_code}", :char_name => "#{char_name}" }
                       login_info.push(hash)
@@ -383,6 +394,23 @@ module Lich
           c_response.sub(C_RESPONSE_HEADER, '')
                     .scan(/[^\t]+\t[^\t\n]+/)
                     .map { |code_name| code_name.split("\t") }
+        end
+
+        # Whether a C reply holds as many code/name pairs as its header says. The
+        # header's first count is read as the number of characters: the live
+        # replies on #2556 have 0 with no pairs and 1 with one pair. {.read} takes
+        # a single sysread, so a reply split across reads would still match the
+        # header but lack its last pairs.
+        #
+        # @param c_response [String] raw C command response from the server
+        # @param entries [Array<Array(String, String)>] the reply's pairs, from {.parse_character_entries}
+        # @return [Boolean, nil] nil when the reply has no C header at all
+        # @api private
+        def self.character_count_matches?(c_response, entries)
+          header = c_response[C_RESPONSE_HEADER]
+          return nil unless header
+
+          header.split("\t")[1].to_i == entries.size
         end
 
         # @api private

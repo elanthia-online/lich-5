@@ -351,6 +351,47 @@ RSpec.describe Lich::Common::Authentication::EAccess do
       expect(result.enumerated_game_codes).to eq(%w[DRF])
       expect(result.map { |char| char[:char_name] }).to eq(%w[Fallen])
     end
+
+    # EAccess.read takes one sysread, so a C reply split across reads arrives with
+    # its header but without its last pairs.
+    it 'does not count an instance as listed when its C reply has fewer pairs than its count' do
+      allow(described_class).to receive(:read).and_return(
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345',
+        "A\tACCT\tKEY\tSESSIONKEY\tHolder\n",
+        "M\tDR\tDragonRealms\tDRF\tDragonRealms Fallen\n",
+        "N\tDR\tSTORM\n", "F\tNORMAL\n", "G\tDR\tNORMAL\t0\t\n", "P\tDR\t1495\n", "C\t2\t16\t1\t1\tW_ACCT_W010\tAlpha",
+        "N\tDRF\tSTORM\n", "F\tNORMAL\n", "G\tDRF\tNORMAL\t0\t\n", "P\tDRF\t1495\n",
+        "C\t2\t1\t0\t0\tW_ACCT_W011\tFallen\tW_ACCT_W012\tRisen\n"
+      )
+
+      result = described_class.auth(account: 'ACCT', password: 'pass', legacy: true)
+
+      expect(result.enumerated_game_codes).to eq(%w[DRF])
+      expect(result.incomplete_game_codes).to eq(%w[DR])
+      # The characters that did arrive are still returned, so they can be added.
+      expect(result.map { |char| char[:char_name] }).to eq(%w[Alpha Fallen Risen])
+    end
+  end
+
+  describe '.character_count_matches?' do
+    def matches?(reply)
+      described_class.character_count_matches?(reply, described_class.parse_character_entries(reply))
+    end
+
+    it 'is true when the pairs match the count, including an empty instance' do
+      expect(matches?("C\t0\t1\t0\t1")).to be(true)
+      expect(matches?("C\t1\t100\t0\t1\tW_ACCT_W002\tGrimaldo")).to be(true)
+      expect(matches?("C\t2\t16\t1\t1\tW_ACCT_W010\tAlpha\tW_ACCT_W013\tBeta\n")).to be(true)
+    end
+
+    it 'is false when the pairs and the count differ' do
+      expect(matches?("C\t2\t16\t1\t1\tW_ACCT_W010\tAlpha")).to be(false)
+      expect(matches?("C\t0\t16\t1\t1\tW_ACCT_W010\tAlpha")).to be(false)
+    end
+
+    it 'is nil when the reply has no C header' do
+      expect(matches?("PROBLEM\n")).to be_nil
+    end
   end
 
   describe 'LegacyCharacterList' do
@@ -363,8 +404,9 @@ RSpec.describe Lich::Common::Authentication::EAccess do
       expect(list.enumerated_game_codes).to eq(%w[DR])
     end
 
-    it 'starts with no enumerated instances by default' do
+    it 'starts with no enumerated or incomplete instances by default' do
       expect(described_class::LegacyCharacterList.new.enumerated_game_codes).to eq([])
+      expect(described_class::LegacyCharacterList.new.incomplete_game_codes).to eq([])
     end
   end
 

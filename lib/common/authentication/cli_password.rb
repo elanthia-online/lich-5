@@ -453,6 +453,7 @@ module Lich
             # An instance with no characters adds no entries, so the instances --prune may
             # clear come from what the server listed, not from the characters returned.
             prune_codes = prune ? prunable_game_codes(auth_data, game_codes) : []
+            skipped_codes = prune ? incomplete_prune_codes(auth_data, game_codes) : []
 
             unless auth_data.is_a?(Array) && (!auth_data.empty? || !prune_codes.empty?)
               puts "error: Authentication failed or no characters found"
@@ -517,7 +518,9 @@ module Lich
             # config would append a second entry rather than match the existing one.
             stored_characters = yaml_data['accounts'][account]['characters']
             new_characters = reject_stored_characters(character_list, stored_characters)
-            unlisted = prune ? unlisted_characters(stored_characters, character_list, prune_codes) : []
+            # Listed means what the server returned, not what conversion kept, so a
+            # conversion that drops some entries can't turn them into removals.
+            unlisted = prune ? unlisted_characters(stored_characters, auth_data.grep(Hash), prune_codes) : []
 
             # Merge into existing account using AccountManager (preserves other data)
             unless new_characters.empty? ||
@@ -527,18 +530,29 @@ module Lich
               return 1
             end
 
-            unlisted.each do |char_name, game_code|
-              unless Lich::Common::GUI::AccountManager.remove_character(data_dir, account, char_name, game_code)
-                puts "error: Failed to remove #{char_name} (#{game_code})"
-                Lich.log "error: CLI refresh characters failed - could not remove #{char_name} (#{game_code}) from '#{account}'"
+            # One batch, so entry.yaml.bak keeps every pruned record and a failed save
+            # removes nothing.
+            removed = []
+            unless unlisted.empty?
+              removed = Lich::Common::GUI::AccountManager.remove_characters(data_dir, account, unlisted)
+              unless removed
+                names = unlisted.map { |char_name, game_code| "#{char_name} (#{game_code})" }.join(', ')
+                puts "error: Failed to remove #{names}"
+                Lich.log "error: CLI refresh characters failed - could not remove #{names} from '#{account}'"
                 return 1
               end
+            end
+            removed.each do |char_name, game_code|
               puts "removed: #{char_name} (#{game_code}) - the server no longer lists it"
               Lich.log "info: Pruned #{char_name} (#{game_code}) from account '#{account}' - the server no longer lists it"
             end
+            skipped_codes.each do |game_code|
+              puts "note: Nothing pruned on #{game_code} - its character list did not match its count, rerun to retry"
+              Lich.log "warning: Skipped pruning #{game_code} for '#{account}' - its C reply did not match its character count"
+            end
 
             summary = [new_characters.empty? ? 'no new characters' : "#{new_characters.length} added"]
-            summary << "#{unlisted.length} removed" if prune
+            summary << "#{removed.length} removed" if prune
             summary << "#{character_list.length} #{found}"
             puts "success: Characters refreshed for account '#{account}' (#{summary.join(', ')})"
             Lich.log "info: Characters refreshed for account '#{account}' (#{summary.join(', ')})"
@@ -745,13 +759,28 @@ module Lich
         end
 
         # @api private
+        # The instances a prune skips because their character list came back
+        # incomplete (see EAccess.character_count_matches?), narrowed to game_codes
+        # when given.
+        #
+        # @param auth_data [Object] the legacy authentication result
+        # @param game_codes [Array<String>, nil] the --game-code filter, if any
+        # @return [Array<String>] game codes read in part
+        def self.incomplete_prune_codes(auth_data, game_codes)
+          return [] unless auth_data.respond_to?(:incomplete_game_codes)
+
+          incomplete = auth_data.incomplete_game_codes
+          game_codes ? incomplete & game_codes : incomplete.dup
+        end
+
+        # @api private
         # The stored characters a prune removes: those on a prunable instance that the
         # server's list no longer includes. Identity is char_name + game_code, as in
         # reject_stored_characters, so each character appears once however many
         # records (frontends, custom launches) it has.
         #
         # @param stored [Array<Hash>, nil] the account's entry.yaml characters (string keys)
-        # @param fetched [Array<Hash>] characters built from the auth response (symbol keys)
+        # @param fetched [Array<Hash>] the character hashes the server returned (symbol keys)
         # @param game_codes [Array<String>] instances that may be pruned
         # @return [Array<Array(String, String)>] [char_name, game_code] pairs to remove
         def self.unlisted_characters(stored, fetched, game_codes)

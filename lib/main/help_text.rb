@@ -180,7 +180,8 @@ module Lich
             --prune also removes saved characters the servers no longer list,
             such as one moved to another account. Only instances the account
             is subscribed to are checked; characters saved on other instances
-            are left alone.
+            are left alone. An instance whose list arrives incomplete is not
+            pruned, and a note says so.
 
           Modes:
             plaintext
