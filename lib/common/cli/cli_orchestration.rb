@@ -199,8 +199,8 @@ module Lich
           account = ARGV[idx + 1]
 
           lich_script = File.join(LICH_DIR, 'lich.rbw')
-          usage = "Usage: ruby #{lich_script} --refresh-characters ACCOUNT [--frontend FRONTEND]\n" \
-                  "   or: ruby #{lich_script} -rc ACCOUNT [--frontend FRONTEND]"
+          usage = "Usage: ruby #{lich_script} --refresh-characters ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]]\n" \
+                  "   or: ruby #{lich_script} -rc ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]]"
 
           account = CliOptionValidator.require_positional(account, name: 'ACCOUNT', usage: usage)
 
@@ -209,7 +209,33 @@ module Lich
             usage: usage,
             valid_values: Lich::Common::Authentication::LoginHelpers::VALID_FRONTENDS
           )
-          exit Lich::Common::Authentication::CLIPassword.refresh_characters(account, frontend)
+          game_codes = extract_game_code_list(usage)
+          exit Lich::Common::Authentication::CLIPassword.refresh_characters(account, frontend, game_codes: game_codes)
+        end
+
+        # Reads a comma-separated --game-code list (e.g. "DR,DRF"). Exits with the
+        # usage message when the flag has no value or any code in it is not a
+        # recognized game code.
+        #
+        # @param usage [String] usage line printed alongside any error message
+        # @return [Array<String>, nil] the game codes, without duplicates, or nil
+        #   when --game-code was not supplied
+        # @api private
+        def self.extract_game_code_list(usage)
+          value = CliOptionValidator.extract_flag_value('--game-code', usage: usage)
+          return nil if value.nil?
+
+          codes = value.split(',', -1).map(&:strip)
+          unless codes.all? { |code| Lich::Common::Authentication::LoginHelpers.valid_game_code?(code) }
+            CliOptionValidator.reject_invalid_value(
+              '--game-code',
+              value,
+              valid_values: Lich::Common::Authentication::LoginHelpers::VALID_GAME_CODES,
+              usage: usage
+            )
+          end
+
+          codes.uniq
         end
 
         def self.handle_add_character

@@ -31,7 +31,7 @@ RSpec.describe Lich::Main::HelpText do
     it 'documents the refresh-characters and add-character account commands' do
       output = described_class.render('accounts')
 
-      expect(output).to include('--refresh-characters ACCOUNT [--frontend FRONTEND]')
+      expect(output).to include('--refresh-characters ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]]')
       expect(output).to include('--add-character ACCOUNT CHAR_NAME')
     end
 

@@ -1123,6 +1123,49 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
       expect(exit_code).to eq(3)
     end
 
+    context 'with game_codes' do
+      let(:fetched) do
+        [
+          { char_name: 'Newchar', game_code: 'DR', game_name: 'DragonRealms' },
+          { char_name: 'Testchar', game_code: 'DRT', game_name: 'DragonRealms Prime Test' },
+          { char_name: 'Fallenchar', game_code: 'DRF', game_name: 'DragonRealms Fallen' }
+        ]
+      end
+
+      before do
+        allow(Lich::Common::Authentication).to receive(:authenticate).and_return(fetched)
+        allow(Lich::Common::GUI::AccountManager).to receive(:add_or_update_account).and_return(true)
+        allow(Lich::Common::GUI::AccountManager).to receive(:convert_auth_data_to_characters).and_call_original
+      end
+
+      it 'converts and saves only characters on the requested instances' do
+        exit_code = nil
+        expect {
+          exit_code = Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', game_codes: %w[DR DRF])
+        }.to output(/\(2 added, 2 found on DR, DRF\)/).to_stdout
+
+        expect(exit_code).to eq(0)
+        expect(Lich::Common::GUI::AccountManager).to have_received(:convert_auth_data_to_characters)
+          .with([fetched[0], fetched[2]], 'wizard')
+      end
+
+      it 'returns 3 without saving when the account has no characters on the requested instances' do
+        exit_code = nil
+        expect {
+          exit_code = Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', game_codes: %w[GS3])
+        }.to output(/error: No characters found on GS3/).to_stdout
+
+        expect(exit_code).to eq(3)
+        expect(Lich::Common::GUI::AccountManager).not_to have_received(:add_or_update_account)
+      end
+
+      it 'considers every instance when game_codes is nil' do
+        Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard')
+
+        expect(Lich::Common::GUI::AccountManager).to have_received(:convert_auth_data_to_characters).with(fetched, 'wizard')
+      end
+    end
+
     it 'merges fetched characters into existing account via AccountManager.add_or_update_account' do
       allow(Lich::Common::Authentication).to receive(:authenticate)
         .and_return([{ char_name: 'Newchar', game_code: 'DR', game_name: 'DragonRealms' }])
