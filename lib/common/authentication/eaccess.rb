@@ -20,6 +20,22 @@ module Lich
           end
         end
 
+        # The result of the legacy enumeration ({.auth} with legacy: true): the
+        # character hashes, as an Array, plus the game codes of the instances whose
+        # character list was read. An instance with no characters adds no entries,
+        # so only this list tells "listed, no characters" apart from "not listed"
+        # (not subscribed, or not a Stormfront instance).
+        class LegacyCharacterList < Array
+          # @return [Array<String>] game codes whose C reply was read, in server order
+          attr_reader :enumerated_game_codes
+
+          # @param enumerated_game_codes [Array<String>] game codes already read
+          def initialize(enumerated_game_codes = [])
+            super()
+            @enumerated_game_codes = enumerated_game_codes
+          end
+        end
+
         PACKET_SIZE = 8192
 
         # Character code that enters the character generator instead of selecting an existing character.
@@ -192,7 +208,7 @@ module Lich
         # @param game_code [String, nil] game instance code (e.g. "DR", "GS3")
         # @param legacy [Boolean] use legacy multi-game enumeration flow
         # @param generator [Boolean] enter the character generator instead of selecting a character
-        # @return [Hash, Array] login info hash (normal) or array of character hashes (legacy)
+        # @return [Hash, LegacyCharacterList] login info hash (normal) or list of character hashes (legacy)
         # @raise [AuthenticationError] on auth failure or character not found
         def self.auth(password:, account:, character: nil, game_code: nil, legacy: false, generator: false)
           # Set Account module state
@@ -301,7 +317,7 @@ module Lich
                 LaunchResult.normalize(parsed)
               end
             else
-              login_info = Array.new
+              login_info = LegacyCharacterList.new
               for game in response.sub(/^M\t/, '').scan(/[^\t]+\t[^\t\n]+/)
                 game_code, game_name = game.split("\t")
                 # pp "M:response = %s" % response
@@ -323,6 +339,9 @@ module Lich
                     if defined?(Lich::Common::Account)
                       Lich::Common::Account.members = response
                     end
+                    # Only a well-formed reply counts as listed: --prune drops stored
+                    # characters an enumerated instance no longer lists.
+                    login_info.enumerated_game_codes << game_code if response =~ C_RESPONSE_HEADER
                     parse_character_entries(response).each do |char_code, char_name|
                       hash = { :game_code => "#{game_code}", :game_name => "#{game_name}",
                               :char_code => "#{char_code}", :char_name => "#{char_name}" }

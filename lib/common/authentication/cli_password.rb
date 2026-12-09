@@ -392,12 +392,20 @@ module Lich
         # refresh can skip instances such as Prime Test (DRT, GST), whose characters
         # are snapshots that can belong to another account by now.
         #
+        # With prune, stored characters the server no longer lists are removed too,
+        # every record of each (any frontend or custom launch), so the account can be
+        # synced after a character moves to another account. Only instances the server
+        # listed are pruned (narrowed to game_codes when given): a stored character on
+        # an instance the account is not subscribed to is left alone, because the
+        # server never says what is there.
+        #
         # @param account [String] Account username
         # @param frontend [String, nil] Frontend (wizard, stormfront, avalon, or nil)
-        # @param game_codes [Array<String>, nil] Only add characters on these game
-        #   instances (e.g. ["DR", "DRF"]); nil considers every instance
+        # @param game_codes [Array<String>, nil] Only add (and prune) characters on these
+        #   game instances (e.g. ["DR", "DRF"]); nil considers every instance
+        # @param prune [Boolean] Also remove stored characters the server no longer lists
         # @return [Integer] Exit code (0=success, 1=save error, 2=account not found, 3=auth failed, 4=decrypt failed)
-        def self.refresh_characters(account, frontend = nil, game_codes: nil)
+        def self.refresh_characters(account, frontend = nil, game_codes: nil, prune: false)
           account = account.upcase
 
           data_dir = DATA_DIR
@@ -442,7 +450,11 @@ module Lich
               legacy: true
             )
 
-            unless auth_data && auth_data.is_a?(Array) && !auth_data.empty?
+            # An instance with no characters adds no entries, so the instances --prune may
+            # clear come from what the server listed, not from the characters returned.
+            prune_codes = prune ? prunable_game_codes(auth_data, game_codes) : []
+
+            unless auth_data.is_a?(Array) && (!auth_data.empty? || !prune_codes.empty?)
               puts "error: Authentication failed or no characters found"
               Lich.log "error: CLI refresh characters failed - game server authentication failed for '#{account}'"
               return 3
@@ -453,7 +465,7 @@ module Lich
             if game_codes
               instances = game_codes.join(', ')
               auth_data = auth_data.select { |char_data| char_data.is_a?(Hash) && game_codes.include?(char_data[:game_code]) }
-              if auth_data.empty?
+              if auth_data.empty? && prune_codes.empty?
                 puts "error: No characters found on #{instances}"
                 Lich.log "error: CLI refresh characters failed - no characters on #{instances} for '#{account}'"
                 return 3
@@ -483,12 +495,14 @@ module Lich
               selected_frontend || 'stormfront'
             )
 
-            # Defensive guard: auth_data was already confirmed non-empty above, and on the
-            # only production path here (EAccess.auth's legacy branch) every entry carries
-            # char_name/game_name/game_code, so this can't currently happen. Guards against
-            # convert_auth_data_to_characters's filter (or the auth path) changing later and
-            # silently reporting "success (0 found)".
-            if character_list.empty?
+            # Defensive guard: on the only production path here (EAccess.auth's legacy
+            # branch) every entry carries char_name/game_name/game_code, so this can't
+            # currently happen. Guards against convert_auth_data_to_characters's filter (or
+            # the auth path) changing later and silently reporting "success (0 found)" -
+            # or, with prune, removing every stored character because none were converted.
+            # An empty auth_data only gets here with prune, when a listed instance really
+            # has no characters.
+            if character_list.empty? && !auth_data.empty?
               puts "error: No valid characters found after conversion"
               Lich.log "error: CLI refresh characters failed - conversion produced no characters for '#{account}'"
               return 3
@@ -501,31 +515,38 @@ module Lich
             # every record built here carries the one selected frontend and a nil custom
             # launch, so handing it a stored character under any other frontend or launch
             # config would append a second entry rather than match the existing one.
-            new_characters = reject_stored_characters(
-              character_list,
-              yaml_data['accounts'][account]['characters']
-            )
-
-            if new_characters.empty?
-              puts "success: Characters refreshed for account '#{account}' (no new characters, #{character_list.length} #{found})"
-              Lich.log "info: Characters refreshed for account '#{account}' - no new characters (#{character_list.length} #{found})"
-              return 0
-            end
+            stored_characters = yaml_data['accounts'][account]['characters']
+            new_characters = reject_stored_characters(character_list, stored_characters)
+            unlisted = prune ? unlisted_characters(stored_characters, character_list, prune_codes) : []
 
             # Merge into existing account using AccountManager (preserves other data)
-            if Lich::Common::GUI::AccountManager.add_or_update_account(data_dir, account, password, new_characters)
-              puts "success: Characters refreshed for account '#{account}' (#{new_characters.length} added, #{character_list.length} #{found})"
-              Lich.log "info: Characters refreshed successfully for account '#{account}' (#{new_characters.length} added, #{character_list.length} #{found})"
-              if selected_frontend.nil? || selected_frontend.empty?
-                puts "note: No frontend selected - defaulted to stormfront, rerun with --frontend to change it"
-                Lich.log "warning: No frontend selected for account '#{account}' - characters stored with frontend defaulted to stormfront"
-              end
-              0
-            else
+            unless new_characters.empty? ||
+                   Lich::Common::GUI::AccountManager.add_or_update_account(data_dir, account, password, new_characters)
               puts "error: Failed to save characters"
               Lich.log "error: CLI refresh characters failed - could not save account '#{account}'"
-              1
+              return 1
             end
+
+            unlisted.each do |char_name, game_code|
+              unless Lich::Common::GUI::AccountManager.remove_character(data_dir, account, char_name, game_code)
+                puts "error: Failed to remove #{char_name} (#{game_code})"
+                Lich.log "error: CLI refresh characters failed - could not remove #{char_name} (#{game_code}) from '#{account}'"
+                return 1
+              end
+              puts "removed: #{char_name} (#{game_code}) - the server no longer lists it"
+              Lich.log "info: Pruned #{char_name} (#{game_code}) from account '#{account}' - the server no longer lists it"
+            end
+
+            summary = [new_characters.empty? ? 'no new characters' : "#{new_characters.length} added"]
+            summary << "#{unlisted.length} removed" if prune
+            summary << "#{character_list.length} #{found}"
+            puts "success: Characters refreshed for account '#{account}' (#{summary.join(', ')})"
+            Lich.log "info: Characters refreshed for account '#{account}' (#{summary.join(', ')})"
+            if !new_characters.empty? && (selected_frontend.nil? || selected_frontend.empty?)
+              puts "note: No frontend selected - defaulted to stormfront, rerun with --frontend to change it"
+              Lich.log "warning: No frontend selected for account '#{account}' - characters stored with frontend defaulted to stormfront"
+            end
+            0
           rescue StandardError => e
             # CRITICAL: Only log e.message, NEVER log password values
             puts "error: #{e.message}"
@@ -706,6 +727,44 @@ module Lich
             Lich.log "error: CLI change master password failed: #{e.message}"
             1
           end
+        end
+
+        # @api private
+        # The instances whose stored characters a prune may remove: those the legacy
+        # enumeration listed, narrowed to game_codes when given. A result without
+        # that list (anything but an EAccess::LegacyCharacterList) prunes nothing.
+        #
+        # @param auth_data [Object] the legacy authentication result
+        # @param game_codes [Array<String>, nil] the --game-code filter, if any
+        # @return [Array<String>] game codes that may be pruned
+        def self.prunable_game_codes(auth_data, game_codes)
+          return [] unless auth_data.respond_to?(:enumerated_game_codes)
+
+          listed = auth_data.enumerated_game_codes
+          game_codes ? listed & game_codes : listed.dup
+        end
+
+        # @api private
+        # The stored characters a prune removes: those on a prunable instance that the
+        # server's list no longer includes. Identity is char_name + game_code, as in
+        # reject_stored_characters, so each character appears once however many
+        # records (frontends, custom launches) it has.
+        #
+        # @param stored [Array<Hash>, nil] the account's entry.yaml characters (string keys)
+        # @param fetched [Array<Hash>] characters built from the auth response (symbol keys)
+        # @param game_codes [Array<String>] instances that may be pruned
+        # @return [Array<Array(String, String)>] [char_name, game_code] pairs to remove
+        def self.unlisted_characters(stored, fetched, game_codes)
+          listed = fetched.map do |char|
+            [Lich::Common::Authentication::EntryStore.normalize_character_name(char[:char_name]), char[:game_code]]
+          end
+
+          (stored || []).filter_map { |char|
+            next unless game_codes.include?(char['game_code'])
+
+            key = [Lich::Common::Authentication::EntryStore.normalize_character_name(char['char_name']), char['game_code']]
+            key unless listed.include?(key)
+          }.uniq
         end
 
         # @api private

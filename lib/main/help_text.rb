@@ -144,7 +144,7 @@ module Lich
 
           Commands:
             --add-account ACCOUNT [--password-stdin] [--frontend FRONTEND]
-            --refresh-characters ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]]
+            --refresh-characters ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]] [--prune]
             --add-character ACCOUNT CHAR_NAME --game-code CODE [--frontend FRONTEND]
             --change-account-password ACCOUNT [--password-stdin]
             --change-master-password [--password-stdin]
@@ -173,6 +173,15 @@ module Lich
             On Windows, pipe it from PowerShell 7 (pwsh) or cmd.
             Windows PowerShell 5.1 changes non-ASCII characters in a pipe.
 
+          Refreshing characters (--refresh-characters):
+            Adds the characters the game servers list that are not saved yet.
+            --game-code DR,DRF only looks at those instances, e.g. to skip
+            Prime Test (DRT, GST), whose characters are old copies.
+            --prune also removes saved characters the servers no longer list,
+            such as one moved to another account. Only instances the account
+            is subscribed to are checked; characters saved on other instances
+            are left alone.
+
           Modes:
             plaintext
             standard
@@ -192,6 +201,7 @@ module Lich
             $env:PASSWORD | lich --add-account MYACCOUNT --password-stdin
             lich --refresh-characters MYACCOUNT
             lich --refresh-characters MYACCOUNT --game-code DR,DRF
+            lich --refresh-characters MYACCOUNT --prune
             lich --add-character MYACCOUNT NewCharName --game-code DR
             lich --change-account-password MYACCOUNT
             lich --change-master-password

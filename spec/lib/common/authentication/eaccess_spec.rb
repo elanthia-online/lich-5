@@ -331,6 +331,40 @@ RSpec.describe Lich::Common::Authentication::EAccess do
       expect(result).to eq([
                              { game_code: 'GSF', game_name: 'GemStone IV Shattered', char_code: 'W_ACCT_W002', char_name: 'Grimaldo' }
                            ])
+      # Instances with no characters are still listed, so --prune can clear them;
+      # GS3 (not subscribed) was never asked.
+      expect(result).to be_a(described_class::LegacyCharacterList)
+      expect(result.enumerated_game_codes).to eq(%w[DR DRT GSF GST])
+    end
+
+    it 'does not count an instance as listed when its C reply is not a character list' do
+      allow(described_class).to receive(:read).and_return(
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345',
+        "A\tACCT\tKEY\tSESSIONKEY\tHolder\n",
+        "M\tDR\tDragonRealms\tDRF\tDragonRealms Fallen\n",
+        "N\tDR\tSTORM\n", "F\tNORMAL\n", "G\tDR\tNORMAL\t0\t\n", "P\tDR\t1495\n", "PROBLEM\n",
+        "N\tDRF\tSTORM\n", "F\tNORMAL\n", "G\tDRF\tNORMAL\t0\t\n", "P\tDRF\t1495\n", "C\t1\t1\t0\t0\tW_ACCT_W009\tFallen"
+      )
+
+      result = described_class.auth(account: 'ACCT', password: 'pass', legacy: true)
+
+      expect(result.enumerated_game_codes).to eq(%w[DRF])
+      expect(result.map { |char| char[:char_name] }).to eq(%w[Fallen])
+    end
+  end
+
+  describe 'LegacyCharacterList' do
+    it 'behaves as an Array of character hashes for existing callers' do
+      list = described_class::LegacyCharacterList.new(%w[DR])
+      list.push({ char_name: 'Grimaldo' })
+
+      expect(list).to be_a(Array)
+      expect(list).to eq([{ char_name: 'Grimaldo' }])
+      expect(list.enumerated_game_codes).to eq(%w[DR])
+    end
+
+    it 'starts with no enumerated instances by default' do
+      expect(described_class::LegacyCharacterList.new.enumerated_game_codes).to eq([])
     end
   end
 

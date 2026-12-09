@@ -199,8 +199,8 @@ module Lich
           account = ARGV[idx + 1]
 
           lich_script = File.join(LICH_DIR, 'lich.rbw')
-          usage = "Usage: ruby #{lich_script} --refresh-characters ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]]\n" \
-                  "   or: ruby #{lich_script} -rc ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]]"
+          usage = "Usage: ruby #{lich_script} --refresh-characters ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]] [--prune]\n" \
+                  "   or: ruby #{lich_script} -rc ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]] [--prune]"
 
           account = CliOptionValidator.require_positional(account, name: 'ACCOUNT', usage: usage)
 
@@ -210,7 +210,8 @@ module Lich
             valid_values: Lich::Common::Authentication::LoginHelpers::VALID_FRONTENDS
           )
           game_codes = extract_game_code_list(usage)
-          exit Lich::Common::Authentication::CLIPassword.refresh_characters(account, frontend, game_codes: game_codes)
+          prune = ARGV.include?('--prune')
+          exit Lich::Common::Authentication::CLIPassword.refresh_characters(account, frontend, game_codes: game_codes, prune: prune)
         end
 
         # Reads a comma-separated --game-code list (e.g. "DR,DRF"). Exits with the
