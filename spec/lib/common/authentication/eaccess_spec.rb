@@ -261,6 +261,77 @@ RSpec.describe Lich::Common::Authentication::EAccess do
         }.to raise_error(described_class::AuthenticationError, /CHARACTER_NOT_FOUND/)
       end
     end
+
+    context 'when the instance has no characters (reply ends after the counts)' do
+      # Before #2556 the header was left in place and read as pairs:
+      # "C\t0\t1\t1\t1" gave "C" -> "0" and "1" -> "1", so asking for "0" or
+      # "1" resolved to a code made from the header.
+      %w[0 1].each do |name|
+        it "raises CHARACTER_NOT_FOUND for #{name.inspect}" do
+          expect {
+            described_class.resolve_char_code("C\t0\t1\t1\t1", name)
+          }.to raise_error(described_class::AuthenticationError, /CHARACTER_NOT_FOUND/)
+        end
+      end
+    end
+  end
+
+  describe '.parse_character_entries' do
+    # Empty-instance shapes recorded live against eaccess.play.net (#2556):
+    # no trailing tab, no newline.
+    ["C\t0\t1\t0\t1", "C\t0\t1\t1\t1", "C\t0\t100\t0\t1", "C\t0\t16\t1\t1"].each do |reply|
+      it "returns no entries for the empty reply #{reply.inspect}" do
+        expect(described_class.parse_character_entries(reply)).to eq([])
+      end
+    end
+
+    it 'returns no entries for an empty reply that ends with a newline' do
+      expect(described_class.parse_character_entries("C\t0\t0\t0\t0\n")).to eq([])
+    end
+
+    it 'returns the pair from a one-character reply with no trailing newline' do
+      expect(described_class.parse_character_entries("C\t1\t100\t0\t1\tW_ACCT_W002\tGrimaldo"))
+        .to eq([%w[W_ACCT_W002 Grimaldo]])
+    end
+
+    it 'returns every pair, in server order, from a reply that ends with a newline' do
+      expect(described_class.parse_character_entries("C\t2\t16\t1\t1\tW_ACCT_W002\tGrimaldo\tW_ACCT_W003\tIdavoll\n"))
+        .to eq([%w[W_ACCT_W002 Grimaldo], %w[W_ACCT_W003 Idavoll]])
+    end
+  end
+
+  describe '.auth legacy enumeration' do
+    let(:conn) { instance_double('SSLSocket') }
+
+    before do
+      allow(described_class).to receive(:socket).and_return(conn)
+      allow(described_class).to receive(:verify_pem)
+      allow(conn).to receive(:puts)
+      allow(conn).to receive(:close)
+      allow(conn).to receive(:closed?).and_return(false)
+    end
+
+    # The account from the live run in #2556: subscribed to DR, DRT and GST with
+    # no characters there, one character on GSF, and not subscribed to GS3.
+    it 'returns only real characters when some subscribed instances have none' do
+      instance = ->(code, c_reply) { ["N\t#{code}\tSTORM\n", "F\tNORMAL\n", "G\t#{code}\tNORMAL\t0\t\n", "P\t#{code}\t1495\n", c_reply] }
+      allow(described_class).to receive(:read).and_return(
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345',
+        "A\tACCT\tKEY\tSESSIONKEY\tHolder\n",
+        "M\tDR\tDragonRealms\tDRT\tDragonRealms Prime Test\tGS3\tGemStone IV\tGSF\tGemStone IV Shattered\tGST\tGemStone IV Prime Test\n",
+        *instance.call('DR', "C\t0\t1\t0\t1"),
+        *instance.call('DRT', "C\t0\t1\t1\t1"),
+        "N\tGS3\tSTORM\n", "F\tNEW_TO_GAME\n",
+        *instance.call('GSF', "C\t1\t100\t0\t1\tW_ACCT_W002\tGrimaldo"),
+        *instance.call('GST', "C\t0\t100\t0\t1")
+      )
+
+      result = described_class.auth(account: 'ACCT', password: 'pass', legacy: true)
+
+      expect(result).to eq([
+                             { game_code: 'GSF', game_name: 'GemStone IV Shattered', char_code: 'W_ACCT_W002', char_name: 'Grimaldo' }
+                           ])
+    end
   end
 
   describe '.auth protocol guards' do
