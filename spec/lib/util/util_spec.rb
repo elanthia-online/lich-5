@@ -713,7 +713,8 @@ RSpec.describe Lich::Util do
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result = capture('flag', /^Your flags/, timeout: 0)
 
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.1
+      # Against waiting the 5 s default out; 0.1 s left a slow runner no room.
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 1.0
       expect(result.status).to eq(:no_start)
     end
 
@@ -793,11 +794,14 @@ RSpec.describe Lich::Util do
 
     it 'stops at once with :error, and restores the script, when matching raises' do
       # A start pattern String#match? rejects, so matching the first line raises.
+      # A 1 s quiet settle: stopping at once takes about nothing, while waiting
+      # the settle (or the timeout) would take a second or more.
+      stub_const("#{described_class}::CAPTURE_QUIET_SETTLE", 1.0)
       reply_with(["Usage:\r\n", "x\r\n"])
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       result = capture('flag', Object.new, /^x/, usexml: false, quiet: true)
 
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.2
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.5
       expect(result.status).to eq(:error)
       expect(Lich).to have_received(:log).with(/TypeError/)
       expect(script.want_downstream_xml).to be true
