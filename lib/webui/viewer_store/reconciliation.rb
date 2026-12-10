@@ -31,7 +31,7 @@ module Lich
           attachment.delivered_generation = render.generation
           previous = attachment_values(attachment).select { |(_cid, property), value| property == :checked && value }.keys
           seed_values!(attachment, render.tree, previous_components)
-          live_inputs = render.tree.each.select { |node| node.type == :text_input && !node.props[:sensitive] }.to_h { |node| [node.cid, true] }
+          live_inputs = render.tree.each.select { |node| acknowledged_input?(node) }.to_h { |node| [node.cid, true] }
           attachment.input_requests.keep_if { |cid, _request| live_inputs.key?(cid) }
           render.tree.each.select { |node| node.type == :radio_option }.group_by { |node| node.props[:group] }.each_value do |members|
             selected = members.select { |node| attachment_values(attachment)[[node.cid, :checked]] }
