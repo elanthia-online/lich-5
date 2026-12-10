@@ -61,7 +61,7 @@ module Lich
       # @param submissions [Hash] terminal controls mapped to submitted input IDs
       # @param resume [String, nil] private viewer reconnection token
       # @param window_presentation [Hash] properties handled by the owned OS window
-      # @param input_requests [Hash] latest accepted text-input request per viewer-local CID
+      # @param input_requests [Hash] latest accepted text-input or toggle request per viewer-local CID
       # @return [String] JSON render message
       # @raise [Refusal] when the complete serialized render exceeds MAX_RENDER_BYTES
       def render(address:, generation:, tree:, facilities: {}, bindings: {}, submissions: {}, resume: nil, window_presentation: {}, input_requests: {})

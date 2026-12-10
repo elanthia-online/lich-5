@@ -71,8 +71,9 @@ module Lich
       # Applies a validated interaction to the corresponding viewer-local control state.
       # Sensitive values (password inputs and components marked sensitive) are
       # intentionally excluded from this persistent state map.
-      # Request IDs acknowledge accepted live text input, never grant routing authority.
-      # They are captured with values so an older delivery cannot erase newer typing.
+      # Request IDs acknowledge accepted live text input and toggle changes, never
+      # grant routing authority. They are captured with values so an older
+      # delivery cannot erase newer typing or a newer toggle.
       # @param attachment [Attachment] exact viewer/page association
       # @param component [Component] validated delivered component
       # @param event [Symbol] validated component event name
@@ -81,7 +82,7 @@ module Lich
       # @return [void]
       def update(attachment, component, event, payload, request = nil)
         @mutex.synchronize do
-          if request && component.type == :text_input && event == :change && !component.props[:sensitive]
+          if request && event == :change && acknowledged_input?(component)
             attachment.input_requests[component.cid] = request
           end
           case [component.type, event]
@@ -207,6 +208,20 @@ module Lich
         when :toggle, :checkbox, :radio_option then :checked
         when :radio then :selected
         when :text_input, :textarea, :number_input, :slider, :select then :value
+        end
+      end
+
+      # Inputs whose accepted change the next render acknowledges by request ID:
+      # live text (typing outruns redraws) and toggles (the client shows the new
+      # state before any render can carry it). Sensitive text is never retained.
+      # @param component [Component] delivered component
+      # @return [Boolean]
+      # @api private
+      def acknowledged_input?(component)
+        case component.type
+        when :text_input then !component.props[:sensitive]
+        when :checkbox, :toggle then true
+        else false
         end
       end
     end
