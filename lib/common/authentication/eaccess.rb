@@ -26,6 +26,13 @@ module Lich
         # When sent via the L command, the game server starts the character creation flow.
         NEW_CHARACTER_CODE = "0"
 
+        # The header of a C (character list) reply: "C" and four counts. The
+        # code/name pairs follow it, each field after a tab. When the instance has
+        # no characters the reply ends right after the last count, with no
+        # trailing tab or newline (e.g. "C\t0\t1\t0\t1"), so the terminator is
+        # optional.
+        C_RESPONSE_HEADER = /^C(?:\t[0-9]+){4}(?:[\t\n]|$)/
+
         # Bounds the TCP connect to eaccess.play.net:7910 so a silently-dropped
         # SYN (firewalled/blocked, no RST) fails in seconds instead of hanging
         # on the OS connect timeout (commonly ~75s on Linux, driven by
@@ -316,8 +323,7 @@ module Lich
                     if defined?(Lich::Common::Account)
                       Lich::Common::Account.members = response
                     end
-                    for code_name in response.sub(/^C\t[0-9]+\t[0-9]+\t[0-9]+\t[0-9]+[\t\n]/, '').scan(/[^\t]+\t[^\t\n]+/)
-                      char_code, char_name = code_name.split("\t")
+                    parse_character_entries(response).each do |char_code, char_name|
                       hash = { :game_code => "#{game_code}", :game_name => "#{game_name}",
                               :char_code => "#{char_code}", :char_name => "#{char_name}" }
                       login_info.push(hash)
@@ -340,13 +346,24 @@ module Lich
         # @raise [AuthenticationError] when the character is not found in the response
         # @api private
         def self.resolve_char_code(c_response, character)
-          char_entry = c_response.sub(/^C\t[0-9]+\t[0-9]+\t[0-9]+\t[0-9]+[\t\n]/, '')
-                                 .scan(/[^\t]+\t[^\t\n]+/)
-                                 .find { |c| c.split("\t")[1] == character }
+          char_entry = parse_character_entries(c_response).find { |_code, name| name == character }
 
           raise AuthenticationError, "CHARACTER_NOT_FOUND" unless char_entry
 
-          char_entry.split("\t")[0]
+          char_entry[0]
+        end
+
+        # Splits a C reply into its character code/name pairs. The header is
+        # removed first, so an instance with no characters gives an empty list
+        # rather than pairs made from the header's counts.
+        #
+        # @param c_response [String] raw C command response from the server
+        # @return [Array<Array(String, String)>] [char_code, char_name] pairs, in server order
+        # @api private
+        def self.parse_character_entries(c_response)
+          c_response.sub(C_RESPONSE_HEADER, '')
+                    .scan(/[^\t]+\t[^\t\n]+/)
+                    .map { |code_name| code_name.split("\t") }
         end
 
         # @api private
