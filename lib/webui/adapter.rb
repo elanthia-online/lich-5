@@ -80,6 +80,9 @@ module Lich
         @binding_operations = 0
         @focus_sequence = 0
         @dirty_roots = {}.compare_by_identity
+        # Roots whose only pending change is a viewer value. They publish with
+        # the dirty roots, but do not hold back tabs/select writes as those do.
+        @value_roots = {}.compare_by_identity
         @mutex = Monitor.new
       end
 
@@ -132,7 +135,10 @@ module Lich
             dirty!(root_for(parent))
           end
           destroy_node!(handle)
-          @dirty_roots.delete(root) if root.equal?(node)
+          if root.equal?(node)
+            @dirty_roots.delete(root)
+            @value_roots.delete(root)
+          end
           close_page(root.page) if root.equal?(node) && root.page
         end
         nil

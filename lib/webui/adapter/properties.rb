@@ -74,6 +74,9 @@ module Lich
           if definition[:scope] == :viewer
             if (page = root_for(node).page) && node.cid && node.published && !(%i[tabs select].include?(node.type) && @viewer && @dirty_roots[root_for(node)])
               target = [page, node.cid, name]
+              # Publish with the root's other changes, after the callback that
+              # made them, instead of rendering the page once per write.
+              dirty!(root_for(node), values_only: true)
               next
             end
             validated = validate_property(node, handle, name, value)
@@ -146,7 +149,7 @@ module Lich
         end
         if target
           page, cid, name = target
-          page.set(cid, name, value, viewer: @viewer)
+          page.set(cid, name, value, viewer: @viewer, refresh: false)
         end
         nil
       rescue SchemaViolationError => error
