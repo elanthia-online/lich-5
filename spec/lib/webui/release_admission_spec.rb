@@ -26,7 +26,7 @@ RSpec.describe 'bounded release admission' do
     result = Object.new
     result.define_singleton_method(:viewer_id) { id }
     result.define_singleton_method(:alive?) { true }
-    result.define_singleton_method(:send_text) { |text| frames << JSON.parse(text); true }
+    result.define_singleton_method(:send_text) { |text, **| frames << JSON.parse(text); true }
     result
   end
 
