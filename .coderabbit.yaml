@@ -8,6 +8,8 @@ reviews:
     auto_incremental_review: false
     drafts: false
     base_branches: []
+  # Stop the "Review skipped" comment on every PR.
+  review_status: false
 
   pre_merge_checks:
     docstrings:
