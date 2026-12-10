@@ -13,6 +13,12 @@ RSpec.describe Lich::WebUI::Server do
   # Large enough to fill loopback socket buffers on every supported host.
   let(:body_bytes) { 48 * 1024 * 1024 }
 
+  # The response write deadline for the stalled-peer examples. stall checks
+  # the server still holds the slot after the status line arrives; the
+  # deadline must not be able to release it first. At 0.3 s a slow runner
+  # (Windows CI, run 47979143066) lost that race.
+  let(:write_deadline) { 1.0 }
+
   around do |example|
     Dir.mktmpdir('webui-deadline') do |root|
       @root = root
@@ -59,7 +65,7 @@ RSpec.describe Lich::WebUI::Server do
   end
 
   it 'releases the worker and slot of a peer that stops reading a streamed image' do
-    stub_const("#{described_class}::RESPONSE_WRITE_TIMEOUT", 0.3)
+    stub_const("#{described_class}::RESPONSE_WRITE_TIMEOUT", write_deadline)
     images = File.join(@root, 'images')
     Dir.mkdir(images)
     File.open(File.join(images, 'big.png'), 'wb') { |file| file.truncate(body_bytes) }
@@ -76,7 +82,7 @@ RSpec.describe Lich::WebUI::Server do
   end
 
   it 'releases the worker and slot of a peer that stops reading a buffered response' do
-    stub_const("#{described_class}::RESPONSE_WRITE_TIMEOUT", 0.3)
+    stub_const("#{described_class}::RESPONSE_WRITE_TIMEOUT", write_deadline)
     File.binwrite(File.join(@root, 'index.html'), 'x' * body_bytes)
     server = build_server.start
     stalled = stall(server, '/', cookie: authenticate(server))
