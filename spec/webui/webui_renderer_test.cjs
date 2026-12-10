@@ -1027,7 +1027,7 @@ test('a stale submission retry retains its snapshot without reviving an old disp
   assert.equal(dom.window.document.querySelector('select').value, 'plate');
 });
 
-test('a stale refusal replays only its identified click once, across unrelated renders', t => {
+test('a stale refusal replays only its identified click, across unrelated renders, up to the replay limit', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'actions' }] });
   const render = generation => ({ type: 'render', page: 'actions', generation,
@@ -1046,9 +1046,51 @@ test('a stale refusal replays only its identified click once, across unrelated r
   assert.equal(sent.filter(message => message.event === 'activate').length, 3);
   const retry = sent.at(-1);
   assert.notEqual(retry.request, second.request);
-  receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: retry.request });
-  receive(render(4));
-  assert.equal(sent.filter(message => message.event === 'activate').length, 3);
+  // Each further refusal replays the click against the next tree, up to five
+  // replays; the refusal after the fifth gives up and tells the user.
+  let latest = retry;
+  for (let generation = 4; generation <= 7; generation += 1) {
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: latest.request });
+    receive(render(generation));
+    latest = sent.at(-1);
+    assert.equal(latest.generation, generation);
+  }
+  assert.equal(sent.filter(message => message.event === 'activate').length, 7);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: latest.request });
+  receive(render(8));
+  assert.equal(sent.filter(message => message.event === 'activate').length, 7);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 1);
+});
+
+test('a click survives two renders landing back to back while it is in flight', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'actions' }] });
+  const render = generation => ({ type: 'render', page: 'actions', generation,
+    bindings: { save: ['activate'] }, submissions: { save: ['name'] },
+    tree: { type: 'page', cid: 'root', props: { title: 'Actions' }, children: [
+      { type: 'text_input', cid: 'name', props: { value: 'browser-profile' } },
+      { type: 'button', cid: 'save', props: { label: 'Save' }, children: [] }
+    ] } });
+  receive(render(19));
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  // Wire order from the failing CI run: render, refusal, the refusal's render,
+  // the replay; then the same again for the replay.
+  receive(render(20));
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: click.request });
+  receive(render(20));
+  const replay = sent.at(-1);
+  assert.equal(replay.generation, 20);
+  receive(render(21));
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: replay.request });
+  receive(render(21));
+  const second = sent.at(-1);
+  assert.equal(second.event, 'activate');
+  assert.equal(second.generation, 21);
+  assert.notEqual(second.request, replay.request);
+  assert.deepEqual(second.submission, ['browser-profile']);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
 });
 
 function tabRetryFixture(t) {
@@ -2638,7 +2680,9 @@ for (const changed of ['geometry', 'children', 'source']) {
       assert.deepEqual(drops[1].payload, { source: 'source', x: 5, y: 140, allocations: [{ cid: 'child', y: 100, height: 40 }] });
       receive({ type: 'refusal', reason: 'stale_generation', page: 'drag', cid: 'target', event: 'widget_drop', request: drops[1].request });
       render(3);
-      assert.equal(sent.filter(message => message.event === 'widget_drop').length, 2);
+      const retried = sent.filter(message => message.event === 'widget_drop');
+      assert.equal(retried.length, 3);
+      assert.deepEqual(retried[2].payload, drops[1].payload, 'an unchanged tree retries the same insertion');
     }
   });
 }

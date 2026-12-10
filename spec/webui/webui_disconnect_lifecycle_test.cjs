@@ -138,7 +138,7 @@ test('socket loss disposes a retained secret-bearing retry and never resends the
   document.querySelector('button[data-cid="save"]').click();
   const first = sent.at(-1);
   assert.deepEqual(first.submission, ['fixture-secret']);
-  // The stale refusal arms a one-time retry of the secret-bearing snapshot.
+  // The stale refusal arms a retry of the secret-bearing snapshot.
   receive({ type: 'refusal', reason: 'stale_generation', page: 'login', cid: 'save', event: 'activate', request: first.request });
   const beforeLoss = sent.length;
   disconnect();
