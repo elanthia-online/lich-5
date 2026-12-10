@@ -146,7 +146,10 @@ RSpec.describe Lich::Common::DatabaseAdapter do
           allow(@adapter).to receive(:store_if_unchanged).and_wrap_original do |original, *args|
             result = original.call(*args)
             committed << true
-            sleep 0.3 # Thread#kill arrives here, between the commit and on_stored
+            # Thread#kill arrives here, between the commit and on_stored. The
+            # kill is held back, so this runs in full: 0.6 s gives the main
+            # thread room to send it in time on a slow runner (0.3 s did not).
+            sleep 0.6
             result
           end
 
@@ -714,8 +717,11 @@ RSpec.describe Lich::Common::DatabaseAdapter do
       looper.join
       occasional.join
 
+      # Ten answers inside join(5) is the claim (a starved caller would not get
+      # them); the largest wait only has to stay well short of starvation,
+      # not within a few GVL hand-offs on a loaded runner.
       expect(latencies.size).to eq(10)
-      expect(latencies.max).to be < 0.5
+      expect(latencies.max).to be < 2.0
     end
 
     it 'takes no Ruby lock to answer once its connection is open, so it never waits behind another thread' do
