@@ -1385,8 +1385,9 @@ RSpec.describe Lich::Gemstone::Infomon, "when the database is busy" do
     stop = true
     ticker.join
     holder.join
-    # a C busy timeout holds the GVL for the whole wait: no ticks at all
-    expect(ticks).to be > 20
+    # a C busy timeout holds the GVL for the whole wait: no ticks at all. The
+    # floor only has to tell that apart, not measure the scheduler (60 at most).
+    expect(ticks).to be >= 5
   end
 
   context "with a short busy timeout" do
@@ -1484,13 +1485,17 @@ RSpec.describe Lich::Gemstone::Infomon, "when the database is busy" do
     end
 
     it "does not hold the Infomon mutex while writes back off" do
+      # A 1 s backoff: a mutex held through it would keep the check below
+      # waiting most of a second, against about nothing when it is free. With
+      # 0.2 s the two were 0.1 s apart at best.
+      stub_const("#{described_class}::BUSY_BACKOFF_START_S", 1.0)
       holder = hold_write_lock(infomon.file, 1.0)
       (1..5).each { |i| infomon.set("busy.m#{i}", i) }
       # the first attempt waits 150 ms for the lock and fails; the backoff starts
       expect(wait_until { infomon.write_cooling_down? }).to be(true)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       infomon.mutex.synchronize { nil }
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.1
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.5
       expect(wait_until { row("busy.m5") }).to be(true)
       holder.join
     end
