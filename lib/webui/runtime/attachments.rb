@@ -14,7 +14,10 @@ module Lich
       # @return [void]
       # @raise [Error] the first refused detach enqueue, after all steps ran
       def disconnect(connection)
-        @connections_mutex.synchronize { @connections.delete(connection.viewer_id) }
+        @connections_mutex.synchronize do
+          @connections.delete(connection.viewer_id)
+          @refusal_replays.delete(connection.viewer_id)
+        end
         owners = {}.compare_by_identity
         disconnected = @viewers.transient_disconnect(connection.viewer_id)
         retain_resumable(disconnected)
@@ -68,6 +71,7 @@ module Lich
           next false if @connections.key?(connection.viewer_id)
 
           @connections[connection.viewer_id] = connection
+          @refusal_replays[connection.viewer_id] = Contract.replays_at_refusal?(message[:version])
           true
         end
         attachment = nil
@@ -86,7 +90,10 @@ module Lich
           end
           if added
             @connections_mutex.synchronize do
-              @connections.delete(connection.viewer_id) if @connections[connection.viewer_id].equal?(connection)
+              if @connections[connection.viewer_id].equal?(connection)
+                @connections.delete(connection.viewer_id)
+                @refusal_replays.delete(connection.viewer_id)
+              end
             end
           end
           raise

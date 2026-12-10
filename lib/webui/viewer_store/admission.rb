@@ -27,7 +27,7 @@ module Lich
                        @clock.call - attachment.widget_started_at < WIDGET_ADMISSION_WINDOW &&
                        attachment.render.submissions.fetch(message[:cid], []).empty?
           unless generation == current || compatible
-            raise Protocol::Refusal.new(:stale_generation, 'stale generation')
+            raise Protocol::Refusal.new(:stale_generation, 'stale generation', generation: current)
           end
           request = message[:request] if widget_drop && message[:request].is_a?(Integer)
           return :queued if request && attachment.widget_request && request <= attachment.widget_request
@@ -102,7 +102,7 @@ module Lich
                      @clock.call - epoch.started_at < RELEASE_ADMISSION_WINDOW &&
                      attachment.render.submissions.fetch(message[:cid], []).empty?
         unless generation == current || compatible
-          raise Protocol::Refusal.new(:stale_generation, 'stale generation')
+          raise Protocol::Refusal.new(:stale_generation, 'stale generation', generation: current)
         end
         request = message[:request] if message[:request].is_a?(Integer)
         return :queued if request && attachment.release_request && request <= attachment.release_request

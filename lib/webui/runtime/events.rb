@@ -260,15 +260,6 @@ module Lich
 
         raise Protocol::Refusal.new(:component_id, 'component is not registered for delivered page')
       end
-
-      # Refuses a stale delivered generation before any callback or value is accepted.
-      # @param _connection [Object] refused transport
-      # @param _attachment [ViewerStore::Attachment] refused viewer association
-      # @return [void]
-      # @api private
-      def stale!(_connection, _attachment)
-        raise Protocol::Refusal.new(:stale_generation, 'stale generation')
-      end
     end
   end
 end
