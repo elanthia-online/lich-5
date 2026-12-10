@@ -270,7 +270,7 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
 
       expect { described_class.handle_refresh_characters }.to raise_error(SystemExit)
       expect(Lich::Common::Authentication::CLIPassword).to have_received(:refresh_characters)
-        .with('DOUG', 'wizard', game_codes: nil)
+        .with('DOUG', 'wizard', game_codes: nil, prune: false)
     end
 
     it 'passes nil when --frontend is omitted' do
@@ -278,7 +278,7 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
 
       expect { described_class.handle_refresh_characters }.to raise_error(SystemExit)
       expect(Lich::Common::Authentication::CLIPassword).to have_received(:refresh_characters)
-        .with('DOUG', nil, game_codes: nil)
+        .with('DOUG', nil, game_codes: nil, prune: false)
     end
 
     it 'exits 1 without authenticating when --frontend has no value' do
@@ -321,7 +321,7 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
 
       expect { described_class.handle_refresh_characters }.to raise_error(SystemExit)
       expect(Lich::Common::Authentication::CLIPassword).to have_received(:refresh_characters)
-        .with('DOUG', nil, game_codes: ['DR'])
+        .with('DOUG', nil, game_codes: ['DR'], prune: false)
     end
 
     it 'splits a comma-separated --game-code list, dropping spaces and duplicates' do
@@ -329,7 +329,7 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
 
       expect { described_class.handle_refresh_characters }.to raise_error(SystemExit)
       expect(Lich::Common::Authentication::CLIPassword).to have_received(:refresh_characters)
-        .with('DOUG', 'wizard', game_codes: %w[DR DRF])
+        .with('DOUG', 'wizard', game_codes: %w[DR DRF], prune: false)
     end
 
     ['ZZ', 'DR,ZZ', 'DR,', ',DR', 'GSX'].each do |value|
@@ -341,6 +341,14 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
         }.to output(/Invalid value for --game-code: #{Regexp.escape(value)}/).to_stdout
         expect(Lich::Common::Authentication::CLIPassword).not_to have_received(:refresh_characters)
       end
+    end
+
+    it 'passes prune: true when --prune is given' do
+      stub_const('ARGV', ['--refresh-characters', 'DOUG', '--prune', '--game-code', 'DR'])
+
+      expect { described_class.handle_refresh_characters }.to raise_error(SystemExit)
+      expect(Lich::Common::Authentication::CLIPassword).to have_received(:refresh_characters)
+        .with('DOUG', nil, game_codes: ['DR'], prune: true)
     end
 
     it 'exits 1 without authenticating when --game-code has no value' do
