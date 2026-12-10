@@ -715,10 +715,11 @@ RSpec.describe Lich::DragonRealms::DRBanking do
         original.call(*args)
       end
 
-      saved, elapsed = save_while_locked(locked) { described_module.update_balance('Crossings', 7) }
+      saved, = save_while_locked(locked) { described_module.update_balance('Crossings', 7) }
 
+      # saved is the claim: a writer still waiting at the busy timeout gives
+      # up, so a slow wait cannot pass. How long the wait took is the runner's.
       expect(saved).to be(true)
-      expect(elapsed).to be < 2
       expect(rows[['core.banking', 'DR:CharA']]).to eq('Crossings' => 7)
       expect(rows[['otherscript', 'DR:CharA']]).to eq('n' => 1)
       expect(message_strings.grep(/could not/)).to be_empty
@@ -753,8 +754,11 @@ RSpec.describe Lich::DragonRealms::DRBanking do
       banking.join
       raw.close
 
+      # The C busy timeout waits with the GVL held, so the banking thread
+      # cannot let go of a lock meanwhile: a write that waits at all waits the
+      # whole second and raises. Anything under that second went straight in.
       expect(error).to be_nil
-      expect(elapsed).to be < 0.5
+      expect(elapsed).to be < 1.0
       expect(rows[['core.banking', 'DR:CharA']]).to eq('Crossings' => 7)
     end
 
@@ -775,19 +779,17 @@ RSpec.describe Lich::DragonRealms::DRBanking do
 
       banking = Thread.new { described_module.update_balance('Crossings', 7) }
       locked.pop
-      started = monotonic
       error = nil
       begin
         shared.execute("INSERT INTO script_auto_settings (script, scope, hash) VALUES ('rawscript', 'DR:CharA', x'00')")
       rescue SQLite3::BusyException => e
         error = e
       end
-      elapsed = monotonic - started
       banking.join
       shared.close
 
+      # error is the claim: a write still waiting at the busy timeout raises.
       expect(error).to be_nil
-      expect(elapsed).to be < 2
       expect(rows[['core.banking', 'DR:CharA']]).to eq('Crossings' => 7)
       expect(message_strings.grep(/could not/)).to be_empty
     end
@@ -802,10 +804,10 @@ RSpec.describe Lich::DragonRealms::DRBanking do
         original.call(*args)
       end
 
-      saved, elapsed = save_while_locked(locked) { described_module.all_accounts }
+      saved, = save_while_locked(locked) { described_module.all_accounts }
 
+      # saved is the claim: a writer still waiting at the busy timeout gives up.
       expect(saved).to be(true)
-      expect(elapsed).to be < 2
       expect(rows[['core.banking', 'DR:CharB']]).to eq('Shard' => 2)
       expect(rows[%w[core DR]]).to eq({})
       expect(rows[['otherscript', 'DR:CharA']]).to eq('n' => 1)
