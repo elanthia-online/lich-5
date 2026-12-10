@@ -1093,6 +1093,95 @@ test('a click survives two renders landing back to back while it is in flight', 
   assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
 });
 
+function refusalFixture(t) {
+  const result = fixture();
+  t.after(() => result.dom.window.close());
+  result.receive({ type: 'hello', pages: [{ address: 'actions' }] });
+  result.render = generation => result.receive({ type: 'render', page: 'actions', generation,
+    bindings: { save: ['activate'], scroll: ['scrolled'] }, tree: { type: 'page', cid: 'root', props: { title: 'Actions' }, children: [
+      { type: 'scroll', cid: 'scroll', props: {}, children: [] },
+      { type: 'button', cid: 'save', props: { label: 'Save' }, children: [] }
+    ] } });
+  result.refuse = (sentMessage, generation) => result.receive({ type: 'refusal', reason: 'stale_generation', page: 'actions',
+    cid: sentMessage.cid, event: sentMessage.event, request: sentMessage.request, generation });
+  result.activates = () => result.sent.filter(message => message.event === 'activate');
+  return result;
+}
+
+test('a refusal naming the generation already shown replays the click at once, without waiting for a render', t => {
+  const { dom, render, refuse, activates } = refusalFixture(t);
+  render(1);
+  dom.window.document.querySelector('button').click();
+  const click = activates().at(-1);
+  render(2);
+  refuse(click, 2);
+  assert.equal(activates().length, 2);
+  assert.equal(activates().at(-1).generation, 2);
+  assert.notEqual(activates().at(-1).request, click.request);
+  render(2);
+  assert.equal(activates().length, 2, 'a duplicate tree from an older server must not replay it again');
+});
+
+test('a refusal naming a generation not yet shown replays the click when that render arrives', t => {
+  const { dom, render, refuse, activates } = refusalFixture(t);
+  render(1);
+  dom.window.document.querySelector('button').click();
+  const click = activates().at(-1);
+  refuse(click, 2);
+  assert.equal(activates().length, 1);
+  render(2);
+  assert.equal(activates().length, 2);
+  assert.equal(activates().at(-1).generation, 2);
+});
+
+test('a refusal without a generation still waits for the replacement tree, as from an older server', t => {
+  const { dom, render, refuse, activates } = refusalFixture(t);
+  render(1);
+  dom.window.document.querySelector('button').click();
+  const click = activates().at(-1);
+  render(2);
+  refuse(click, undefined);
+  assert.equal(activates().length, 1);
+  render(2);
+  assert.equal(activates().length, 2);
+});
+
+test('a held newer render keeps a refused click waiting until the hold releases it', async t => {
+  const { dom, render, refuse, activates } = refusalFixture(t);
+  render(1);
+  const button = dom.window.document.querySelector('button');
+  button.click();
+  const click = activates().at(-1);
+  // A press on the page holds renders aside; the newer tree waits in deferredRender.
+  button.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  render(2);
+  refuse(click, 2);
+  assert.equal(activates().length, 1, 'retrying against the held, older tree would only be refused again');
+  dom.window.document.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, button: 0 }));
+  await new Promise(resolve => dom.window.setTimeout(resolve, 0));
+  assert.equal(activates().length, 2);
+  assert.equal(activates().at(-1).generation, 2);
+});
+
+test('a stale scroll report is measured again at once when the shown tree is current', async t => {
+  const { dom, sent, render, refuse } = refusalFixture(t);
+  render(1);
+  await new Promise(resolve => dom.window.requestAnimationFrame(resolve));
+  const report = sent.filter(message => message.event === 'scrolled').at(-1);
+  assert.equal(report.generation, 1);
+  render(2);
+  await new Promise(resolve => dom.window.requestAnimationFrame(resolve));
+  const reports = () => sent.filter(message => message.event === 'scrolled');
+  const count = reports().length;
+  assert.equal(count, 1, 'an unchanged measurement is not sent again on the new tree');
+  refuse(report, 3);
+  assert.equal(reports().length, count, 'the tree it names is not shown yet');
+  refuse(report, 2);
+  assert.equal(reports().length, count + 1);
+  assert.equal(reports().at(-1).generation, 2);
+  assert.deepEqual(reports().at(-1).payload, report.payload);
+});
+
 function tabRetryFixture(t) {
   const result = fixture();
   const { dom, sent, receive } = result;
