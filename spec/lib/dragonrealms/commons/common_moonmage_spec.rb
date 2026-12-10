@@ -857,6 +857,16 @@ RSpec.describe Lich::DragonRealms::DRCMM do
     end
 
     # Fails the example (instead of hanging the suite) if check_moonwatch never returns.
+    # For a call that must not wait at all: with the ready timeout raised to
+    # 3 s, a wait of any kind (polling or not) takes seconds, while returning
+    # at once takes milliseconds, so 1 s tells them apart on any runner.
+    def expect_no_wait
+      stub_const("#{described_class}::MOONWATCH_READY_TIMEOUT", 3)
+      started = monotonic
+      yield
+      expect(monotonic - started).to be < 1.0
+    end
+
     def check(**kwargs)
       Timeout.timeout(5) { described_class.check_moonwatch(**kwargs) }
     end
@@ -1011,9 +1021,9 @@ RSpec.describe Lich::DragonRealms::DRCMM do
 
         Lich::Messaging.clear_messages!
         world[:polls] = 0
-        started = monotonic
-        2.times { expect(check).to be false }
-        expect(monotonic - started).to be < 0.2
+        expect_no_wait do
+          2.times { expect(check).to be false }
+        end
         expect(world[:polls]).to eq(0)
         expect(Lich::Messaging.messages).to be_empty
       end
@@ -1236,9 +1246,9 @@ RSpec.describe Lich::DragonRealms::DRCMM do
 
         Lich::Messaging.clear_messages!
         world[:polls] = 0
-        started = monotonic
-        2.times { expect(check).to be false }
-        expect(monotonic - started).to be < 0.2
+        expect_no_wait do
+          2.times { expect(check).to be false }
+        end
         expect(world[:polls]).to eq(0)
         expect(Lich::Messaging.messages).to be_empty
       end
@@ -1344,9 +1354,9 @@ RSpec.describe Lich::DragonRealms::DRCMM do
 
         Lich::Messaging.clear_messages!
         world[:polls] = 0
-        started = monotonic
-        3.times { expect(check).to be false }
-        expect(monotonic - started).to be < 0.2
+        expect_no_wait do
+          3.times { expect(check).to be false }
+        end
         expect(starts).to eq(1)
         expect(world[:polls]).to eq(0)
         expect(Lich::Messaging.messages).to be_empty
@@ -1402,9 +1412,9 @@ RSpec.describe Lich::DragonRealms::DRCMM do
         expect(all_messages.last).to include(cooldown_message)
 
         world[:polls] = 0
-        started = monotonic
-        expect(check).to be false
-        expect(monotonic - started).to be < 0.2
+        expect_no_wait do
+          expect(check).to be false
+        end
         expect(world[:polls]).to eq(0)
         expect(described_class).to have_received(:start_script).once
       end
@@ -1698,6 +1708,10 @@ RSpec.describe Lich::DragonRealms::DRCMM do
       end
 
       it 'waits for a duplicate start of a custom/<subdir>/ moonwatch that Script.exists? cannot see' do
+        # The stand-in moonwatch publishes after about 0.08 s; both callers
+        # return as soon as it does, so a 3 s ready timeout costs nothing and
+        # keeps a slow runner from timing them out first (0.3 s is 3.75x).
+        stub_const("#{described_class}::MOONWATCH_READY_TIMEOUT", 3)
         # Script.start resolves custom/<subdir>/ scripts; Script.exists? does
         # not, but Script.version does (it shares Script.start's resolver).
         allow(Script).to receive(:exists?).with('moonwatch').and_return(false)
@@ -1769,7 +1783,8 @@ RSpec.describe Lich::DragonRealms::DRCMM do
         begin
           started = monotonic
           expect(check(timeout: 2)).to be true
-          expect(monotonic - started).to be < 0.3
+          # Returning at once against waiting the 2 s timeout out.
+          expect(monotonic - started).to be < 1.0
           expect(described_class::MOONWATCH_START_LOCK).to be_locked
         ensure
           release << :go
@@ -1828,9 +1843,9 @@ RSpec.describe Lich::DragonRealms::DRCMM do
         holder = hold_start_lock(release)
         begin
           expect(described_class).not_to receive(:start_script)
-          started = monotonic
-          expect(check(timeout: 2)).to be false
-          expect(monotonic - started).to be < 0.2
+          expect_no_wait do
+            expect(check(timeout: 2)).to be false
+          end
           expect(world[:polls]).to eq(0)
           expect(Lich::Messaging.messages).to be_empty
         ensure
@@ -1950,7 +1965,9 @@ RSpec.describe Lich::DragonRealms::DRCMM do
         end
 
         expect(results.transform_values(&:first)).to eq(first: false, second: false)
-        expect(results[:second].last - results[:first].last).to be < 0.15
+        # The first caller's stall releases the second, rather than the
+        # second's own 2 s deadline (about 1.7 s later).
+        expect(results[:second].last - results[:first].last).to be < 1.0
         expect(bold_messages.grep(/did not publish/).size).to eq(1)
         expect(bold_messages.grep(/Timed out waiting for another start/)).to be_empty
         expect(Lich::Messaging.messages.map { |m| m[:message] }.grep(/Not waiting for moonwatch/).size).to eq(1)
@@ -2038,10 +2055,10 @@ RSpec.describe Lich::DragonRealms::DRCMM do
 
             Lich::Messaging.clear_messages!
             world[:polls] = 0
-            started = monotonic
-            expect(check).to be false
-            expect(Timeout.timeout(5) { described_class.bright_celestial_object? }).to be false
-            expect(monotonic - started).to be < 0.2
+            expect_no_wait do
+              expect(check).to be false
+              expect(Timeout.timeout(5) { described_class.bright_celestial_object? }).to be false
+            end
             expect(world[:polls]).to eq(0)
             expect(Lich::Messaging.messages).to be_empty
           ensure
@@ -2084,9 +2101,9 @@ RSpec.describe Lich::DragonRealms::DRCMM do
 
             Lich::Messaging.clear_messages!
             world[:polls] = 0
-            started = monotonic
-            expect(check).to be false
-            expect(monotonic - started).to be < 0.2
+            expect_no_wait do
+              expect(check).to be false
+            end
             expect(world[:polls]).to eq(0)
             expect(Lich::Messaging.messages).to be_empty
           ensure
