@@ -22,7 +22,8 @@ test('Windows coverage runs when CI calls it or on a manual dispatch, and on no 
 
 test('Windows coverage has no gate of its own: CI decides whether to call it', () => {
   const jobs = [...workflow.slice(workflow.indexOf('\njobs:\n')).matchAll(/^ {2}([A-Za-z_][\w-]*):$/gm)].map(match => match[1]);
-  assert.deepEqual(jobs, ['windows_webui']);
+  // The Ruby coverage and the renderer engines run side by side, ungated.
+  assert.deepEqual(jobs, ['windows_webui', 'windows_webui_renderer']);
   assert.doesNotMatch(windows, /^    (if|needs):/m);
   assert.doesNotMatch(workflow, /getCollaboratorPermissionLevel|github\.actor|triggering_actor|github\.repository ==/);
 });
@@ -37,7 +38,10 @@ test('Windows coverage stays bounded and blocking with pinned read-only actions'
   assert.match(workflow, /persist-credentials: false/);
   assert.doesNotMatch(workflow, /continue-on-error:/);
   assert.ok(!selected.includes('spec/lib/gemcheck_spec.rb'));
-  assert.match(workflow, /^            & ruby -S rspec @specFiles[^\n]*\n            \$code = \$LASTEXITCODE\n/m);
+  // Each group runs in its own job process; its exit code comes back through
+  // Receive-Job, and any failing group fails the step.
+  assert.match(workflow, /^              & ruby -S rspec @specFiles[^\n]*\n              \$code = \$LASTEXITCODE\n/m);
+  assert.match(workflow, /^            \$code = Receive-Job -Job \$run -Wait -AutoRemoveJob$/m);
   assert.match(workflow, /^            if \(\$code -ne 0\) \{ \$failed = \$true \}$/m);
   assert.match(workflow, /^          if \(\$failed\) \{ exit 1 \}$/m);
   assert.match(workflow, /if: \$\{\{ !cancelled\(\) \}\}\n        uses: actions\/upload-artifact@/);

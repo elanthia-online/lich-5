@@ -25,23 +25,6 @@ jobs:
           windows-toolchain: none
           bundler: none
           bundler-cache: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '26.5.0'
-          cache: npm
-          cache-dependency-path: spec/webui/package-lock.json
-      - run: npm ci --prefix spec/webui
-      - name: Install renderer engines
-        working-directory: spec/webui
-        shell: pwsh
-        run: |
-          npx --no-install playwright install webkit
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe")
-          if (-not ($chrome | Where-Object { Test-Path $_ })) {
-            npx --no-install playwright install chrome
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
       - name: Record runner and candidate
         shell: pwsh
         run: |
@@ -87,32 +70,79 @@ jobs:
             reports = @('spec/lib/main/default_webui_acceptance_report_spec.rb')
           }
           # Every selected group is blocking; unrelated gem checks are omitted.
+          # The groups run at once, each in its own Ruby process (the runner has
+          # four vCPUs); run one after another they were most of the job.
+          $root = (Get-Location).Path
+          $runs = foreach ($group in $groups.GetEnumerator()) {
+            Start-Job -Name $group.Key -ArgumentList $group.Key, $group.Value, $root -ScriptBlock {
+              param($name, $specFiles, $root)
+              Set-Location $root
+              $clock = [Diagnostics.Stopwatch]::StartNew()
+              & ruby -S rspec @specFiles --format progress --format json --out "tmp/windows-webui/$name.json" *> "tmp/windows-webui/$name.log"
+              $code = $LASTEXITCODE
+              $clock.Stop()
+              [ordered]@{ group = $name; exit = $code; seconds = $clock.Elapsed.TotalSeconds } | ConvertTo-Json | Set-Content "tmp/windows-webui/$name-runtime.json"
+              $code
+            }
+          }
           $failed = $false
-          foreach ($group in $groups.GetEnumerator()) {
-            $name = $group.Key
-            $specFiles = $group.Value
-            $clock = [Diagnostics.Stopwatch]::StartNew()
-            & ruby -S rspec @specFiles --format progress --format json --out "tmp/windows-webui/$name.json" 2>&1 | Tee-Object "tmp/windows-webui/$name.log"
-            $code = $LASTEXITCODE
-            $clock.Stop()
+          foreach ($run in $runs) {
+            $name = $run.Name
+            $code = Receive-Job -Job $run -Wait -AutoRemoveJob
+            Write-Output "::group::$name"
+            Get-Content "tmp/windows-webui/$name.log"
+            Write-Output '::endgroup::'
             if ($code -ne 0) { $failed = $true }
-            [ordered]@{ group = $name; exit = $code; seconds = $clock.Elapsed.TotalSeconds } | ConvertTo-Json | Set-Content "tmp/windows-webui/$name-runtime.json"
             if (Test-Path "tmp/windows-webui/$name.json") {
               $result = Get-Content "tmp/windows-webui/$name.json" -Raw | ConvertFrom-Json
-              "${name}: $($result.summary.example_count) examples, $($result.summary.failure_count) failures, $($result.summary.pending_count) pending; $($clock.Elapsed.TotalSeconds)s" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+              $seconds = (Get-Content "tmp/windows-webui/$name-runtime.json" -Raw | ConvertFrom-Json).seconds
+              "${name}: $($result.summary.example_count) examples, $($result.summary.failure_count) failures, $($result.summary.pending_count) pending; ${seconds}s" | Out-File $env:GITHUB_STEP_SUMMARY -Append
             }
           }
           if ($failed) { exit 1 }
-      - name: Run logic and native renderer engines
-        if: ${{ !cancelled() }}
-        run: npm test --prefix spec/webui
       - name: Upload Windows coverage and diagnostics
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-webui-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            tmp/windows-webui/
-            spec/webui/test-results/
+          path: tmp/windows-webui/
           if-no-files-found: warn
+          retention-days: 14
+
+  # The renderer engines run on their own runner, beside the Ruby coverage
+  # rather than after it, and without competing with it for CPU.
+  windows_webui_renderer:
+    name: Native Windows renderer engines
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.5.0'
+          cache: npm
+          cache-dependency-path: spec/webui/package-lock.json
+      - run: npm ci --prefix spec/webui
+      - name: Install renderer engines
+        working-directory: spec/webui
+        shell: pwsh
+        run: |
+          npx --no-install playwright install webkit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe")
+          if (-not ($chrome | Where-Object { Test-Path $_ })) {
+            npx --no-install playwright install chrome
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Run logic and native renderer engines
+        run: npm test --prefix spec/webui
+      - name: Upload renderer diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-webui-renderer-${{ github.sha }}-${{ github.run_attempt }}
+          path: spec/webui/test-results/
+          if-no-files-found: ignore
           retention-days: 14
