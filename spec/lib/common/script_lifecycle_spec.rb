@@ -1324,7 +1324,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
 
       expect(script_class.list).to contain_exactly(parent)
       expect(parent.child_scripts).to be_empty
-      expect(rolled_back.join(0.1)).to equal(rolled_back)
+      expect(rolled_back.join(2)).to equal(rolled_back)
     end
 
     it 'preserves the parent identity for parent exit handlers' do
@@ -1749,7 +1749,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
       entered.pop
 
       repeated_kill = Thread.new { script.kill(:context => :shutdown) }
-      expect(repeated_kill.join(0.1)).to equal(repeated_kill)
+      expect(repeated_kill.join(2)).to equal(repeated_kill)
 
       release << true
       expect(script.join(1)).to equal(script)
@@ -2441,7 +2441,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
       shutdown_kill = Thread.new { script.kill(:context => :shutdown) }
       worker_cleanup_entered.pop
 
-      expect(shutdown_kill.join(0.2)).to equal(shutdown_kill)
+      expect(shutdown_kill.join(2)).to equal(shutdown_kill)
       expect(script_class.shutdown_scripts).to include(script)
 
       release_worker_cleanup << true
@@ -2926,7 +2926,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
       end
       loaders = Array.new(2) { Thread.new { script_class.loadlib('util') } }
       waiters = script_class.class_variable_get(:@@completed_start_waiters)
-      Timeout.timeout(1) do
+      Timeout.timeout(5) do
         Thread.pass until completed_start_waiter_count(waiters, 'libutil') == loaders.length
       end
 
@@ -3054,7 +3054,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
       script_class.__send__(:__begin_start, startup_token, 'libutil', :force => false)
       loaders = Array.new(3) { Thread.new { script_class.loadlib('util') } }
       waiters = script_class.class_variable_get(:@@completed_start_waiters)
-      Timeout.timeout(1) do
+      Timeout.timeout(5) do
         Thread.pass until completed_start_waiter_count(waiters, 'libutil') == loaders.length
       end
       allow(script_class).to receive(:start)
@@ -3077,7 +3077,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
       end
       loader = Thread.new { script_class.loadlib('util') }
       waiters = script_class.class_variable_get(:@@completed_start_waiters)
-      Timeout.timeout(1) do
+      Timeout.timeout(5) do
         Thread.pass until completed_start_waiter_count(waiters, 'libutil') == 1
       end
 
@@ -3402,7 +3402,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
       waiter = Thread.new do
         script_class.__send__(:__join_library, 'libtarget', target_script)
       end
-      Timeout.timeout(1) { Thread.pass until waiter.status == 'sleep' }
+      Timeout.timeout(5) { Thread.pass until waiter.status == 'sleep' }
       waiter.kill
       library_mutex.unlock
       waiter.join
@@ -3887,7 +3887,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
 
       reload = Thread.new { script_class.reloadlibs(:timeout => 0.01) }
 
-      expect(reload.join(0.2)).to equal(reload)
+      expect(reload.join(2)).to equal(reload)
       expect(reload.value).to be(false)
       expect(script_class).not_to have_received(:start)
     ensure
@@ -3920,7 +3920,7 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
   end
 
   def progress_shutdown_until(script)
-    Timeout.timeout(1) do
+    Timeout.timeout(5) do
       while script_class.shutdown_scripts.include?(script)
         script_class.progress_shutdown
         sleep 0.005

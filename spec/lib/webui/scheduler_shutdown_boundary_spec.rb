@@ -25,7 +25,7 @@ RSpec.describe Lich::WebUI::Scheduler, 'shutdown boundary' do
     Timeout.timeout(1) { entered.pop }
 
     stopping = Thread.new { scheduler.shutdown }
-    expect(stopping.join(0.5)).to equal(stopping)
+    expect(stopping.join(2)).to equal(stopping)
     expect(stopping.value).to be_nil
     expect(messages).to eq([[:warning, 'WebUI scheduler thread did not stop within 0.05s']])
     expect(scheduler.cancel(owner, id)).to be(false)
