@@ -491,7 +491,7 @@ module Lich
           "Sec-WebSocket-Accept: #{WebSocket.accept_key(headers['sec-websocket-key'])}\r\n\r\n",
           monotonic_time + RESPONSE_WRITE_TIMEOUT
         )
-        connection = Connection.new(socket)
+        connection = Connection.new(socket, logger: @logger)
         # Hello is queued and the connection published under the broadcast
         # lock: a broadcast either precedes this snapshot of pages or reaches
         # the connection after hello, so no update is lost or reordered.

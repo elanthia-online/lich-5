@@ -10,12 +10,18 @@ WebUIRuntimeSpecConnection = Class.new do
   def initialize(viewer_id)
     @viewer_id = viewer_id
     @sent = []
+    @keys = []
+    @orders = []
     @closed = false
     @mutex = Mutex.new
   end
 
-  def send_text(payload)
-    @mutex.synchronize { @sent << JSON.parse(payload) }
+  def send_text(payload, supersedes: nil, order: nil)
+    @mutex.synchronize do
+      @sent << JSON.parse(payload)
+      @keys << supersedes
+      @orders << order
+    end
     true
   end
 
@@ -24,6 +30,8 @@ WebUIRuntimeSpecConnection = Class.new do
   end
 
   def sent = @mutex.synchronize { @sent.dup }
+  def keys = @mutex.synchronize { @keys.dup }
+  def orders = @mutex.synchronize { @orders.dup }
   def closed? = @mutex.synchronize { @closed }
   def alive? = !closed?
 end
@@ -230,6 +238,31 @@ RSpec.describe Lich::WebUI::Runtime do
                           cid: input['cid'], event: 'change', payload: { value: 123 }, request: 8)).to eq(:refused)
     runtime.refresh(page)
     expect(first_connection.sent.last['input_requests']).to eq(input['cid'] => 7)
+  end
+
+  it 'keys every render by its viewer attachment so a queued older render is superseded, and nothing else' do
+    page = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'keyed', title: 'Keyed') do
+      button(key: 'save', label: 'Save', on: { activate: proc {} })
+    end)
+    address, frame = attach(first_connection, page)
+    attach(second_connection, page)
+    runtime.refresh(page)
+    button = frame['tree']['children'].first
+    runtime.handle(first_connection, type: 'event', page: address, generation: frame['generation'],
+                                     cid: button['cid'], event: 'activate', payload: {}, request: 3)
+
+    first = viewers.fetch(connection_id: 'connection-one', address: address)
+    second = viewers.fetch(connection_id: 'connection-two', address: address)
+    first_connection.sent.zip(first_connection.keys, first_connection.orders).each do |message, key, order|
+      if message['type'] == 'render'
+        expect(key).to equal(first)
+        expect(order).to eq(message['generation'])
+      else
+        expect(key).to be_nil
+      end
+    end
+    expect(first_connection.sent.map { |message| message['type'] }).to include('refusal')
+    expect(second_connection.keys.compact).to all(equal(second))
   end
 
   %i[text_input textarea].each do |kind|

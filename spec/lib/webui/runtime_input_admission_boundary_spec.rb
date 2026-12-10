@@ -15,7 +15,7 @@ RSpec.describe 'WebUI input admission boundaries' do
       @sent = []
     end
 
-    def send_text(payload)
+    def send_text(payload, **)
       @sent << JSON.parse(payload)
       true
     end
