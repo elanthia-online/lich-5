@@ -987,19 +987,23 @@ RSpec.describe Lich::DragonRealms::SlackBot do
         stub_const("#{described_class}::TOKEN_REQUEST_TIMEOUT", 0.3)
         started = monotonic
         waiter = request_in_thread
+        # The late line comes a second after the bound below, so returning at
+        # the timeout (0.3 s) and returning at the line stay far apart. Once
+        # the waiter has returned the line cannot matter, so the feeder is
+        # stopped rather than waited for.
         feeder = Thread.new do
-          sleep 1.5
+          sleep 2.5
           downstream.push('The wind picks up.')
         end
 
-        finished = waiter.join(3)
+        finished = waiter.join(5)
         elapsed = monotonic - started
         waiter.kill unless finished
-        feeder.join
+        feeder.kill.join
 
         expect(finished).not_to be_nil
         expect(waiter.value).to be false
-        expect(elapsed).to be < 1.2
+        expect(elapsed).to be < 1.5
       end
     end
 
@@ -1008,19 +1012,17 @@ RSpec.describe Lich::DragonRealms::SlackBot do
         stub_const("#{described_class}::TOKEN_REQUEST_TIMEOUT", 0.2)
         started = monotonic
         waiter = request_in_thread
-        feeder = Thread.new do
-          sleep 1.0
-          downstream.push(token_line)
-        end
 
-        finished = waiter.join(3)
+        finished = waiter.join(5)
         elapsed = monotonic - started
         waiter.kill unless finished
-        feeder.join
+        # The token arrives only after the request gave up, so it must stay in
+        # the stream for whoever reads next.
+        downstream.push(token_line)
 
-        expect(finished).not_to be_nil, 'request_token still blocked after 3 s'
+        expect(finished).not_to be_nil, 'request_token still blocked after 5 s'
         expect(waiter.value).to be false
-        expect(elapsed).to be < 0.9
+        expect(elapsed).to be < 1.5
         expect(downstream.try_shift).to eq(token_line)
       end
     end
