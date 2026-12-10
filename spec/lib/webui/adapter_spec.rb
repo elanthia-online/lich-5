@@ -173,6 +173,40 @@ RSpec.describe Lich::WebUI::Adapter do
     expect(prop.call(renders.last, input_cid, 'value')).to eq('two')
   end
 
+  it 'renders a script-thread viewer write that lands after the publication delay' do
+    identity = Struct.new(:viewer_id).new(nil)
+    port = described_class.new(owner: owner, service: service, viewer: identity)
+    root = port.create(:page, title: 'Save')
+    input = port.create(:text_input, value: '')
+    port.attach(root, input)
+    port.send(:flush!)
+    page = service.registry.pages_for(owner).first
+    address = service.registry.address_for(page)
+    messages = Queue.new
+    connection = double('connection', viewer_id: 'late-viewer', alive?: true)
+    allow(connection).to receive(:send_text) { |json, **| messages << JSON.parse(json) }
+    service.runtime.handle(connection, type: 'attach', page: address)
+    identity.viewer_id = service.runtime.instance_variable_get(:@viewers).fetch(connection_id: 'late-viewer', address: address).viewer_id
+    messages.pop(timeout: 2)
+    input_cid = page.last_render.tree.children.first.cid
+    # The write stalls past the render worker's delay (GVL preemption, or the
+    # viewer-store mutex held by a serialize). Its render must still follow.
+    allow(page).to receive(:set).and_wrap_original do |original, *args, **options|
+      sleep 0.1
+      original.call(*args, **options)
+    end
+
+    Thread.new { port.set(input, :value, 'typed') }.join(2)
+    drain_publication
+    sleep 0.2
+    renders = []
+    renders << messages.pop until messages.empty?
+
+    values = renders.map { |render| render['tree']['children'].first.dig('props', 'value') }
+    expect(values.last).to eq('typed'), values.inspect
+    expect(page.get(input_cid, :value, viewer: identity.viewer_id)).to eq('typed')
+  end
+
   it 'does not hold back a tab selection behind an earlier viewer write in the same callback' do
     identity = Struct.new(:viewer_id).new(nil)
     port = described_class.new(owner: owner, service: service, viewer: identity)
