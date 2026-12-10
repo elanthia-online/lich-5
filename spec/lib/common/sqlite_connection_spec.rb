@@ -781,11 +781,13 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
       expect(run_harness('gc_after_kill_in_prepare')).to eq(['0', 'true', '[1]'])
     end
 
-    it 'lets a thread killed while BEGIN IMMEDIATE waits for the lock die' do
+    # :slow: the child holds the lock past a 1 s busy timeout (1.6 s) to put the kill inside a lock wait.
+    it 'lets a thread killed while BEGIN IMMEDIATE waits for the lock die', :slow do
       expect(run_harness('kill_in_begin')).to eq(['dead', 'not rescued', 'false', '[3]'])
     end
 
-    it 'rolls back and releases the lock when a thread is killed while COMMIT waits for readers' do
+    # :slow: the child holds the lock past a 1 s busy timeout (1.6 s) to put the kill inside a lock wait.
+    it 'rolls back and releases the lock when a thread is killed while COMMIT waits for readers', :slow do
       expect(run_harness('kill_in_commit')).to eq(['dead', 'not rescued', 'false', '[3]'])
     end
 
@@ -993,7 +995,8 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
       stmt.close
     end
 
-    it 'makes other threads wait for the Monitor before entering SQLite on the connection or its statements' do
+    # :slow: eight calls each wait out a 0.3 s Monitor hold; ordering, not duration, is checked.
+    it 'makes other threads wait for the Monitor before entering SQLite on the connection or its statements', :slow do
       open_db
       shared = Lich.open_sqlite_db(path)
       @raw << shared

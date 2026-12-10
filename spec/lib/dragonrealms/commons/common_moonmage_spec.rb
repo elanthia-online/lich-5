@@ -2089,7 +2089,8 @@ RSpec.describe Lich::DragonRealms::DRCMM do
           end
         end
 
-        it 'latches a stall of a moonwatch started another way while that start is stuck' do
+        # :slow: two ready timeouts by design, behind a holder whose 2 s timeout keeps the start stuck.
+        it 'latches a stall of a moonwatch started another way while that start is stuck', :slow do
           holder = start_stuck_holder
           begin
             expect(check).to be false # times out on the stuck start
