@@ -249,6 +249,13 @@ RSpec.describe 'scheduled repository, sail2 and gemstonev source acceptance' do
   end
 
   it "runs the current repository download, replacement timer and ten-second re-enable unchanged #{attribution.fetch('repository')}" do
+    # The script's code runs unchanged; only time runs ten times faster, so
+    # its 10 s re-enable takes 1 s here. The path is the claim, not the wait
+    # (this example was the suite's slowest, at 10 s).
+    scheduler = service.runtime.scheduler
+    allow(scheduler).to receive(:schedule).and_wrap_original do |original, owner, interval_ms, **options, &work|
+      original.call(owner, interval_ms / 10, **options, &work)
+    end
     form = repository
     button = form['download_link']
     form['link_data'].text = 'download alpha.lic --author=Ada --game=GS'
@@ -260,7 +267,7 @@ RSpec.describe 'scheduled repository, sail2 and gemstonev source acceptance' do
     expect(glib::Source.remove(first)).to be(false)
     expect(@downloads.size).to eq(2)
     expect(@downloads.last).to eq([['repository', 'download zeta.lic --author=Zed --game=GS'], { force: true }])
-    Timeout.timeout(12) { sleep 0.01 until form.instance_variable_get(:@download_timer).nil? }
+    Timeout.timeout(5) { sleep 0.01 until form.instance_variable_get(:@download_timer).nil? }
     expect(button.sensitive?).to be(true)
     expect(form.instance_variable_get(:@pending_link)).to be_nil
     button.send(:emit_handlers, :activate)
