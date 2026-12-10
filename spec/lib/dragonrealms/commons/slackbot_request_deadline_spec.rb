@@ -242,10 +242,14 @@ RSpec.describe Lich::DragonRealms::SlackBot, 'deadline-bounded request' do
       stub_target_lookup('slack.com')
       budget = 3.0
       client_hello = Queue.new
-      # Answers the CONNECT just inside the read share (a third of the
-      # budget), then reads the ClientHello and never answers it.
+      # Answers the CONNECT inside its read share (CONNECT_SHARE_OF_BUDGET of
+      # the budget, split three ways through a proxy), then reads the
+      # ClientHello and never answers it. It answers at 0.6 of the share: at
+      # 0.8 s against a share under 0.9 s, a reply 0.1 s late turned the
+      # expected OpenTimeout into a ReadTimeout on a loaded runner.
+      read_share = budget * described_class::CONNECT_SHARE_OF_BUDGET / 3
       serve_proxy do |conn|
-        sleep((budget / 3) - 0.2)
+        sleep(read_share * 0.6)
         conn.write("HTTP/1.1 200 Connection established\r\n\r\n")
         client_hello << conn.readpartial(65_536)
       end
