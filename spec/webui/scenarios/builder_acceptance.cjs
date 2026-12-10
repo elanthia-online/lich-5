@@ -127,22 +127,12 @@ async function runShimEbounty({ page, expect, scenario, __dirname, settle }) {
       await expect(widget(name)).toBeVisible();
       return widget(name);
     };
-    // fill() selects the old text, then types. A redraw between the two (the
-    // server re-sends the page after refusing a stale scroll report) drops the
-    // selection, so the typing is appended: "0.3" + "0.7" became "0.307",
-    // which bigshot saved as "0.3". Fill again until the control shows the value.
-    const settledFill = async (control, value) => {
-      await expect(async () => {
-        await control.fill(value);
-        await expect(control).toHaveValue(value, { timeout: 1000 });
-      }).toPass({ timeout: 10_000 });
-    };
     await page.setViewportSize(scenario === 'shim-eherbs' ? { width: 800, height: 700 } : { width: 1000, height: 850 });
     if (scenario === 'shim-bigshot-corrected') {
       await page.setViewportSize({ width: 1200, height: 900 });
-      await settledFill((await reveal('resting_room_id')).locator('input'), '1234');
-      await settledFill((await reveal('wander_wait')).locator('input'), '0.7');
-      await settledFill((await reveal('attack_drop')).locator('input'), 'Guarded');
+      await (await reveal('resting_room_id')).locator('input').fill('1234');
+      await (await reveal('wander_wait')).locator('input').fill('0.7');
+      await (await reveal('attack_drop')).locator('input').fill('Guarded');
       await widget('attack_drop').locator('input').press('Tab');
       await (await reveal('fog_return')).locator('select').selectOption({ label: 'Custom' });
       await expect(widget('custom_fog').locator('input')).toBeEnabled();
@@ -153,9 +143,9 @@ async function runShimEbounty({ page, expect, scenario, __dirname, settle }) {
       await (await reveal('immunity:crit_death_immune_ignore')).locator('input').check();
       await expect(widget('immunity:crit_death_immune_flee').locator('input')).not.toBeChecked();
       await expect(widget('boons_all:flee').locator('input')).not.toBeChecked();
-      await settledFill((await reveal('notes')).locator('textarea'), 'Acceptance notes\nsecond line');
+      await (await reveal('notes')).locator('textarea').fill('Acceptance notes\nsecond line');
       await widget('notes').locator('textarea').press('Tab');
-      await settledFill((await reveal('save_profile_name')).locator('input'), 'browser-profile');
+      await (await reveal('save_profile_name')).locator('input').fill('browser-profile');
       await widget('profile_save').click();
       await expect(widget('profile_current').locator('input')).toHaveValue('browser-profile');
       await expect(widget('profile_current').locator('input')).toHaveAttribute('readonly', '');
