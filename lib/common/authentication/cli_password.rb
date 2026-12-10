@@ -388,10 +388,16 @@ module Lich
         # the account's already-stored password (decrypted here) instead of a
         # CLI-supplied one, so the password never appears in shell history or `ps`.
         #
+        # With game_codes, only characters on those instances are considered, so a
+        # refresh can skip instances such as Prime Test (DRT, GST), whose characters
+        # are snapshots that can belong to another account by now.
+        #
         # @param account [String] Account username
         # @param frontend [String, nil] Frontend (wizard, stormfront, avalon, or nil)
+        # @param game_codes [Array<String>, nil] Only add characters on these game
+        #   instances (e.g. ["DR", "DRF"]); nil considers every instance
         # @return [Integer] Exit code (0=success, 1=save error, 2=account not found, 3=auth failed, 4=decrypt failed)
-        def self.refresh_characters(account, frontend = nil)
+        def self.refresh_characters(account, frontend = nil, game_codes: nil)
           account = account.upcase
 
           data_dir = DATA_DIR
@@ -444,6 +450,18 @@ module Lich
 
             Lich.log "info: Authentication successful - found #{auth_data.length} character(s)"
 
+            if game_codes
+              instances = game_codes.join(', ')
+              auth_data = auth_data.select { |char_data| char_data.is_a?(Hash) && game_codes.include?(char_data[:game_code]) }
+              if auth_data.empty?
+                puts "error: No characters found on #{instances}"
+                Lich.log "error: CLI refresh characters failed - no characters on #{instances} for '#{account}'"
+                return 3
+              end
+              Lich.log "info: Keeping #{auth_data.length} character(s) on #{instances}"
+            end
+            found = game_codes ? "found on #{game_codes.join(', ')}" : 'found'
+
             # Determine frontend
             selected_frontend = if frontend
                                   Lich.log "info: Using provided frontend: #{frontend}"
@@ -489,15 +507,15 @@ module Lich
             )
 
             if new_characters.empty?
-              puts "success: Characters refreshed for account '#{account}' (no new characters, #{character_list.length} found)"
-              Lich.log "info: Characters refreshed for account '#{account}' - no new characters (#{character_list.length} found)"
+              puts "success: Characters refreshed for account '#{account}' (no new characters, #{character_list.length} #{found})"
+              Lich.log "info: Characters refreshed for account '#{account}' - no new characters (#{character_list.length} #{found})"
               return 0
             end
 
             # Merge into existing account using AccountManager (preserves other data)
             if Lich::Common::GUI::AccountManager.add_or_update_account(data_dir, account, password, new_characters)
-              puts "success: Characters refreshed for account '#{account}' (#{new_characters.length} added, #{character_list.length} found)"
-              Lich.log "info: Characters refreshed successfully for account '#{account}' (#{new_characters.length} added, #{character_list.length} found)"
+              puts "success: Characters refreshed for account '#{account}' (#{new_characters.length} added, #{character_list.length} #{found})"
+              Lich.log "info: Characters refreshed successfully for account '#{account}' (#{new_characters.length} added, #{character_list.length} #{found})"
               if selected_frontend.nil? || selected_frontend.empty?
                 puts "note: No frontend selected - defaulted to stormfront, rerun with --frontend to change it"
                 Lich.log "warning: No frontend selected for account '#{account}' - characters stored with frontend defaulted to stormfront"

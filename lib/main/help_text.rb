@@ -144,7 +144,7 @@ module Lich
 
           Commands:
             --add-account ACCOUNT [--password-stdin] [--frontend FRONTEND]
-            --refresh-characters ACCOUNT [--frontend FRONTEND]
+            --refresh-characters ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]]
             --add-character ACCOUNT CHAR_NAME --game-code CODE [--frontend FRONTEND]
             --change-account-password ACCOUNT [--password-stdin]
             --change-master-password [--password-stdin]
@@ -191,6 +191,7 @@ module Lich
             # PowerShell 7:
             $env:PASSWORD | lich --add-account MYACCOUNT --password-stdin
             lich --refresh-characters MYACCOUNT
+            lich --refresh-characters MYACCOUNT --game-code DR,DRF
             lich --add-character MYACCOUNT NewCharName --game-code DR
             lich --change-account-password MYACCOUNT
             lich --change-master-password
