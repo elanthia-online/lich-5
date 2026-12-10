@@ -28,7 +28,7 @@ test('single-line tables opt out of wrapping without changing default tables', (
   assert.equal(f.elements.pages.children[0].children[0].children[0].dataset.wrap, undefined);
 });
 
-test('a stale cell commit replays its original value once after the fresh tree arrives', () => {
+test('a stale cell commit replays its original value after each fresh tree arrives', () => {
   const f = fixture('table-page');
   f.receive({ type: 'hello', pages: [{ address: 'table-page', title: 'Sounds' }] });
   f.receive(tableFrame(1));
@@ -48,8 +48,11 @@ test('a stale cell commit replays its original value once after the fresh tree a
   f.receive({ type: 'refusal', reason: 'stale_generation', page: edits[1].page, cid: edits[1].cid,
     event: edits[1].event, request: edits[1].request });
   f.receive(tableFrame(3));
-  assert.equal(f.sent.filter(item => item.event === 'cell_edit').length, 2);
-  assert.equal(f.elements.notifications.children.length, 1);
+  const retried = f.sent.filter(item => item.event === 'cell_edit');
+  assert.equal(retried.length, 3);
+  assert.equal(retried[2].generation, 3);
+  assert.deepEqual(retried[2].payload, first.payload);
+  assert.equal(f.elements.notifications.children.length, 0);
 });
 
 test('a text cell selects its existing text at edit start, as GtkCellRendererText does', () => {
