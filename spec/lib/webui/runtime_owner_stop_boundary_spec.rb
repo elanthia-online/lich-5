@@ -20,7 +20,7 @@ RSpec.describe 'WebUI runtime owner-stop boundaries' do
       @mutex = Mutex.new
     end
 
-    def send_text(payload)
+    def send_text(payload, **)
       @mutex.synchronize { @sent << JSON.parse(payload) }
       true
     end

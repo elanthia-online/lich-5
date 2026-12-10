@@ -44,7 +44,7 @@ RSpec.describe 'bounded text, image and menu compatibility' do
   def connect(page, id)
     connection = Struct.new(:viewer_id, :messages).new(id, [])
     def connection.alive? = true
-    def connection.send_text(text) = messages << JSON.parse(text)
+    def connection.send_text(text, **) = messages << JSON.parse(text)
     service.runtime.handle(connection, type: 'attach', page: service.registry.address_for(page))
     connection
   end

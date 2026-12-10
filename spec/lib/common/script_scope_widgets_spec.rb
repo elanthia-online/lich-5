@@ -1159,7 +1159,7 @@ RSpec.describe 'bounded script compatibility pilot' do
     sent = []
     connection = Object.new
     connection.define_singleton_method(:viewer_id) { 'late-dialog-viewer' }
-    connection.define_singleton_method(:send_text) { |payload| sent << JSON.parse(payload) }
+    connection.define_singleton_method(:send_text) { |payload, **| sent << JSON.parse(payload) }
     address = service.registry.address_for(modal)
     service.runtime.handle(connection, type: 'attach', page: address, version: Lich::WebUI::Contract::VERSION)
     render = modal.last_render
