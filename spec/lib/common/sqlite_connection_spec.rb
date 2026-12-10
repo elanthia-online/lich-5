@@ -724,7 +724,10 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
             mode = how.end_with?('_in_insert') ? :deferred : :immediate
             db.transaction(mode: mode) { db[:rows].insert(n: 1) }
           end
-          sleep 0.1
+          # Poll until it is in the lock wait (the busy handler sleeps), rather
+          # than a fixed 0.1 s a slow runner might not have reached it in.
+          settle_until = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+          sleep 0.005 until k.status == 'sleep' || Process.clock_gettime(Process::CLOCK_MONOTONIC) > settle_until
           # Back to back, so both are queued before the waiting thread runs
           # again: the first one ends the wait.
           k.raise(RuntimeError, 'first')
