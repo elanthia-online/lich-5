@@ -1000,6 +1000,42 @@ for (const type of ['checkbox', 'toggle']) {
   }
 }
 
+for (const type of ['checkbox', 'toggle']) {
+  test(`a sent ${type} survives a redraw built before the server applied it, then shows the acknowledged state`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'echo' }] });
+    // input_requests names the newest change the server applied, as a real render does.
+    const render = (generation, checked, request = 0) => receive({ type: 'render', page: 'echo', generation,
+      input_requests: { choice: request }, bindings: { choice: ['change'], close: ['activate'] }, submissions: { close: ['choice'] },
+      tree: { type: 'page', cid: 'root', props: {}, children: [
+        { type, cid: 'choice', props: { label: 'Echo', checked, ...(type === 'toggle' ? { appearance: 'button' } : {}) } },
+        { type: 'button', cid: 'close', props: { label: 'Close' } }
+      ] } });
+    const control = () => dom.window.document.querySelector(type === 'checkbox' ? 'input' : '.webui-toggle');
+    const checked = () => type === 'checkbox' ? control().checked : control().getAttribute('aria-pressed') === 'true';
+    const close = () => { dom.window.document.querySelector('button[data-cid="close"]').click(); return sent.at(-1); };
+    render(1, true);
+    control().click();
+    const first = sent.at(-1);
+    assert.equal(first.payload.value, false);
+    // go2: an earlier field's callback rendered before this change was applied.
+    render(2, true);
+    assert.equal(checked(), false, 'a render that does not acknowledge the change must not revert it');
+    assert.deepEqual(close().submission, [false], 'Close submits the state the user chose');
+    render(3, false, first.request);
+    assert.equal(checked(), false);
+    // Once acknowledged, the server owns the value again: a later reset wins.
+    render(4, true, first.request);
+    assert.equal(checked(), true, 'an acknowledged change no longer overrides server values');
+    control().click();
+    const second = sent.at(-1);
+    render(5, true, first.request);
+    assert.equal(checked(), false, 'the newest unacknowledged change decides');
+    render(6, true, second.request);
+    assert.equal(checked(), true, 'a callback reset acknowledged with the change wins');
+  });
+}
+
 test('a stale submission retry retains its snapshot without reviving an old displayed combo value', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'replay' }] });
