@@ -927,18 +927,23 @@ RSpec.describe Lich::DependencyRecovery do
       allow(subject).to receive(:restart_lich)
     end
 
-    def build_recovery_gem(version, body)
-      source = File.join(recovery_temp_dir, "source-#{version}")
+    # @param dependencies [Hash{String=>String}] runtime dependencies
+    # @param plugin [Boolean] ship a lib/rubygems_plugin.rb, so installing
+    #   writes a plugins/<name>_plugin.rb stub as the GTK family's gems do
+    def build_recovery_gem(version, body, name: gem_name, dependencies: {}, plugin: false)
+      source = File.join(recovery_temp_dir, "source-#{name}-#{version}")
       FileUtils.mkdir_p(File.join(source, 'lib'))
-      File.write(File.join(source, 'lib', "#{gem_name}.rb"), body)
+      File.write(File.join(source, 'lib', "#{name}.rb"), body)
+      File.write(File.join(source, 'lib', 'rubygems_plugin.rb'), "# #{name} #{version} plugin\n") if plugin
       spec = Gem::Specification.new do |entry|
-        entry.name = gem_name
+        entry.name = name
         entry.version = version
         entry.summary = 'Isolated dependency recovery regression fixture'
         entry.authors = ['Lich contributors']
-        entry.files = ["lib/#{gem_name}.rb"]
+        entry.files = ["lib/#{name}.rb"] + (plugin ? ['lib/rubygems_plugin.rb'] : [])
         entry.license = 'MIT'
         entry.homepage = 'https://example.test/'
+        dependencies.each { |dependency, requirement| entry.add_runtime_dependency(dependency, requirement) }
       end
       filename = Dir.chdir(source) do
         Gem::DefaultUserInteraction.use_ui(Gem::SilentUI.new) { Gem::Package.build(spec) }
@@ -1186,6 +1191,94 @@ RSpec.describe Lich::DependencyRecovery do
 
     context 'when the bundle contains GTK' do
       let(:gem_name) { 'gtk3' }
+
+      # RubyInstaller installed for all users makes its own gem directory
+      # read-only, and its operating_system.rb then sets GEM_HOME to the
+      # per-user one. The replacement lands there, but a dependency the Ruby
+      # installation ships (rake, for the Ruby-GNOME gems) stays in the
+      # default gem directory, so the load check must search both.
+      context 'when the gem home is not the Ruby installation gem directory' do
+        let(:default_dir) { File.realpath(Dir.mktmpdir('lich-recovery-default-gems')) }
+        let(:package) do
+          path = build_recovery_gem('2.0.0', replacement_body, dependencies: { 'lich_bundled_fixture' => '>= 0' })
+          { 'name' => gem_name, 'version' => '2.0.0', 'filename' => File.basename(path),
+            'path' => path, 'sha256' => sha256(File.binread(path)) }
+        end
+
+        before do
+          bundled = build_recovery_gem('1.0.0', "BUNDLED = true\n", name: 'lich_bundled_fixture')
+          subject.send(:install_gem_file, bundled, default_dir)
+          allow(Gem).to receive(:default_dir).and_return(default_dir)
+        end
+
+        after { FileUtils.remove_entry(default_dir) if Dir.exist?(default_dir) }
+
+        it 'finds the replacement dependencies the Ruby installation ships and restarts' do
+          subject.send(:run_windows_replacement!, payload)
+
+          expect(installed_versions).to eq(['2.0.0'])
+          expect(subject).to have_received(:restart_lich).once
+        end
+      end
+
+      # A failed replacement must not leave a plugin stub that points at the
+      # removed gem, or every later RubyGems command reports a load error.
+      context 'when the replacement writes a RubyGems plugin stub' do
+        let(:replacement_body) { "raise LoadError, 'fixture native DLL unavailable'\n" }
+        let(:stub) { File.join(Gem.plugindir(gem_home), "#{gem_name}_plugin.rb") }
+        let(:package) do
+          path = build_recovery_gem('2.0.0', replacement_body, plugin: true)
+          { 'name' => gem_name, 'version' => '2.0.0', 'filename' => File.basename(path),
+            'path' => path, 'sha256' => sha256(File.binread(path)) }
+        end
+
+        it 'removes a stub the failed replacement created' do
+          expect(File).not_to exist(stub)
+          expect { subject.send(:run_windows_replacement!, payload) }.to raise_error(described_class::Error, /GTK runtime could not load/)
+
+          expect_original_runtime
+          expect(File).not_to exist(stub)
+        end
+
+        it 'restores the stub the prior version had' do
+          FileUtils.mkdir_p(File.dirname(stub))
+          File.write(stub, "# prior gtk3 plugin stub\n")
+          expect { subject.send(:run_windows_replacement!, payload) }.to raise_error(described_class::Error, /GTK runtime could not load/)
+
+          expect_original_runtime
+          expect(File.read(stub)).to eq("# prior gtk3 plugin stub\n")
+        end
+
+        context 'when the replacement has no plugin but the installed version had a stub' do
+          let(:package) do
+            path = build_recovery_gem('2.0.0', replacement_body)
+            { 'name' => gem_name, 'version' => '2.0.0', 'filename' => File.basename(path),
+              'path' => path, 'sha256' => sha256(File.binread(path)) }
+          end
+
+          # RubyGems deletes the existing stub when installing a version
+          # without a plugin; a failed replacement must bring it back.
+          it 'restores the stub RubyGems removed' do
+            FileUtils.mkdir_p(File.dirname(stub))
+            File.write(stub, "# prior gtk3 plugin stub\n")
+            expect { subject.send(:run_windows_replacement!, payload) }.to raise_error(described_class::Error, /GTK runtime could not load/)
+
+            expect_original_runtime
+            expect(File.read(stub)).to eq("# prior gtk3 plugin stub\n")
+          end
+        end
+
+        context 'when the replacement loads' do
+          let(:replacement_body) { "FIXTURE_VERSION = '2.0.0'\n" }
+
+          it 'keeps the new stub' do
+            subject.send(:run_windows_replacement!, payload)
+
+            expect(installed_versions).to eq(['2.0.0'])
+            expect(File.read(stub)).to include("gems/#{gem_name}-2.0.0/lib/rubygems_plugin.rb")
+          end
+        end
+      end
 
       it 'checks the replacement in a fresh process before restarting Lich' do
         subject.send(:run_windows_replacement!, payload)
