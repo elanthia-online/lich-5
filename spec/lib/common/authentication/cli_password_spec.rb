@@ -1317,6 +1317,24 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
         expect(stored_keys).to include(%w[Movedchar DR])
       end
 
+      # A C reply cut inside its last name keeps its pair count, so the count
+      # guard passes it: "Movedchar" cut to "Moved" must not prune Movedchar.
+      it 'keeps a stored character when a name listed on the same instance is a prefix of it' do
+        allow(Lich::Common::Authentication).to receive(:authenticate).and_return(
+          legacy_list(%w[DR DRT],
+                      { char_name: 'Oldchar', game_code: 'DR', game_name: 'DragonRealms' },
+                      { char_name: 'MOVED', game_code: 'DR', game_name: 'DragonRealms' },
+                      { char_name: 'Test', game_code: 'DR', game_name: 'DragonRealms' })
+        )
+
+        exit_code = Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', game_codes: %w[DR DRT], prune: true)
+
+        expect(exit_code).to eq(0)
+        # Movedchar is kept on DR; DR's "Test" doesn't protect DRT's Testchar.
+        expect(stored_keys).to include(%w[Movedchar DR], %w[Oldchar DR])
+        expect(stored_keys).not_to include(%w[Testchar DRT])
+      end
+
       it 'skips, with a note, an instance whose character list arrived incomplete' do
         list = Lich::Common::Authentication::EAccess::LegacyCharacterList.new(%w[DRT], %w[DR])
         list.push({ char_name: 'Oldchar', game_code: 'DR', game_name: 'DragonRealms' })

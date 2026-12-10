@@ -779,6 +779,12 @@ module Lich
         # reject_stored_characters, so each character appears once however many
         # records (frontends, custom launches) it has.
         #
+        # A stored name is kept when a name listed on the same instance is a strict,
+        # case-insensitive prefix of it. A C reply cut inside its last name still
+        # has as many pairs as its header says (see EAccess.character_count_matches?),
+        # so "Idavoll" cut to "Ida" would otherwise read as Idavoll gone. The cost
+        # is that a real "Ida" keeps a moved "Idavoll" from being pruned.
+        #
         # @param stored [Array<Hash>, nil] the account's entry.yaml characters (string keys)
         # @param fetched [Array<Hash>] the character hashes the server returned (symbol keys)
         # @param game_codes [Array<String>] instances that may be pruned
@@ -792,7 +798,10 @@ module Lich
             next unless game_codes.include?(char['game_code'])
 
             key = [Lich::Common::Authentication::EntryStore.normalize_character_name(char['char_name']), char['game_code']]
-            key unless listed.include?(key)
+            next if listed.include?(key)
+            next if listed.any? { |name, code| code == key[1] && name.size < key[0].size && key[0].downcase.start_with?(name.downcase) }
+
+            key
           }.uniq
         end
 

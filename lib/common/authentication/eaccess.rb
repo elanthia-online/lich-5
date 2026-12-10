@@ -55,6 +55,12 @@ module Lich
         # optional.
         C_RESPONSE_HEADER = /^C(?:\t[0-9]+){4}(?:[\t\n]|$)/
 
+        # A C reply that ends partway through its header: "C" and fewer than four
+        # counts, or a last count cut short. It holds no characters, but without
+        # its full header {C_RESPONSE_HEADER} can't strip the counts, so they
+        # would be read as code/name pairs.
+        C_RESPONSE_TRUNCATED_HEADER = /\AC(?:\t[0-9]*){0,4}\z/
+
         # Bounds the TCP connect to eaccess.play.net:7910 so a silently-dropped
         # SYN (firewalled/blocked, no RST) fails in seconds instead of hanging
         # on the OS connect timeout (commonly ~75s on Linux, driven by
@@ -385,12 +391,15 @@ module Lich
 
         # Splits a C reply into its character code/name pairs. The header is
         # removed first, so an instance with no characters gives an empty list
-        # rather than pairs made from the header's counts.
+        # rather than pairs made from the header's counts. A reply cut off inside
+        # its header gives an empty list for the same reason.
         #
         # @param c_response [String] raw C command response from the server
         # @return [Array<Array(String, String)>] [char_code, char_name] pairs, in server order
         # @api private
         def self.parse_character_entries(c_response)
+          return [] if c_response.match?(C_RESPONSE_TRUNCATED_HEADER)
+
           c_response.sub(C_RESPONSE_HEADER, '')
                     .scan(/[^\t]+\t[^\t\n]+/)
                     .map { |code_name| code_name.split("\t") }
@@ -404,10 +413,12 @@ module Lich
         #
         # @param c_response [String] raw C command response from the server
         # @param entries [Array<Array(String, String)>] the reply's pairs, from {.parse_character_entries}
-        # @return [Boolean, nil] nil when the reply has no C header at all
+        # @return [Boolean, nil] false when the reply ends inside its header; nil
+        #   when the reply has no C header at all
         # @api private
         def self.character_count_matches?(c_response, entries)
           header = c_response[C_RESPONSE_HEADER]
+          return false if header.nil? && c_response.match?(C_RESPONSE_TRUNCATED_HEADER)
           return nil unless header
 
           header.split("\t")[1].to_i == entries.size

@@ -298,6 +298,15 @@ RSpec.describe Lich::Common::Authentication::EAccess do
       expect(described_class.parse_character_entries("C\t2\t16\t1\t1\tW_ACCT_W002\tGrimaldo\tW_ACCT_W003\tIdavoll\n"))
         .to eq([%w[W_ACCT_W002 Grimaldo], %w[W_ACCT_W003 Idavoll]])
     end
+
+    # A read cut off inside the header holds no characters; its counts must not
+    # be read as code/name pairs ("C\t2\t16" used to give [["C", "2"]]).
+    it 'returns no entries for a reply cut off anywhere inside its header' do
+      header = "C\t2\t16\t1\t1"
+      (1..header.size).each do |cut|
+        expect(described_class.parse_character_entries(header[0, cut])).to eq([]), "cut at #{cut}: #{header[0, cut].inspect}"
+      end
+    end
   end
 
   describe '.auth legacy enumeration' do
@@ -371,6 +380,21 @@ RSpec.describe Lich::Common::Authentication::EAccess do
       # The characters that did arrive are still returned, so they can be added.
       expect(result.map { |char| char[:char_name] }).to eq(%w[Alpha Fallen Risen])
     end
+
+    it 'returns no characters and counts the instance as incomplete when its C reply ends inside the header' do
+      allow(described_class).to receive(:read).and_return(
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345',
+        "A\tACCT\tKEY\tSESSIONKEY\tHolder\n",
+        "M\tDR\tDragonRealms\n",
+        "N\tDR\tSTORM\n", "F\tNORMAL\n", "G\tDR\tNORMAL\t0\t\n", "P\tDR\t1495\n", "C\t2\t16"
+      )
+
+      result = described_class.auth(account: 'ACCT', password: 'pass', legacy: true)
+
+      expect(result).to eq([])
+      expect(result.enumerated_game_codes).to eq([])
+      expect(result.incomplete_game_codes).to eq(%w[DR])
+    end
   end
 
   describe '.character_count_matches?' do
@@ -387,6 +411,12 @@ RSpec.describe Lich::Common::Authentication::EAccess do
     it 'is false when the pairs and the count differ' do
       expect(matches?("C\t2\t16\t1\t1\tW_ACCT_W010\tAlpha")).to be(false)
       expect(matches?("C\t0\t16\t1\t1\tW_ACCT_W010\tAlpha")).to be(false)
+    end
+
+    it 'is false when the reply ends inside its header' do
+      expect(matches?("C")).to be(false)
+      expect(matches?("C\t2\t16")).to be(false)
+      expect(matches?("C\t2\t16\t1\t")).to be(false)
     end
 
     it 'is nil when the reply has no C header' do

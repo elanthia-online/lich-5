@@ -181,7 +181,8 @@ module Lich
             such as one moved to another account. Only instances the account
             is subscribed to are checked; characters saved on other instances
             are left alone. An instance whose list arrives incomplete is not
-            pruned, and a note says so.
+            pruned, and a note says so. A saved name that starts with a listed
+            name (Idavoll when Ida is listed) is kept.
 
           Modes:
             plaintext
