@@ -26,7 +26,7 @@ module Lich
                        generation.between?(attachment.widget_generation, current) &&
                        @clock.call - attachment.widget_started_at < WIDGET_ADMISSION_WINDOW &&
                        attachment.render.submissions.fetch(message[:cid], []).empty?
-          unless generation == current || compatible
+          unless generation == current || compatible || stale_replayable?(attachment, message, current)
             raise Protocol::Refusal.new(:stale_generation, 'stale generation', generation: current)
           end
           request = message[:request] if widget_drop && message[:request].is_a?(Integer)
@@ -64,6 +64,35 @@ module Lich
       end
 
       private
+
+      # A browser retries a stale toggle or plain button press against the newer
+      # tree, unchanged, as long as its control is still there (app.js
+      # replayRenderIntents). Doing that here instead keeps the user's order: a
+      # retry sent after the refusal could land behind the user's next action,
+      # so a checkbox change followed by Close ran the Close first and lost the
+      # change. The event then goes through the same validation against the
+      # current tree as the retry would. Events that depend on the tree they were
+      # sent against (text, tables, drops, submissions) keep the strict check.
+      # Caller holds the store monitor.
+      # @param attachment [Attachment] live viewer
+      # @param message [Hash] validated event envelope
+      # @param current [Integer] the viewer's delivered generation
+      # @return [Boolean]
+      # @api private
+      def stale_replayable?(attachment, message, current)
+        generation = message[:generation]
+        return false unless generation.is_a?(Integer) && generation.positive? && generation < current
+        return false if message.key?(:submission)
+
+        component = attachment.render&.tree&.find(message[:cid])
+        return false unless component
+
+        case [component.type, message[:event].to_s]
+        when [:checkbox, 'change'], [:toggle, 'change'] then true
+        when [:button, 'activate'] then attachment.render.submissions.fetch(message[:cid], []).empty?
+        else false
+        end
+      end
 
       # Checks connection identity as well as transient-disconnect state.
       # Caller holds the store monitor; no resume token alone authorizes events.
