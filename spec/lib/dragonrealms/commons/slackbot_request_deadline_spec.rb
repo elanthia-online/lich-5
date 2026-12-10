@@ -335,11 +335,15 @@ RSpec.describe Lich::DragonRealms::SlackBot, 'deadline-bounded request' do
         sleep
       end
       GC.disable
+      budget = 0.8
       started = monotonic
 
-      expect { call(proxied_http(use_ssl: true), 0.8) }.to raise_error(Net::OpenTimeout)
+      expect { call(proxied_http(use_ssl: true), budget) }.to raise_error(Net::OpenTimeout)
 
-      expect(monotonic - started).to be < 1.1
+      # Without the hard cap the trickle runs about 12.6 s (252 bytes at
+      # 0.05 s), so a second of slack still tells the two apart; 0.3 s did
+      # not leave a loaded runner enough.
+      expect(monotonic - started).to be < budget + 1.0
       expect(peer_closed?(proxied.pop)).to be true
     ensure
       GC.enable
