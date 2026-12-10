@@ -1344,6 +1344,65 @@ RSpec.describe Lich::DependencyRecovery do
     end
   end
 
+  # One Ruby4Lich5 manifest per Windows platform. Only aarch64 is remapped:
+  # every other runtime keeps the x64 URL, so a runtime without its own
+  # manifest still reads a real one and takes the unsupported-runtime
+  # fallback rather than a 404.
+  describe '.default_manifest_url' do
+    let(:arm) { 'https://github.com/elanthia-online/Ruby4Lich5/releases/download/R4L5-gem-bundle-aarch64-mingw-ucrt/R4L5-gem-manifest.json' }
+
+    it 'reads the ARM64 manifest on native Windows ARM64 Ruby' do
+      expect(described_class.default_manifest_url(Gem::Platform.new('aarch64-mingw-ucrt'))).to eq(arm)
+      expect(described_class.default_manifest_url('aarch64-mingw-ucrt')).to eq(arm)
+    end
+
+    it 'keeps the x64 manifest for x64 and every runtime without its own manifest' do
+      %w[x64-mingw-ucrt x86-mingw-ucrt x64-mingw32 x86_64-linux aarch64-linux arm64-darwin].each do |platform|
+        expect(described_class.default_manifest_url(Gem::Platform.new(platform))).to eq(described_class::DEFAULT_MANIFEST_URL), platform
+      end
+    end
+
+    it 'reads its own manifest for every platform RuntimeGemContract publishes' do
+      Lich::RuntimeGemContract::PLATFORMS.each do |platform|
+        expect(described_class.default_manifest_url(platform)).to include("/R4L5-gem-bundle-#{platform}/R4L5-gem-manifest.json"), platform
+      end
+    end
+
+    it 'defaults to the running platform' do
+      allow(Gem::Platform).to receive(:local).and_return(Gem::Platform.new('aarch64-mingw-ucrt'))
+      expect(described_class.default_manifest_url).to eq(arm)
+    end
+  end
+
+  describe 'manifest URL selection' do
+    around do |example|
+      saved = ENV.fetch('LICH_GEM_MANIFEST_URL', nil)
+      ENV.delete('LICH_GEM_MANIFEST_URL')
+      example.run
+    ensure
+      saved ? ENV['LICH_GEM_MANIFEST_URL'] = saved : ENV.delete('LICH_GEM_MANIFEST_URL')
+    end
+
+    def selected_url
+      described_class.new.instance_variable_get(:@manifest_url)
+    end
+
+    it "uses the running platform's manifest by default" do
+      allow(Gem::Platform).to receive(:local).and_return(Gem::Platform.new('aarch64-mingw-ucrt'))
+      expect(selected_url).to include('/R4L5-gem-bundle-aarch64-mingw-ucrt/')
+      allow(Gem::Platform).to receive(:local).and_return(Gem::Platform.new('x64-mingw-ucrt'))
+      expect(selected_url).to eq(described_class::DEFAULT_MANIFEST_URL)
+    end
+
+    it 'lets LICH_GEM_MANIFEST_URL override the platform default on any platform' do
+      ENV['LICH_GEM_MANIFEST_URL'] = 'https://example.test/override/R4L5-gem-manifest.json'
+      %w[aarch64-mingw-ucrt x64-mingw-ucrt].each do |platform|
+        allow(Gem::Platform).to receive(:local).and_return(Gem::Platform.new(platform))
+        expect(selected_url).to eq('https://example.test/override/R4L5-gem-manifest.json'), platform
+      end
+    end
+  end
+
   describe '#library_path' do
     let(:lib) { File.expand_path('../../lib', __dir__) }
 

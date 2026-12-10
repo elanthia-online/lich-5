@@ -217,7 +217,8 @@ module Lich
     end
 
     # The accepted manifest publishes no target for this Windows Ruby (for
-    # example native ARM64 RubyInstaller, while Ruby4Lich5 ships only x64), so
+    # example an x86 RubyInstaller: Ruby4Lich5 publishes x64 and ARM64
+    # manifests, and other runtimes read the x64 one), so
     # there are no accepted versions to enforce and nothing to repair from.
     # Apply the plain missing-gem check instead of refusing to start; a
     # malformed manifest still fails closed in verify_windows!; an unreachable
