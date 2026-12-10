@@ -12,7 +12,10 @@ let selected;
 const wire = [];
 const interactions = [];
 const wireStart = Date.now();
+// When the last websocket frame went either way; settle() waits for quiet.
+let lastFrameAt = Date.now();
 function record(direction, data) {
+  if (direction === '->' || direction === '<-') lastFrameAt = Date.now();
   const raw = String(data).slice(0, 200);
   let summary = raw;
   // Only websocket frames are condensed; console text is kept as written.
@@ -43,6 +46,25 @@ test.afterEach(async ({ page }, testInfo) => {
   await testInfo.attach('webui-wire.log', { body, contentType: 'text/plain' });
   await testInfo.attach('webui-interactions.log', { body: interactions.join('\n'), contentType: 'text/plain' });
 });
+
+/**
+ * Waits until the page has stopped exchanging frames with the server, then for
+ * two animation frames, so a scenario acts on the final render of a response
+ * rather than on an intermediate one that a trailing render will replace (a
+ * replaced row loses a drag; a reverted box fails check()). Scenarios whose
+ * server renders periodically never go quiet and keep explicit end markers.
+ * @param {import('@playwright/test').Page} page Scenario page.
+ * @param {{quietMs?: number, timeoutMs?: number}} options Quiet window and limit.
+ * @returns {Promise<void>} Resolves once quiet; rejects past timeoutMs.
+ */
+async function settle(page, { quietMs = 150, timeoutMs = 5000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() - lastFrameAt < quietMs) {
+    if (Date.now() > deadline) throw new Error(`WebUI renders did not settle within ${timeoutMs}ms`);
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
 
 test(`WebUI ${scenario || 'missing fixture'}`, async ({ page, context }) => {
   page.on('websocket', socket => {
@@ -79,6 +101,6 @@ test(`WebUI ${scenario || 'missing fixture'}`, async ({ page, context }) => {
   ]));
   expect(new URL(page.url()).searchParams.has('token')).toBe(false);
 
-  await selected.run({ page, context, expect, scenario, wire, __dirname });
+  await selected.run({ page, context, expect, scenario, wire, __dirname, settle: options => settle(page, options) });
   expect(errors).toEqual([]);
 });

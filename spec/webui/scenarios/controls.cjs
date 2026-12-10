@@ -262,7 +262,7 @@ async function runContractInputs({ page, expect }) {
     await expect(page.getByText('Saved 2', { exact: true })).toBeVisible();
 }
 
-async function runShimControls({ page, expect }) {
+async function runShimControls({ page, expect, settle }) {
     const first = page.getByRole('radio', { name: 'First' });
     const second = page.getByRole('radio', { name: 'Second' });
     await expect(first).toBeChecked();
@@ -275,6 +275,7 @@ async function runShimControls({ page, expect }) {
     const spin = page.getByRole('spinbutton');
     await expect(spin).toHaveValue('0.5');
     await spin.fill('2.75');
+    await settle(); // the fill's render, before stepping from its value
     await page.getByRole('button', { name: 'Increase' }).click();
     await expect(spin).toHaveValue('2.9');
     await page.getByRole('searchbox').fill('query');
