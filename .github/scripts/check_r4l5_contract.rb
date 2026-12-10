@@ -9,11 +9,43 @@ module Lich
   # credentials, or recovery side effects. Local paths support offline checks.
   module ContractDocument
     LIMIT = 5 * 1024 * 1024
+    # Seconds to wait before the second and third attempts at a document whose
+    # server failed (HTTP 5xx) or whose connection dropped or timed out. A 5xx
+    # from the contract host failed CI three times in a fortnight; a lasting
+    # outage still fails, with the same message.
+    RETRY_DELAYS = [2, 5].freeze
+    TRANSIENT_ERRORS = [Net::OpenTimeout, Net::ReadTimeout, Errno::ECONNRESET, Errno::ECONNREFUSED].freeze
+
+    # Raised for a server error (HTTP 5xx), which a later attempt may not see.
+    class ServerError < RuntimeGemContract::Error; end
 
     def self.read(location, redirects: 5)
       return File.binread(location, LIMIT + 1).tap { |bytes| check_size!(bytes) } unless location.start_with?('https://')
+      uri = checked_uri(location)
+      attempts = 0
+      begin
+        attempts += 1
+        fetch(uri, redirects)
+      rescue ServerError, *TRANSIENT_ERRORS
+        delay = RETRY_DELAYS[attempts - 1]
+        raise unless delay
+
+        sleep delay
+        retry
+      end
+    end
+
+    # Parses an HTTPS URL without credentials, or refuses it.
+    def self.checked_uri(location)
       uri = URI(location)
       raise RuntimeGemContract::Error, 'contract URL must use HTTPS without credentials' unless uri.scheme == 'https' && uri.host && !uri.userinfo
+
+      uri
+    end
+
+    # One attempt at an HTTPS document, following redirects within it, so a
+    # retry starts again from the first URL.
+    def self.fetch(uri, redirects)
       bytes = +''
       result = nil
       Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 15, read_timeout: 30, write_timeout: 30) do |http|
@@ -26,7 +58,9 @@ module Lich
             raise RuntimeGemContract::Error, 'too many contract redirects' if redirects.zero?
             destination = URI.join(uri, response.fetch('location')).to_s
             raise RuntimeGemContract::Error, 'contract redirect must use HTTPS' unless destination.start_with?('https://')
-            result = read(destination, redirects: redirects - 1)
+            result = fetch(checked_uri(destination), redirects - 1)
+          when Net::HTTPServerError
+            raise ServerError, "contract acquisition failed: HTTP #{response.code}"
           else raise RuntimeGemContract::Error, "contract acquisition failed: HTTP #{response.code}"
           end
         end

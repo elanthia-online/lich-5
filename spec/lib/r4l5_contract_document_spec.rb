@@ -44,6 +44,52 @@ RSpec.describe Lich::ContractDocument do
     expect { described_class.read('https://example.org/manifest', redirects: 0) }.to raise_error(Lich::RuntimeGemContract::Error, /too many/)
   end
 
+  describe 'a server error or dropped connection' do
+    before { stub_const("#{described_class}::RETRY_DELAYS", [0, 0]) }
+
+    def served(*responses)
+      http = instance_double(Net::HTTP)
+      allow(Net::HTTP).to receive(:start).and_yield(http)
+      allow(http).to receive(:request) do |_request, &block|
+        reply = responses.shift
+        raise reply if reply.is_a?(Class) || reply.is_a?(Exception)
+
+        block.call(reply)
+      end
+      http
+    end
+
+    def ok(body)
+      Net::HTTPOK.new('1.1', '200', 'OK').tap { |response| allow(response).to receive(:read_body).and_yield(body) }
+    end
+
+    it 'is tried again, and the document read once the server answers' do
+      served(Net::HTTPInternalServerError.new('1.1', '500', 'Internal Server Error'), Net::ReadTimeout, ok('manifest bytes'))
+      expect(described_class.read('https://example.org/manifest')).to eq('manifest bytes')
+      expect(Net::HTTP).to have_received(:start).exactly(3).times
+    end
+
+    it 'still fails closed, with the server status, after three attempts' do
+      served(*Array.new(3) { Net::HTTPServiceUnavailable.new('1.1', '503', 'Service Unavailable') })
+      expect { described_class.read('https://example.org/manifest') }
+        .to raise_error(Lich::RuntimeGemContract::Error, /contract acquisition failed: HTTP 503/)
+      expect(Net::HTTP).to have_received(:start).exactly(3).times
+    end
+
+    it 'is not tried again for a client error' do
+      served(Net::HTTPNotFound.new('1.1', '404', 'Not Found'), ok('never read'))
+      expect { described_class.read('https://example.org/manifest') }.to raise_error(Lich::RuntimeGemContract::Error, /HTTP 404/)
+      expect(Net::HTTP).to have_received(:start).once
+    end
+
+    it 'starts again from the first URL rather than retrying inside a redirect' do
+      moved = Net::HTTPFound.new('1.1', '302', 'Found').tap { |response| response['location'] = 'https://example.org/moved' }
+      served(moved, Net::HTTPBadGateway.new('1.1', '502', 'Bad Gateway'), moved, ok('moved bytes'))
+      expect(described_class.read('https://example.org/manifest')).to eq('moved bytes')
+      expect(Net::HTTP).to have_received(:start).exactly(4).times
+    end
+  end
+
   it 'fails closed for unavailable documents' do
     http = instance_double(Net::HTTP)
     allow(Net::HTTP).to receive(:start).and_yield(http)
