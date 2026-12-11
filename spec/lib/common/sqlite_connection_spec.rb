@@ -146,6 +146,7 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
   end
 
   it 'keeps other threads running while a writer waits for the lock' do
+    idle = ticks_during(0.5)
     db = open_db
     holder = hold_write_lock
     waiting = writer(db, 1)
@@ -154,9 +155,10 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
     still_waiting = waiting.alive?
     holder.execute('COMMIT')
 
-    # A wait that held the GVL would leave about no ticks; the floor only has
-    # to tell that apart, not measure the scheduler (50 is the most possible).
-    expect(ticks).to be >= 5
+    # Against the same runner's idle count, so a slow runner lowers both. A
+    # wait that holds the GVL leaves no ticks, and one that spins without
+    # sleeping leaves one per thread time slice (about 5 of 50).
+    expect(ticks * 2).to be >= idle
     expect(still_waiting).to be(true)
     expect(waiting.value.first).to eq(:ok)
     expect(db[:rows].select_order_map(:n)).to eq([0, 1])
@@ -1070,6 +1072,12 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         holder = SQLite3::Database.new(path)
         holder.execute('BEGIN IMMEDIATE')
         holder.execute('INSERT INTO rows (n) VALUES (0)')
+        idle = 0
+        idle_until = mono.call + 0.3
+        while mono.call < idle_until
+          sleep 0.01
+          idle += 1
+        end
         started = mono.call
         waiter = Thread.new do
           Thread.current.report_on_exception = false
@@ -1097,7 +1105,8 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         rescue Exception => e
           e.class.name
         end
-        puts ticks >= 3, waiter.status.inspect, waited, other.value.inspect, mono.call - started < 2.0
+        # At least half the idle count: a spinning wait leaves about 3 of 30.
+        puts ticks * 2 >= idle, waiter.status.inspect, waited, other.value.inspect, mono.call - started < 2.0
         shared.execute('INSERT INTO rows (n) VALUES (2)')
         puts shared.execute('SELECT n FROM rows ORDER BY n').flatten.inspect
       RUBY
@@ -1183,6 +1192,12 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
           end
           to_lich ? pooled.synchronize { |conn| run.call(conn, plain) } : run.call(plain, shared)
         end
+        idle = 0
+        idle_until = mono.call + 0.3
+        while mono.call < idle_until
+          sleep 0.01
+          idle += 1
+        end
         holder = SQLite3::Database.new(path)
         holder.execute('BEGIN EXCLUSIVE')
         waiter = Thread.new do
@@ -1212,7 +1227,8 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         rescue Exception => e
           e.class.name
         end
-        puts ticks >= 3, ended, result, reader ? reader.value.inspect : 'none'
+        # At least half the idle count: a spinning wait leaves about 3 of 30.
+        puts ticks * 2 >= idle, ended, result, reader ? reader.value.inspect : 'none'
         # Every connection involved still works.
         puts backup.call
         puts SQLite3::Database.new(to_lich ? path : copy).get_first_value('SELECT group_concat(n) FROM rows')
