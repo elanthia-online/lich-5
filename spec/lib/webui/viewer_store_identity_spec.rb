@@ -59,12 +59,32 @@ RSpec.describe Lich::WebUI::ViewerStore do
     end
   end
 
-  # Inserts, removes, moves, relabels and rewrites nodes in place.
+  # Gives a node and everything below it new true identities, as when a
+  # component is replaced by another.
+  def retag!(node, tags)
+    node.tag = tags.next
+    node.children.each { |child| retag!(child, tags) }
+  end
+
+  # Inserts, removes, moves, relabels and rewrites nodes in place; re-keys a
+  # keyed node (a new item); moves a node to the end while a fresh one takes
+  # the front, so a moved row and the row in its old place meet.
   def edit!(random, root, tags)
     all = nodes(root)
     containers = all.map(&:first).select { |node| node.type == :page || node.type == :stack }
     node, parent = all.drop(1).sample(random: random)
-    case random.rand(5)
+    case random.rand(7)
+    when 5
+      return unless node&.key
+
+      node.key = "r#{tags.peek}"
+      retag!(node, tags)
+    when 6
+      return unless parent
+
+      parent.children.delete(node)
+      parent.children.push(node)
+      parent.children.unshift(subtree(random, tags, 1))
     when 0
       target = containers.sample(random: random)
       target.children.insert(random.rand(target.children.length + 1), subtree(random, tags, 1))
@@ -206,6 +226,17 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(alignment.map([5, 1, 6], [5, 2, 6])).to eq([0, 1, 2])
   end
 
+  it 'pairs an uneven stretch of changed elements by kinds that occur once, only while they keep their order' do
+    alignment = described_class::SiblingAlignment
+    budget = -> { [described_class::SiblingAlignment::CELL_LIMIT] }
+    # Kinds 10 and 20 each once on both sides, in order: both pair.
+    expect(alignment.map([1, 2], [3, 4, 5], budget.call, [[10, 20], [10, 30, 20]])).to eq([0, 2])
+    # The same kinds crossed over: neither pairs, since which moved is unknown.
+    expect(alignment.map([1, 2], [3, 4, 5], budget.call, [[10, 20], [20, 30, 10]])).to eq([nil, nil])
+    # A kind twice on one side: not that one.
+    expect(alignment.map([1, 2], [3, 4, 5], budget.call, [[10, 20], [10, 10, 20]])).to eq([nil, 2])
+  end
+
   it 'gives up past its cell limit instead of guessing' do
     stub_const("#{described_class}::SiblingAlignment::CELL_LIMIT", 100)
     earlier = Array.new(60) { |index| index }
@@ -297,6 +328,28 @@ RSpec.describe Lich::WebUI::ViewerStore do
     after = identities(menu.call('others'))
     expect(after.locate(before, 'page:p/group:actions')).to be_nil
     expect(after.locate(before, 'page:p/group:actions/button:0')).to be_nil
+  end
+
+  it 'follows a keyed row wherever its key moves, a swap or a rotation' do
+    rows = ->(*keys) { page(*keys.map { |key| node(:stack, "page:p/stack:#{key}", [node(:text, "page:p/stack:#{key}/text:0", content: key), node(:button, "page:p/stack:#{key}/button:1", label: 'Delete')], key: key) }) }
+    expect(identities(rows.call('b', 'a')).locate(identities(rows.call('a', 'b')), 'page:p/stack:a/button:1', strict: true)).to eq('page:p/stack:a/button:1')
+    expect(identities(rows.call('b', 'c', 'a')).locate(identities(rows.call('a', 'b', 'c')), 'page:p/stack:a/button:1', strict: true)).to eq('page:p/stack:a/button:1')
+  end
+
+  it 'never pairs an unkeyed row that moved with the row that took its old place' do
+    rows = ->(*names) { page(*names.each_with_index.map { |name, index| row("page:p/stack:#{index}", [:text, name], [:button, 'Delete']) }) }
+    before = identities(rows.call('A', 'B', 'C'))
+    expect(identities(rows.call('X', 'B', 'C', 'A')).locate(before, 'page:p/stack:0/button:1')).to be_nil
+    # The documented limit: a row replaced in place, its content gone everywhere.
+    expect(identities(rows.call('X', 'B', 'C')).locate(before, 'page:p/stack:0/button:1')).to eq('page:p/stack:0/button:1')
+  end
+
+  it 'pairs a changed container with its only look-alike kind when a sibling is inserted beside it' do
+    form = ->(banner, count) { page(*(banner ? [node(:text, 'page:p/text:0', content: 'Banner')] : []), row("page:p/stack:#{banner ? 1 : 0}", [:text, "Updated #{count}"], [:text_input, 'Name'])) }
+    expect(identities(form.call(true, 2)).locate(identities(form.call(false, 1)), 'page:p/stack:0/text_input:1')).to eq('page:p/stack:1/text_input:1')
+    # Two containers of the same kind changed: which is which is not known.
+    two = ->(banner, count) { page(*(banner ? [node(:text, 'page:p/text:0', content: 'Banner')] : []), row("page:p/stack:#{banner ? 1 : 0}", [:text, "A #{count}"]), row("page:p/stack:#{banner ? 2 : 1}", [:text, "B #{count}"], [:text_input, 'Name'])) }
+    expect(identities(two.call(true, 2)).locate(identities(two.call(false, 1)), 'page:p/stack:1/text_input:1')).to be_nil
   end
 
   it 'keeps a keyed control when only its label changes' do
