@@ -972,10 +972,67 @@ RSpec.describe Lich::WebUI::Runtime do
       runtime.refresh(page)
       expect(shown.fetch('A').dig('props', 'checked')).to be(false)
 
+      # B comes back where it was, after A and with nothing new above them.
       state[:boxes] = %w[A B]
+      state[:status] = false
       runtime.refresh(page)
       expect(shown.fetch('A').dig('props', 'checked')).to be(false)
       expect(shown.fetch('B').dig('props', 'checked')).to be(true)
+    end
+
+    it 'seeds the declared value when a vanished control comes back somewhere else' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      runtime.refresh(page)
+      # Back with a status line above it: not the place it left, so not its tick.
+      state[:boxes] = %w[A B]
+      state[:status] = true
+      runtime.refresh(page)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(false)
+    end
+
+    it 'never lets a value set aside at a place overwrite the control that followed into it' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      runtime.refresh(page)
+      # B comes back below a status line, so unticked, and then moves up into
+      # the place its tick was set aside at: the tick it shows now stays.
+      state[:boxes] = %w[A B]
+      state[:status] = true
+      runtime.refresh(page)
+      state[:status] = false
+      runtime.refresh(page)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(false)
+    end
+
+    it "parks every property of a vanished table, not only the last, and gives them back when it is shown again" do
+      shown_table = { on: true }
+      inventory = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'inventory', title: 'Inventory') do
+        text(content: 'Inventory')
+        if shown_table[:on]
+          table(columns: [{ key: 'name', label: 'Name' }], rows: [{ key: 'a', cells: { name: 'A' } }, { key: 'b', cells: { name: 'B' } }],
+                selection: :single, on: { selection_change: ->(_event) {}, cursor_change: ->(_event) {} })
+        end
+      end)
+      address, render = attach(first_connection, inventory)
+      table = render.fetch('tree').fetch('children').last['cid']
+      runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: table,
+                                       event: 'selection_change', payload: { rows: ['b'] }, request: 5)
+      drain
+      latest = first_connection.sent.reverse.find { |message| message['tree'] }
+      runtime.handle(first_connection, type: 'event', page: address, generation: latest['generation'], cid: table,
+                                       event: 'cursor_change', payload: { row: 'b' }, request: 6)
+      drain
+      shown_table[:on] = false
+      runtime.refresh(inventory)
+      shown_table[:on] = true
+      runtime.refresh(inventory)
+
+      props = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').last['props']
+      expect(props['selected']).to eq(['b'])
+      expect(props['cursor']).to include('row' => 'b')
     end
 
     it 'keeps a tick on one of two checkboxes that look the same while nothing around them changes' do
@@ -989,7 +1046,7 @@ RSpec.describe Lich::WebUI::Runtime do
       expect(checked).to eq([false, true])
     end
 
-    it 'drops a tick on one of two checkboxes that look the same once something before them changes, since it could land on the other' do
+    it 'keeps a tick on the second of two checkboxes that look the same when a status line appears above both' do
       state[:boxes] = %w[On On]
       state[:field] = false
       address, render = attach(first_connection, page)
@@ -1000,7 +1057,68 @@ RSpec.describe Lich::WebUI::Runtime do
 
       checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children')
                                 .select { |child| child['type'] == 'checkbox' }.map { |child| child.dig('props', 'checked') }
-      expect(checked).to eq([false, false])
+      expect(checked).to eq([false, true])
+    end
+
+    it 'drops a tick on one of two checkboxes that look the same once one of them is gone, since it could land on the other' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      boxes = render.fetch('tree').fetch('children')
+      change(address, render, boxes.first['cid'], true, 5)
+      state[:boxes] = %w[On]
+      runtime.refresh(page)
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false])
+    end
+
+    # The second review's cases: values follow their control only where the
+    # trees align, so a tick never moves to another row's control.
+    {
+      'flat'     => ->(name, box) { text(content: name); box&.call },
+      'in a row' => ->(name, box) { stack { text(content: name); box&.call } }
+    }.each do |layout, row|
+      it "keeps an unsent tick off the next row's checkbox when the selection moves (#{layout})" do
+        selection = { names: %w[A B], selected: 'A' }
+        rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'favourites', title: 'Favourites') do
+          selection[:names].each do |name|
+            box = -> { checkbox(label: 'Favourite', checked: false, on: { change: ->(_event) {} }) } if selection[:selected] == name
+            instance_exec(name, box, &row)
+          end
+        end)
+        address, render = attach(first_connection, rows)
+        change(address, render, rows.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+        selection[:selected] = 'B'
+        runtime.refresh(rows)
+        runtime.refresh(rows)
+
+        expect(rows.render.tree.each.find { |node| node.type == :checkbox }.then { |box| viewers.property(viewers.attachments_for(rows).first, box, :checked) }).to be(false)
+        latest = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+        found = []
+        walk = ->(component) { found << component.dig('props', 'checked') if component['type'] == 'checkbox'; (component['children'] || []).each(&walk) }
+        walk.call(latest)
+        expect(found).to eq([false])
+      end
+    end
+
+    it 'never gives a vanished nested row its tick back on a different row that appears later' do
+      rows = { names: %w[X], status: false }
+      list = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'deeper', title: 'Deeper') do
+        text(content: 'Status') if rows[:status]
+        rows[:names].each { |name| stack { text(content: name); stack { checkbox(label: 'On', checked: false, on: { change: ->(_event) {} }) } } }
+      end)
+      address, render = attach(first_connection, list)
+      change(address, render, list.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      rows[:names] = []
+      runtime.refresh(list)
+      rows[:names] = %w[Y]
+      rows[:status] = true
+      runtime.refresh(list)
+
+      box = list.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(list).first, box, :checked)).to be(false)
     end
   end
 
@@ -1129,9 +1247,19 @@ RSpec.describe Lich::WebUI::Runtime do
         expect(taken).to eq([['Save', 1]])
       end
 
-      it 'refuses it when both buttons share a label, since neither can be told apart' do
+      it 'follows the second of two look-alike buttons past a status line inserted above both' do
         shown[:labels] = %w[Remove Remove]
         address, old, second = attach_and_shift(status: true)
+        expect(event(address, old, second, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([['Remove', 1]])
+      end
+
+      it 'refuses a stale press on one of two look-alike buttons once one of them is gone' do
+        shown[:labels] = %w[Remove Remove]
+        address, old, second = attach_and_shift(status: false)
+        shown[:labels] = %w[Remove]
+        runtime.refresh(page)
         expect(event(address, old, second, 'activate', {}, 5)).to eq(:refused)
         drain
         expect(taken).to be_empty
@@ -1248,6 +1376,57 @@ RSpec.describe Lich::WebUI::Runtime do
         expect(event(address, render['generation'], first, 'activate', {}, 5)).to eq(:refused)
         drain
         expect(taken).to be_empty
+      end
+
+      # The second review's case: a Delete shown only on the selected row is
+      # the only Delete on the page in every render, so it says nothing about
+      # its row. Neither a moved selection nor a double press may run it on
+      # another row.
+      {
+        'flat'     => ->(name, delete) { text(content: name); delete&.call },
+        'in a row' => ->(name, delete) { stack { text(content: name); delete&.call } }
+      }.each do |layout, row|
+        {
+          'the selection moves to the next row'                 => [%w[A B C], 'B'],
+          'a double press deletes the row and selects the next' => [%w[B C], 'B']
+        }.each do |change, (later_names, later_selected)|
+          it "refuses a stale press on a Delete shown on the selected row only when #{change} (#{layout})" do
+            pressed = seen
+            state = { names: %w[A B C], selected: 'A' }
+            rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'selected', title: 'Selected') do
+              state[:names].each do |name|
+                delete = -> { button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } if state[:selected] == name
+                instance_exec(name, delete, &row)
+              end
+            end)
+            address, render = attach(first_connection, rows)
+            delete = rows.render.tree.each.find { |node| node.type == :button }.cid
+            state[:names], state[:selected] = later_names, later_selected
+            runtime.refresh(rows)
+
+            expect(event(address, render['generation'], delete, 'activate', {}, 5)).to eq(:refused)
+            drain
+            expect(taken).to be_empty
+          end
+        end
+      end
+
+      it 'applies a stale press when a disabled look-alike is appended after the button' do
+        pressed = seen
+        state = { second: false }
+        profile = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'profile', title: 'Profile') do
+          text(content: 'Profile')
+          button(label: 'Save', on: { activate: ->(_event) { pressed << [:save, 1] } })
+          button(label: 'Save', disabled: true, on: { activate: ->(_event) { pressed << [:save, 2] } }) if state[:second]
+        end)
+        address, render = attach(first_connection, profile)
+        save = render.fetch('tree').fetch('children').last['cid']
+        state[:second] = true
+        runtime.refresh(profile)
+
+        expect(event(address, render['generation'], save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:save, 1]])
       end
 
       it 'refuses a stale press when a checkbox-then-label list loses its first row and gains another' do

@@ -17,12 +17,13 @@ module Lich
       RETAINED_ATTACHMENT_LIMIT = 4096
       WIDGET_ADMISSION_WINDOW = 30
       RELEASE_ADMISSION_WINDOW = 30
-      # Generations of control identities kept per viewer for stale replay. An
-      # event older than this is refused, and the browser's own retry, which
-      # follows the same identity, takes over.
+      # Generations of tree shapes (ControlIdentities) kept per viewer for stale
+      # replay. An event older than this is refused, and the browser's own
+      # retry, which aligns the trees the same way, takes over.
       REPLAY_IDENTITY_GENERATIONS = 8
-      # Viewer values of vanished controls kept per viewer, by control identity,
-      # until the control reappears. The oldest are forgotten first.
+      # Viewer values of vanished controls kept per viewer, by the control's
+      # place (ControlIdentities), until a control appears there. The oldest are
+      # forgotten first.
       PARKED_VALUE_LIMIT = 256
       # +cid+ names the control a stale event was redirected to, when its ID moved.
       Admission = Data.define(:render, :widget_revision, :accepted_at, :cid)
@@ -38,10 +39,9 @@ module Lich
         attr_accessor :widget_signature, :widget_generation, :widget_started_at, :widget_revision, :widget_request
         attr_reader :viewer_id, :resume_token, :address, :page, :input_requests
         attr_reader :release_epochs
-        # @return [Hash{Integer => ControlIdentities}] control identities by delivered generation
+        # @return [Hash{Integer => ControlIdentities}] tree shapes by delivered generation
         attr_reader :control_identities
-        # @return [Hash{Array => Array(Integer, Integer, Hash{Symbol => Object})}] values of vanished
-        #   controls by identity, with its digest and the control's context digest
+        # @return [Hash{Integer => Hash{Symbol => Object}}] values of vanished controls by place
         attr_reader :parked_values
         attr_accessor :release_request
 

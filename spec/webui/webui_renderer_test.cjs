@@ -1212,6 +1212,64 @@ test('a stale click on one of two rows that look the same is retried when nothin
   assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
 });
 
+// A Delete shown only on the selected row is the only Delete in every render,
+// so it says nothing about its row: neither a moved selection nor a double
+// press may retry it on another row.
+for (const nested of [false, true]) {
+  for (const [change, laterNames, laterSelected] of [['the selection moves to the next row', ['A', 'B', 'C'], 'B'],
+    ['a double press deletes the row and selects the next', ['B', 'C'], 'B']]) {
+    test(`a stale click on a Delete shown on the selected row only is not retried when ${change} (${nested ? 'in a row' : 'flat'})`, t => {
+      const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+      receive({ type: 'hello', pages: [{ address: 'selected' }] });
+      const rows = (names, selected) => {
+        const children = [];
+        names.forEach(name => {
+          const parts = [{ type: 'text', props: { content: name } }].concat(name === selected ? [{ type: 'button', props: { label: 'Delete' } }] : []);
+          if (!nested) parts.forEach(part => children.push({ ...part, cid: `root/${part.type}:${children.length}`, children: [] }));
+          else {
+            const cid = `root/stack:${children.length}`;
+            children.push({ type: 'stack', cid, props: {}, children: parts.map((part, index) => ({ ...part, cid: `${cid}/${part.type}:${index}`, children: [] })) });
+          }
+        });
+        return children;
+      };
+      const bindings = tree => Object.fromEntries(JSON.stringify(tree).match(/root[^"]*button:\d+/g).map(cid => [cid, ['activate']]));
+      const render = (generation, names, selected) => {
+        const children = rows(names, selected);
+        receive({ type: 'render', page: 'selected', generation, bindings: bindings(children), tree: { type: 'page', cid: 'root', props: {}, children } });
+      };
+      render(1, ['A', 'B', 'C'], 'A');
+      dom.window.document.querySelector('button').click();
+      const click = sent.at(-1);
+      render(2, laterNames, laterSelected);
+      receive({ type: 'refusal', reason: 'stale_generation', page: 'selected', cid: click.cid, event: 'activate', request: click.request });
+      render(2, laterNames, laterSelected);
+      assert.deepEqual(sent.filter(message => message.event === 'activate' && message.request !== click.request), [], "B's Delete never gets A's click");
+      assert.equal(dom.window.document.querySelectorAll('.notification').length, 1, 'the dropped click is reported');
+    });
+  }
+}
+
+test('a stale click is retried on its button when a disabled look-alike is appended after it', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'profile' }] });
+  const render = (generation, appended) => receive({ type: 'render', page: 'profile', generation,
+    bindings: { 'root/button:1': ['activate'], 'root/button:2': ['activate'] },
+    tree: { type: 'page', cid: 'root', props: {}, children: [
+      { type: 'text', cid: 'root/text:0', props: { content: 'Profile' } },
+      { type: 'button', cid: 'root/button:1', props: { label: 'Save' }, children: [] }
+    ].concat(appended ? [{ type: 'button', cid: 'root/button:2', props: { label: 'Save', disabled: true }, children: [] }] : []) } });
+  render(1, false);
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  render(2, true);
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'profile', cid: click.cid, event: 'activate', request: click.request });
+  render(2, true);
+  const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+  assert.deepEqual(retries.map(message => message.cid), ['root/button:1']);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+});
+
 test('a sent checkbox follows its control when a redraw moves its ID, and never ticks the control that took it', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'boxes' }] });
@@ -1273,6 +1331,28 @@ test('unsent drafts, a password and keyboard focus follow their controls when a 
   assert.equal(document.activeElement?.textContent, 'Save', 'Enter must still press Save, not Delete, which took its ID');
 });
 
+test('focus on a per-row Delete never moves to another row when its row is deleted', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'focus' }] });
+  // Flat rows with a Delete on the selected one: deleting the last row selects
+  // the previous, whose Delete aligns where the deleted one was.
+  const render = (generation, names, selected) => {
+    const children = [];
+    names.forEach(name => {
+      children.push({ type: 'text', cid: `root/text:${children.length}`, props: { content: name } });
+      if (name === selected) children.push({ type: 'button', cid: `root/button:${children.length}`, props: { label: 'Delete' }, children: [] });
+    });
+    receive({ type: 'render', page: 'focus', generation, bindings: Object.fromEntries(children.filter(child => child.type === 'button').map(child => [child.cid, ['activate']])),
+      tree: { type: 'page', cid: 'root', props: {}, children } });
+  };
+  render(1, ['A', 'B'], 'B');
+  document.querySelector('button').focus();
+  assert.equal(document.activeElement?.dataset.cid, 'root/button:2');
+  render(2, ['A'], 'A');
+  assert.notEqual(document.activeElement?.tagName, 'BUTTON', "Enter must not delete A, whose Delete aligns where B's was");
+});
+
 test('unsent drafts survive a keyed field being relabelled and a status line changing above a nested form', t => {
   const { dom, receive } = fixture(); t.after(() => dom.window.close());
   const { document } = dom.window;
@@ -1295,18 +1375,20 @@ test('unsent drafts survive a keyed field being relabelled and a status line cha
   assert.deepEqual(inputs().map(input => input.value), ['Mahtra', '', '20']);
 });
 
-for (const shifted of [false, true]) {
-  test(`an unsent draft in one of two fields that look the same is ${shifted ? 'dropped once something before them changes, never moved to the other' : 'kept while nothing around it changes'}`, t => {
+for (const [change, laterStatus, laterCount, expected] of [['kept while nothing around it changes', false, 2, ['', 'second']],
+  ['kept in its own field when a status line appears above both', true, 2, ['', 'second']],
+  ['dropped once one of the two is gone, never moved to the other', false, 1, ['']]]) {
+  test(`an unsent draft in one of two fields that look the same is ${change}`, t => {
     const { dom, receive } = fixture(); t.after(() => dom.window.close());
     const { document } = dom.window;
     receive({ type: 'hello', pages: [{ address: 'pair' }] });
-    const render = (generation, status) => receive({ type: 'render', page: 'pair', generation, bindings: {},
+    const render = (generation, status, count) => receive({ type: 'render', page: 'pair', generation, bindings: {},
       tree: { type: 'page', cid: 'root', props: {}, children: (status ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat(
-        [0, 1].map(index => ({ type: 'text_input', cid: `root/text_input:${index + (status ? 1 : 0)}`, props: { value: '' } }))) } });
-    render(1, false);
+        Array.from({ length: count }, (_unused, index) => ({ type: 'text_input', cid: `root/text_input:${index + (status ? 1 : 0)}`, props: { value: '' } }))) } });
+    render(1, false, 2);
     document.querySelectorAll('input')[1].value = 'second';
-    render(2, shifted);
-    assert.deepEqual([...document.querySelectorAll('input')].map(input => input.value), shifted ? ['', ''] : ['', 'second']);
+    render(2, laterStatus, laterCount);
+    assert.deepEqual([...document.querySelectorAll('input')].map(input => input.value), expected);
   });
 }
 

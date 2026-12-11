@@ -33,11 +33,12 @@ module Lich
           record_control_identities!(attachment, render)
           if before
             after = attachment.control_identities[render.generation]
-            follow_values!(attachment, before, after)
+            locate = after.locator(before)
+            follow_values!(attachment, before, after, locate)
             # Seeding compares a table, tabs or select with its own previous state,
             # wherever it was, not with whatever held its ID before.
             previous_components = previous_components.each_with_object({}) do |(cid, node), moved|
-              target = after.locate(before, cid)
+              target = locate.call(cid)
               moved[target] = node if target
             end
           end
@@ -74,44 +75,54 @@ module Lich
       # control has in the new render. Values are keyed by component ID, and an
       # unkeyed sibling inserted or removed before a control moves its ID, so
       # left in place they would show on, and submit as, the control that took
-      # it. A vanished control's values wait under its identity until a control
-      # with that identity reappears looking as it did, in a container looking
-      # as it did; an acknowledgement belongs to a live edit and goes with it.
-      # A look-alike's values stay at its ID while it is in the same place
-      # (ControlIdentities#locate) and are dropped otherwise; the new render then
-      # seeds its declared values.
+      # it. Each control's values follow it as ControlIdentities#locate aligns
+      # the trees; an acknowledgement belongs to a live edit and goes with it.
+      # A control that cannot be followed (gone, or not distinguishable) sets
+      # its values aside under its place, and they return, in a later render,
+      # only to a control that appears at that same place, with the same
+      # content before it at every level, and that no value followed onto; the
+      # new render seeds the declared values of every other control.
       # Requires the store mutex.
       # @param attachment [Attachment] viewer receiving the render
-      # @param before [ControlIdentities] identities of the previous render
-      # @param after [ControlIdentities] identities of the new render
+      # @param before [ControlIdentities] shape of the previous render
+      # @param after [ControlIdentities] shape of the new render
+      # @param locate [Proc] after.locator(before)
       # @return [void]
       # @api private
-      def follow_values!(attachment, before, after)
+      def follow_values!(attachment, before, after, locate)
         values = attachment_values(attachment)
         parked = attachment.parked_values
         moved = {}
-        values.each do |(cid, name), value|
-          identity = before[cid]
-          parked.delete(identity) if identity
-          target = after.locate(before, cid)
+        fresh = {}
+        values.group_by { |(cid, _name), _value| cid }.each do |cid, entries|
+          place = before.place_by_cid[cid]
+          # The control's current values supersede any set aside at its place,
+          # once for all of its properties.
+          parked.delete(place)
+          target = locate.call(cid)
           if target
-            moved[[target, name]] = value
-          elsif identity
-            (parked[identity] ||= [before.key_by_cid[cid], before.context_by_cid[cid], {}])[2][name] = value
+            entries.each { |(_cid, name), value| moved[[target, name]] = value }
+          elsif place
+            parked[place] = entries.to_h { |(_cid, name), value| [name, value] }
+            fresh[place] = true
           end
         end
-        parked.keys.each do |identity|
-          key, context, kept = parked[identity]
-          target = after.find(identity, key)
-          next unless target && after.context_by_cid[target] == context
+        occupied = moved.each_key.to_h { |target, _name| [target, true] }
+        parked.keys.each do |place|
+          # A control set aside in this very render did not vanish and come
+          # back: it could not be told apart (a removed look-alike row whose
+          # neighbour slid into its place), so its values do not return yet.
+          next if fresh.key?(place)
 
-          parked.delete(identity)
-          kept.each { |name, value| moved[[target, name]] = value unless moved.key?([target, name]) }
+          target = after.cid_by_place[place]
+          next unless target && !occupied.key?(target)
+
+          parked.delete(place).each { |name, value| moved[[target, name]] = value }
         end
         parked.shift while parked.size > PARKED_VALUE_LIMIT
         values.replace(moved)
         attachment.input_requests.replace(attachment.input_requests.filter_map do |cid, request|
-          target = after.locate(before, cid)
+          target = locate.call(cid)
           [target, request] if target
         end.to_h)
       end
