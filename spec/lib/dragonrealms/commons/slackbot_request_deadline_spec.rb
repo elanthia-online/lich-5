@@ -340,7 +340,7 @@ RSpec.describe Lich::DragonRealms::SlackBot, 'deadline-bounded request' do
 
       expect { call(proxied_http(use_ssl: true), budget) }.to raise_error(Net::OpenTimeout)
 
-      # Without the hard cap the trickle runs about 12.6 s (252 bytes at
+      # Without the hard cap the trickle runs about 12.4 s (248 bytes at
       # 0.05 s), so a second of slack still tells the two apart; 0.3 s did
       # not leave a loaded runner enough.
       expect(monotonic - started).to be < budget + 1.0
