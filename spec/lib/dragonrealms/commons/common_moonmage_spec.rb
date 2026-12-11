@@ -856,9 +856,11 @@ RSpec.describe Lich::DragonRealms::DRCMM do
       Lich::Messaging.messages.select { |m| m[:type] == 'bold' }.map { |m| m[:message] }
     end
 
-    # For a call that must not wait at all: with the ready timeout raised to
-    # 3 s, a wait of any kind (polling or not) takes seconds, while returning
-    # at once takes milliseconds, so 1 s tells them apart on any runner.
+    # For a call that must not wait for moonwatch: with the ready timeout
+    # raised to 3 s, waiting it out (polling or not) takes 3 s, while
+    # returning at once takes milliseconds, so 1 s tells them apart on any
+    # runner. A shorter fixed sleep is not caught: the bound is for a wait on
+    # the ready timeout, not for a slowdown.
     def expect_no_wait
       stub_const("#{described_class}::MOONWATCH_READY_TIMEOUT", 3)
       started = monotonic
@@ -1708,9 +1710,9 @@ RSpec.describe Lich::DragonRealms::DRCMM do
       end
 
       it 'waits for a duplicate start of a custom/<subdir>/ moonwatch that Script.exists? cannot see' do
-        # The stand-in moonwatch publishes after about 0.08 s; both callers
-        # return as soon as it does, so a 3 s ready timeout costs nothing and
-        # keeps a slow runner from timing them out first (0.3 s is 3.75x).
+        # The stand-in moonwatch publishes on the fourth poll, milliseconds
+        # in, and check returns as soon as it does, so a 3 s ready timeout
+        # costs nothing and keeps a slow runner from timing it out first.
         stub_const("#{described_class}::MOONWATCH_READY_TIMEOUT", 3)
         # Script.start resolves custom/<subdir>/ scripts; Script.exists? does
         # not, but Script.version does (it shares Script.start's resolver).
