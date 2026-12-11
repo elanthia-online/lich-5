@@ -25,22 +25,27 @@ module Lich
 
         # Aligns +earlier+ with +later+. An element is followed when every
         # longest common subsequence matches it, and always to the same element.
-        # An element that no longest alignment matches (its content changed, or
-        # it was removed or added) is paired by position only inside a stretch
-        # between followed elements that holds the same number of such elements
-        # on both sides; anything else is not followed.
+        # An element whose content occurs nowhere on the other side (it changed,
+        # or was removed or added) may be paired inside a stretch between
+        # followed elements that holds only such elements: by position when the
+        # stretch is as long on both sides, otherwise only where its kind (type
+        # and label) occurs once on each side of the stretch, in order. An
+        # element whose content still occurs on the other side (it moved) is
+        # never paired by position, and it blocks its stretch. Anything else is
+        # not followed.
         # @param earlier [Array<Integer>] step digests of the earlier siblings
         # @param later [Array<Integer>] step digests of the later siblings
         # @param budget [Array(Integer)] cells left for this pair of trees, spent here
+        # @param kinds [Array(Array, Array), nil] kind digests of the earlier and later siblings
         # @return [Array<Integer, nil>] index in +later+ for each earlier sibling, or nil
-        def map(earlier, later, budget = [CELL_LIMIT])
+        def map(earlier, later, budget = [CELL_LIMIT], kinds = nil)
           return Array.new(earlier.length) { |index| index } if earlier == later
 
           matched = matches(earlier, later, budget)
           return Array.new(earlier.length) unless matched
 
           followed, old_used, new_used = matched
-          pair_gaps!(followed, old_used, new_used)
+          pair_gaps!(followed, old_used, new_used, kinds)
           followed
         end
 
@@ -58,29 +63,51 @@ module Lich
           found = left == right ? [Array.new(left.length) { |index| index }, Array.new(left.length, true), Array.new(right.length, true)] : longest_matches(left, right, budget)
           return unless found
 
+          # An element whose content the other side also has is used whether or
+          # not a longest alignment matched it: one that moved must not be paired
+          # with whatever took its old place.
           followed = Array.new(earlier.length)
           old_used = Array.new(earlier.length, false)
           new_used = Array.new(later.length, false)
           olds.each_with_index do |index, at|
             followed[index] = found[0][at] && news[found[0][at]]
-            old_used[index] = found[1][at]
+            old_used[index] = true
           end
-          news.each_with_index { |index, at| new_used[index] = found[2][at] }
+          news.each { |index| new_used[index] = true }
           [followed, old_used, new_used]
         end
 
-        # Pairs, by position, the elements no longest alignment matches, inside
-        # each stretch between followed elements that holds as many on both
-        # sides and nothing that some alignment matches.
+        # Pairs the elements whose content the other side lacks, inside each
+        # stretch between followed elements that holds nothing else: by
+        # position when both sides of the stretch are as long, otherwise by a
+        # kind that occurs once on each side, when those pairs keep their order.
         # @return [void]
-        def pair_gaps!(followed, old_used, new_used)
+        def pair_gaps!(followed, old_used, new_used, kinds)
           anchors = followed.each_index.select { |index| followed[index] }
           [[-1, -1], *anchors.map { |index| [index, followed[index]] }, [followed.length, new_used.length]].each_cons(2) do |(old_from, new_from), (old_to, new_to)|
-            next unless old_to - old_from == new_to - new_from
-            next if (old_from + 1...old_to).any? { |index| old_used[index] } || (new_from + 1...new_to).any? { |index| new_used[index] }
+            olds = (old_from + 1...old_to).to_a
+            news = (new_from + 1...new_to).to_a
+            next if olds.empty? || olds.any? { |index| old_used[index] } || news.any? { |index| new_used[index] }
 
-            (old_from + 1...old_to).each { |index| followed[index] = new_from + index - old_from }
+            if olds.length == news.length
+              olds.each_with_index { |index, at| followed[index] = news[at] }
+            elsif kinds
+              pair_kinds!(followed, olds, news, kinds)
+            end
           end
+        end
+
+        # Pairs, in one stretch, the earlier and later elements whose kind
+        # occurs exactly once on each side, when every such pair keeps its order.
+        # @return [void]
+        def pair_kinds!(followed, olds, news, kinds)
+          once = ->(indexes, side) { indexes.group_by { |index| kinds[side][index] }.select { |_kind, group| group.length == 1 }.transform_values(&:first) }
+          earlier = once.call(olds, 0)
+          later = once.call(news, 1)
+          pairs = earlier.filter_map { |kind, index| [index, later[kind]] if later.key?(kind) }.sort
+          return unless pairs.each_cons(2).all? { |(_, was), (_, now)| was < now }
+
+          pairs.each { |index, at| followed[index] = at }
         end
 
         # Longest common subsequences of the two sequences, computed in a band
@@ -191,11 +218,12 @@ module Lich
                                       :keyed_by_cid) do
         # Finds where a control of an earlier tree is in this one, by aligning
         # its siblings, then its parent's siblings and so on up to the page
-        # (SiblingAlignment.map). A keyed step aligns only with its own key. An
-        # unkeyed step aligns with the sibling that every longest alignment of
-        # the siblings' content gives it; one whose content changed is paired by
-        # position, with the same type and label, only where nothing around it is
-        # ambiguous.
+        # (SiblingAlignment.map). A keyed step is found by its key alone,
+        # wherever it moved among its siblings. An unkeyed step aligns, among the
+        # unkeyed siblings, with the one every longest alignment of their content
+        # gives it; one whose content changed is paired, with the same type and
+        # label, only where nothing around it moved or is ambiguous. An unkeyed
+        # row that moved is not followed; rows that move take keys.
         #
         # A stale event (+strict+) is also refused when a sibling next to the
         # control vanished and another of the same type and label now stands in
@@ -245,19 +273,23 @@ module Lich
         private
 
         # The sibling alignment between +parent+'s children in +earlier+ and
-        # +target+'s here, computed once per pair. A keyed sibling pairs only
-        # with its own key, never by position with another: a component whose
-        # key changed is a new one.
+        # +target+'s here, computed once per pair. A keyed sibling is found by
+        # its key alone, wherever it moved, and never takes part in aligning the
+        # unkeyed ones: a component whose key changed is a new one.
         # @return [Array<Integer, nil>]
         def alignment(earlier, parent, target, alignments, budget)
           alignments[[parent, target]] ||= begin
             olds = earlier.children_by_cid[parent]
             news = children_by_cid[target]
-            map = SiblingAlignment.map(olds.map { |old| earlier.step_by_cid[old] }, news.map { |new| step_by_cid[new] }, budget)
-            map.each_with_index.map do |at, index|
-              keyed = at && (earlier.keyed_by_cid[olds[index]] || keyed_by_cid[news[at]])
-              at unless keyed && earlier.step_by_cid[olds[index]] != step_by_cid[news[at]]
-            end
+            old_free = olds.each_index.reject { |index| earlier.keyed_by_cid[olds[index]] }
+            new_free = news.each_index.reject { |index| keyed_by_cid[news[index]] }
+            kinds = [old_free.map { |index| earlier.sign_by_cid[olds[index]].hash }, new_free.map { |index| sign_by_cid[news[index]].hash }]
+            unkeyed = SiblingAlignment.map(old_free.map { |index| earlier.step_by_cid[olds[index]] },
+                                           new_free.map { |index| step_by_cid[news[index]] }, budget, kinds)
+            by_key = news.each_index.select { |index| keyed_by_cid[news[index]] }.to_h { |index| [step_by_cid[news[index]], index] }
+            map = olds.map { |old| by_key[earlier.step_by_cid[old]] if earlier.keyed_by_cid[old] }
+            old_free.each_with_index { |index, at| map[index] = unkeyed[at] && new_free[unkeyed[at]] }
+            map
           end
         end
 
