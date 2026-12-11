@@ -17,6 +17,12 @@ module Lich
       RETAINED_ATTACHMENT_LIMIT = 4096
       WIDGET_ADMISSION_WINDOW = 30
       RELEASE_ADMISSION_WINDOW = 30
+      # Generations of control identities kept per viewer for stale replay. An
+      # event older than this is refused, and the browser's own retry, which
+      # checks the same identity, takes over.
+      REPLAY_IDENTITY_GENERATIONS = 8
+      # Controls whose stale events the server may apply to the current tree.
+      REPLAY_IDENTITY_TYPES = %i[checkbox toggle button].freeze
       Admission = Data.define(:render, :widget_revision, :accepted_at)
       ReleaseAdmission = Data.define(:render, :epoch, :cid, :accepted_at)
       ReleaseEpoch = Struct.new(:signature, :generation, :started_at)
@@ -30,6 +36,8 @@ module Lich
         attr_accessor :widget_signature, :widget_generation, :widget_started_at, :widget_revision, :widget_request
         attr_reader :viewer_id, :resume_token, :address, :page, :input_requests
         attr_reader :release_epochs
+        # @return [Hash{Integer => Hash{String => Array}}] control identities by delivered generation
+        attr_reader :replay_identities
         attr_accessor :release_request
 
         # Creates independent viewer identity, resume capability, and local state for a page.
@@ -57,6 +65,7 @@ module Lich
           @widget_revision = 0
           @release_epochs = {}
           @release_request = nil
+          @replay_identities = {}
           @suspension = nil
         end
 
@@ -286,6 +295,7 @@ module Lich
         @by_resume.delete(attachment.resume_token)
         attachment_values(attachment).clear
         attachment.input_requests.clear
+        attachment.replay_identities.clear
         attachment_read_only(attachment).clear
         attachment.render = nil
         attachment.delivered_generation = nil
