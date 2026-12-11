@@ -794,12 +794,12 @@ RSpec.describe Lich::Util do
 
     it 'stops at once with :error, and restores the script, when matching raises' do
       # A start pattern String#match? rejects, so matching the first line raises.
-      # A 1 s quiet settle: stopping at once takes about nothing, while waiting
-      # the settle (or the timeout) would take a second or more.
+      # A 1 s quiet settle and a 5 s timeout: stopping at once takes about
+      # nothing, while waiting out either would take a second or more.
       stub_const("#{described_class}::CAPTURE_QUIET_SETTLE", 1.0)
       reply_with(["Usage:\r\n", "x\r\n"])
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      result = capture('flag', Object.new, /^x/, usexml: false, quiet: true)
+      result = capture('flag', Object.new, /^x/, usexml: false, quiet: true, timeout: 5)
 
       expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.5
       expect(result.status).to eq(:error)
