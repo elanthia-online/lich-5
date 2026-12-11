@@ -781,12 +781,12 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
       expect(run_harness('gc_after_kill_in_prepare')).to eq(['0', 'true', '[1]'])
     end
 
-    # :slow: the child holds the lock past a 1 s busy timeout (1.6 s) to put the kill inside a lock wait.
+    # :slow: the child waits 1.6 s after the kill, past the 1.5 s at which a surviving thread would write.
     it 'lets a thread killed while BEGIN IMMEDIATE waits for the lock die', :slow do
       expect(run_harness('kill_in_begin')).to eq(['dead', 'not rescued', 'false', '[3]'])
     end
 
-    # :slow: the child holds the lock past a 1 s busy timeout (1.6 s) to put the kill inside a lock wait.
+    # :slow: the child waits 1.6 s after the kill, past the 1.5 s at which a surviving thread would write.
     it 'rolls back and releases the lock when a thread is killed while COMMIT waits for readers', :slow do
       expect(run_harness('kill_in_commit')).to eq(['dead', 'not rescued', 'false', '[3]'])
     end
