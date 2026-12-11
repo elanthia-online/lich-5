@@ -1250,6 +1250,34 @@ for (const nested of [false, true]) {
   }
 }
 
+for (const keyed of [false, true]) {
+  test(`a quick second click in a list is retried on its row after the first click removed the row before it (${keyed ? 'keyed' : 'unkeyed'} rows)`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'quick' }] });
+    const rows = names => names.map((name, index) => {
+      const cid = keyed ? `root/stack:${name}` : `root/stack:${index}`;
+      return { type: 'stack', cid, props: keyed ? { key: name } : {}, children: [
+        { type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] },
+        { type: 'button', cid: `${cid}/button:1`, props: { label: 'Delete' }, children: [] }
+      ] };
+    });
+    const render = (generation, names) => {
+      const children = rows(names);
+      receive({ type: 'render', page: 'quick', generation, bindings: Object.fromEntries(children.map(row => [row.children[1].cid, ['activate']])),
+        tree: { type: 'page', cid: 'root', props: {}, children } });
+    };
+    render(1, ['A', 'B', 'C']);
+    dom.window.document.querySelectorAll('button')[1].click();
+    const click = sent.at(-1);
+    render(2, ['B', 'C']);
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'quick', cid: click.cid, event: 'activate', request: click.request });
+    render(2, ['B', 'C']);
+    const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+    assert.deepEqual(retries.map(message => message.cid), [keyed ? 'root/stack:B/button:1' : 'root/stack:0/button:1']);
+    assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+  });
+}
+
 test('a stale click is retried on its button when a disabled look-alike is appended after it', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'profile' }] });

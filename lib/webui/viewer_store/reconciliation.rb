@@ -34,7 +34,7 @@ module Lich
           if before
             after = attachment.control_identities[render.generation]
             locate = after.locator(before)
-            follow_values!(attachment, before, after, locate)
+            follow_values!(attachment, before, after, locate, previous_components)
             # Seeding compares a table, tabs or select with its own previous state,
             # wherever it was, not with whatever held its ID before.
             previous_components = previous_components.each_with_object({}) do |(cid, node), moved|
@@ -78,18 +78,22 @@ module Lich
       # it. Each control's values follow it as ControlIdentities#locate aligns
       # the trees; an acknowledgement belongs to a live edit and goes with it.
       # A control that cannot be followed (gone, or not distinguishable) sets
-      # its values aside under its place, and they return, in a later render,
-      # only to a control that appears at that same place, with the same
-      # content before it at every level, and that no value followed onto; the
-      # new render seeds the declared values of every other control.
+      # its values aside under its place (the content before it at every level,
+      # in containers of the same type and label, and its own), with the values
+      # it declared. They return, in a later render, only to a control at that
+      # same place that declares the same values again and that no value
+      # followed onto: an editor opened for another item, which declares that
+      # item's text, starts from it. The new render seeds the declared values of
+      # every other control.
       # Requires the store mutex.
       # @param attachment [Attachment] viewer receiving the render
       # @param before [ControlIdentities] shape of the previous render
       # @param after [ControlIdentities] shape of the new render
       # @param locate [Proc] after.locator(before)
+      # @param previous [Hash{String => Component}] the previous render's components by ID
       # @return [void]
       # @api private
-      def follow_values!(attachment, before, after, locate)
+      def follow_values!(attachment, before, after, locate, previous)
         values = attachment_values(attachment)
         parked = attachment.parked_values
         moved = {}
@@ -103,7 +107,8 @@ module Lich
           if target
             entries.each { |(_cid, name), value| moved[[target, name]] = value }
           elsif place
-            parked[place] = entries.to_h { |(_cid, name), value| [name, value] }
+            kept = entries.to_h { |(_cid, name), value| [name, value] }
+            parked[place] = [kept, previous[cid]&.props&.slice(*kept.keys) || {}]
             fresh[place] = true
           end
         end
@@ -117,7 +122,11 @@ module Lich
           target = after.cid_by_place[place]
           next unless target && !occupied.key?(target)
 
-          parked.delete(place).each { |name, value| moved[[target, name]] = value }
+          kept, declared = parked[place]
+          next unless attachment.render.tree.find(target)&.props&.slice(*kept.keys) == declared
+
+          parked.delete(place)
+          kept.each { |name, value| moved[[target, name]] = value }
         end
         parked.shift while parked.size > PARKED_VALUE_LIMIT
         values.replace(moved)
