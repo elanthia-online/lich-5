@@ -36,9 +36,10 @@ RSpec.describe Lich::Util::Update::Tarball do
     expect(remote).to be_closed
   end
 
-  # The release installer's stall examples don't time the download, so this is
-  # what shows the client's timeouts reach it: without them, a stalled download
-  # waits out Net::HTTP's 60 s default and those examples still pass.
+  # The release installer's stall examples don't time the download; a stalled
+  # download without the client's timeouts waits out Net::HTTP's 60 s default.
+  # release_installer_spec checks the installer's download is opened with them;
+  # this checks Tarball itself, so branch_installer, its other caller, has it too.
   it 'opens the download with the client timeouts' do
     uri = double('uri')
     allow(URI).to receive(:parse).with(url).and_return(uri)
