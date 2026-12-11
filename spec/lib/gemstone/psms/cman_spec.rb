@@ -101,6 +101,23 @@ RSpec.describe Lich::Gemstone::CMan do
       effects('Cooldowns', 'Surge of Strength')
       expect(cman.affordable?('surge')).to be(false)
     end
+
+    it 'makes cutthroat and subdue free, and no other setup maneuver, under Shadow Dance' do
+      XMLData.stamina = 1
+      expect(cman.affordable?('cutthroat')).to be(false)
+      effects('Buffs', 'Shadow Dance')
+      expect(cman.affordable?('cutthroat')).to be(true)
+      expect(cman.affordable?('subdue')).to be(true)
+      expect(cman.affordable?('dirtkick')).to be(false)
+    end
+
+    it 'does not lift their cooldown under Shadow Dance' do
+      ranks('cman.cutthroat' => 1)
+      effects('Buffs', 'Shadow Dance')
+      expect(cman.available?('cutthroat')).to be(true)
+      effects('Cooldowns', 'Cutthroat')
+      expect(cman.available?('cutthroat')).to be(false)
+    end
   end
 
   describe '.available?' do
