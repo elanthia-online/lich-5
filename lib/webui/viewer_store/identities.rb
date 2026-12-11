@@ -15,7 +15,7 @@ module Lich
         schema[:properties].select { |_name, definition| definition[:scope] == :viewer }.keys
       end.uniq.freeze
 
-      ControlIdentities = Data.define(:by_cid, :key_by_cid, :cid_by_key, :position_by_cid, :sign_by_cid) do
+      ControlIdentities = Data.define(:by_cid, :key_by_cid, :cid_by_key, :position_by_cid, :sign_by_cid, :context_by_cid) do
         # Whether a look-alike is still in the same place: at every level, the
         # same content before it and the same content of its own; and when an
         # unkeyed sibling with the same content followed it, the same content up
@@ -116,7 +116,30 @@ module Lich
         positions = { tree.cid => [].freeze }
         identity_positions(tree, memo, positions[tree.cid], positions)
         signs = tree.each.to_h { |node| [node.cid, identity_sign(node, memo)] }
-        ControlIdentities.new(by_cid.freeze, key_by_cid.freeze, cid_by_key.freeze, positions.freeze, signs.freeze)
+        ControlIdentities.new(by_cid.freeze, key_by_cid.freeze, cid_by_key.freeze, positions.freeze, signs.freeze,
+                              identity_contexts(tree, memo).freeze)
+      end
+
+      # Digests each component's visible content with its container's (the page
+      # itself, which holds everything, excepted), so a value set aside for a
+      # vanished control returns only to a control that reappears looking as it
+      # did, in a row or section looking as it did.
+      # @param tree [Component] delivered page tree
+      # @param memo [Hash] per-tree caches
+      # @return [Hash{String => Integer}] context digest by component ID
+      # @api private
+      def identity_contexts(tree, memo)
+        contexts = { tree.cid => identity_digest(tree, memo) }
+        pending = [tree]
+        until pending.empty?
+          parent = pending.pop
+          parent.children.each do |child|
+            surroundings = parent.equal?(tree) ? 0 : identity_digest(parent, memo)
+            contexts[child.cid] = [surroundings, identity_digest(child, memo)].hash
+            pending << child
+          end
+        end
+        contexts
       end
 
       # Lists every node below +parent+ with a digest of its path (steps, types

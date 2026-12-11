@@ -861,6 +861,149 @@ RSpec.describe Lich::WebUI::Runtime do
     expect(first_connection.sent.map { |message| message['reason'] }).to include('stale_generation', 'component_id')
   end
 
+  describe 'viewer values when an unkeyed sibling moves a control to another ID' do
+    let(:state) { { status: false, boxes: %w[A B], field: true } }
+    let(:page) do
+      shown = state
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: 'values', title: 'Values') do
+        text(content: 'Saved') if shown[:status]
+        shown[:boxes].each { |label| checkbox(label: label, checked: false, on: { change: ->(_event) {} }) }
+        text_input(label: 'Name', value: '', on: { change: ->(_event) {} }) if shown[:field]
+      end)
+    end
+
+    def drain
+      finished = Queue.new
+      runtime.dispatch(owner: owner) { finished << true }
+      expect(finished.pop(timeout: 2)).to be(true)
+    end
+
+    def change(address, render, cid, value, request)
+      result = runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: cid,
+                                                event: 'change', payload: { value: value }, request: request)
+      expect(result).to eq(:queued)
+      drain
+    end
+
+    # The newest delivered tree's components by label, with their delivered props.
+    def shown
+      tree = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+      tree.fetch('children').to_h { |child| [child.dig('props', 'label') || child.dig('props', 'content'), child] }
+    end
+
+    it "keeps a viewer's tick on its checkbox, not on the one that took its ID" do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(true)
+    end
+
+    it 'keeps typed text in its field when the field moves to another ID' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('Name')['cid'], 'Mahtra', 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      expect(shown.fetch('Name').dig('props', 'value')).to eq('Mahtra')
+    end
+
+    it 'keeps typed text in a keyed field whose label changes, and in a field whose placeholder changes' do
+      count = { n: 4 }
+      fields = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'search', title: 'Search') do
+        text_input(key: 'search', label: "Search #{count[:n]} items", value: '', on: { change: ->(_event) {} })
+        text_input(placeholder: "#{count[:n]} left", value: '', on: { change: ->(_event) {} })
+      end)
+      address, render = attach(first_connection, fields)
+      keyed, plain = render.fetch('tree').fetch('children').map { |child| child['cid'] }
+      change(address, render, keyed, 'Mahtra', 5)
+      change(address, first_connection.sent.reverse.find { |message| message['tree'] }, plain, 'Kvofe', 6)
+      count[:n] = 5
+      runtime.refresh(fields)
+
+      values = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'value') }
+      expect(values).to eq(%w[Mahtra Kvofe])
+    end
+
+    it 'keeps typed text in a nested form when a status line above it changes' do
+      tick = { n: 1 }
+      form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'nested', title: 'Nested') do
+        text(content: "Updated #{tick[:n]}")
+        stack do
+          %w[Arrows Bolts].each { |name| stack { text(content: name); text_input(label: 'Count', value: '', on: { change: ->(_event) {} }) } }
+        end
+      end)
+      address, render = attach(first_connection, form)
+      field = form.render.tree.each.find { |node| node.type == :text_input }.cid
+      change(address, render, field, '20', 5)
+      tick[:n] = 2
+      runtime.refresh(form)
+
+      tree = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+      found = []
+      walk = ->(component) { found << component.dig('props', 'value') if component['type'] == 'text_input'; (component['children'] || []).each(&walk) }
+      walk.call(tree)
+      expect(found).to eq(['20', ''])
+    end
+
+    it 'never gives a vanished row its tick back on a different row that appears later' do
+      rows = { names: %w[X] }
+      list = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'later', title: 'Later') do
+        rows[:names].each { |name| stack { text(content: name); checkbox(label: 'On', checked: false, on: { change: ->(_event) {} }) } }
+      end)
+      address, render = attach(first_connection, list)
+      change(address, render, list.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      rows[:names] = []
+      runtime.refresh(list)
+      rows[:names] = %w[Y]
+      runtime.refresh(list)
+
+      box = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').first.fetch('children').last
+      expect(box.dig('props', 'checked')).to be(false)
+    end
+
+    it 'gives a vanished control its value back when it reappears, and never to the control that took its ID' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      state[:status] = true
+      runtime.refresh(page)
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+
+      state[:boxes] = %w[A B]
+      runtime.refresh(page)
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(true)
+    end
+
+    it 'keeps a tick on one of two checkboxes that look the same while nothing around them changes' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      change(address, render, render.fetch('tree').fetch('children').last['cid'], true, 5)
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false, true])
+    end
+
+    it 'drops a tick on one of two checkboxes that look the same once something before them changes, since it could land on the other' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      boxes = render.fetch('tree').fetch('children')
+      change(address, render, boxes.last['cid'], true, 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children')
+                                .select { |child| child['type'] == 'checkbox' }.map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false, false])
+    end
+  end
+
   describe 'stale toggles and plain button presses' do
     let(:seen) { Queue.new }
     let(:page) do

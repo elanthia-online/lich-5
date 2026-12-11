@@ -1246,6 +1246,70 @@ test('a sent checkbox follows its control when a redraw moves its ID, and never 
   assert.deepEqual(sent.at(-1).submission, [false, true], 'Save submits B ticked and A as the server has it');
 });
 
+test('unsent drafts, a password and keyboard focus follow their controls when a redraw moves their IDs', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'form' }] });
+  // A status line inserted above unkeyed fields moves every ID below it by one.
+  const render = (generation, shifted) => {
+    const offset = shifted ? 1 : 0;
+    receive({ type: 'render', page: 'form', generation,
+      bindings: { [`root/button:${offset + 3}`]: ['activate'], [`root/button:${offset + 4}`]: ['activate'] },
+      tree: { type: 'page', cid: 'root', props: {}, children: (shifted ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat([
+        { type: 'text_input', cid: `root/text_input:${offset}`, props: { label: 'Name', value: '' } },
+        { type: 'text_input', cid: `root/text_input:${offset + 1}`, props: { label: 'Town', value: '' } },
+        { type: 'password_input', cid: `root/password_input:${offset + 2}`, props: { label: 'Password' } },
+        { type: 'button', cid: `root/button:${offset + 3}`, props: { label: 'Delete' }, children: [] },
+        { type: 'button', cid: `root/button:${offset + 4}`, props: { label: 'Save' }, children: [] }
+      ]) } });
+  };
+  const fields = () => [...document.querySelectorAll('input')].map(input => input.value);
+  render(1, false);
+  document.querySelectorAll('input')[1].value = 'Leth';
+  document.querySelectorAll('input')[2].value = 'hunter2';
+  [...document.querySelectorAll('button')].find(button => button.textContent === 'Save').focus();
+  render(2, true);
+  assert.deepEqual(fields(), ['', 'Leth', 'hunter2'], 'each draft stays in its own field');
+  assert.equal(document.activeElement?.textContent, 'Save', 'Enter must still press Save, not Delete, which took its ID');
+});
+
+test('unsent drafts survive a keyed field being relabelled and a status line changing above a nested form', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'nested' }] });
+  const render = (generation, count) => receive({ type: 'render', page: 'nested', generation, bindings: {},
+    tree: { type: 'page', cid: 'root', props: {}, children: [
+      { type: 'text', cid: 'root/text:0', props: { content: `Updated ${count}` } },
+      { type: 'text_input', cid: 'root/search', props: { key: 'search', label: `Search ${count} items`, value: '' } },
+      { type: 'stack', cid: 'root/stack:1', props: {}, children: ['Arrows', 'Bolts'].map((name, index) => ({
+        type: 'stack', cid: `root/stack:1/stack:${index}`, props: {}, children: [
+          { type: 'text', cid: `root/stack:1/stack:${index}/text:0`, props: { content: name } },
+          { type: 'text_input', cid: `root/stack:1/stack:${index}/text_input:1`, props: { label: 'Count', value: '' } }
+        ] })) }
+    ] } });
+  render(1, 4);
+  const inputs = () => [...document.querySelectorAll('input')];
+  inputs()[0].value = 'Mahtra';
+  inputs()[2].value = '20';
+  render(2, 5);
+  assert.deepEqual(inputs().map(input => input.value), ['Mahtra', '', '20']);
+});
+
+for (const shifted of [false, true]) {
+  test(`an unsent draft in one of two fields that look the same is ${shifted ? 'dropped once something before them changes, never moved to the other' : 'kept while nothing around it changes'}`, t => {
+    const { dom, receive } = fixture(); t.after(() => dom.window.close());
+    const { document } = dom.window;
+    receive({ type: 'hello', pages: [{ address: 'pair' }] });
+    const render = (generation, status) => receive({ type: 'render', page: 'pair', generation, bindings: {},
+      tree: { type: 'page', cid: 'root', props: {}, children: (status ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat(
+        [0, 1].map(index => ({ type: 'text_input', cid: `root/text_input:${index + (status ? 1 : 0)}`, props: { value: '' } }))) } });
+    render(1, false);
+    document.querySelectorAll('input')[1].value = 'second';
+    render(2, shifted);
+    assert.deepEqual([...document.querySelectorAll('input')].map(input => input.value), shifted ? ['', ''] : ['', 'second']);
+  });
+}
+
 function refusalFixture(t) {
   const result = fixture();
   t.after(() => result.dom.window.close());

@@ -27,9 +27,20 @@ module Lich
             attachment.widget_started_at = now
           end
           previous_components = attachment.render ? attachment.render.tree.each.to_h { |node| [node.cid, node] } : {}
+          before = current && attachment.control_identities[current]
           attachment.render = render
           attachment.delivered_generation = render.generation
           record_control_identities!(attachment, render)
+          if before
+            after = attachment.control_identities[render.generation]
+            follow_values!(attachment, before, after)
+            # Seeding compares a table, tabs or select with its own previous state,
+            # wherever it was, not with whatever held its ID before.
+            previous_components = previous_components.each_with_object({}) do |(cid, node), moved|
+              target = after.locate(before, cid)
+              moved[target] = node if target
+            end
+          end
           previous = attachment_values(attachment).select { |(_cid, property), value| property == :checked && value }.keys
           seed_values!(attachment, render.tree, previous_components)
           live_inputs = render.tree.each.select { |node| acknowledged_input?(node) }.to_h { |node| [node.cid, true] }
@@ -57,6 +68,52 @@ module Lich
         identities = attachment.control_identities
         identities[render.generation] = control_identities(render.tree)
         identities.delete(identities.keys.min) while identities.size > REPLAY_IDENTITY_GENERATIONS
+      end
+
+      # Moves this viewer's values and input acknowledgements to the ID their
+      # control has in the new render. Values are keyed by component ID, and an
+      # unkeyed sibling inserted or removed before a control moves its ID, so
+      # left in place they would show on, and submit as, the control that took
+      # it. A vanished control's values wait under its identity until a control
+      # with that identity reappears looking as it did, in a container looking
+      # as it did; an acknowledgement belongs to a live edit and goes with it.
+      # A look-alike's values stay at its ID while it is in the same place
+      # (ControlIdentities#locate) and are dropped otherwise; the new render then
+      # seeds its declared values.
+      # Requires the store mutex.
+      # @param attachment [Attachment] viewer receiving the render
+      # @param before [ControlIdentities] identities of the previous render
+      # @param after [ControlIdentities] identities of the new render
+      # @return [void]
+      # @api private
+      def follow_values!(attachment, before, after)
+        values = attachment_values(attachment)
+        parked = attachment.parked_values
+        moved = {}
+        values.each do |(cid, name), value|
+          identity = before[cid]
+          parked.delete(identity) if identity
+          target = after.locate(before, cid)
+          if target
+            moved[[target, name]] = value
+          elsif identity
+            (parked[identity] ||= [before.key_by_cid[cid], before.context_by_cid[cid], {}])[2][name] = value
+          end
+        end
+        parked.keys.each do |identity|
+          key, context, kept = parked[identity]
+          target = after.find(identity, key)
+          next unless target && after.context_by_cid[target] == context
+
+          parked.delete(identity)
+          kept.each { |name, value| moved[[target, name]] = value unless moved.key?([target, name]) }
+        end
+        parked.shift while parked.size > PARKED_VALUE_LIMIT
+        values.replace(moved)
+        attachment.input_requests.replace(attachment.input_requests.filter_map do |cid, request|
+          target = after.locate(before, cid)
+          [target, request] if target
+        end.to_h)
       end
 
       # Seeds only absent viewer fields and repairs removed select choices without fabricating events.
