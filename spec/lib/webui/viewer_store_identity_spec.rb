@@ -352,6 +352,14 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(identities(two.call(true, 2)).locate(identities(two.call(false, 1)), 'page:p/stack:1/text_input:1')).to be_nil
   end
 
+  it 'pairs by kind for values only: a stale event never follows a replaced row when a sibling is inserted beside it' do
+    panel = ->(saved, name) { page(*(saved ? [node(:text, 'page:p/text:0', content: 'Saved')] : []), row("page:p/stack:#{saved ? 1 : 0}", [:text, name], [:button, 'Delete'])) }
+    before = identities(panel.call(false, 'A'))
+    after = identities(panel.call(true, 'X'))
+    expect(after.locate(before, 'page:p/stack:0/button:1', strict: true)).to be_nil
+    expect(after.locate(before, 'page:p/stack:0/button:1')).to eq('page:p/stack:1/button:1')
+  end
+
   it 'keeps a keyed control when only its label changes' do
     before = identities(page(node(:text_input, 'page:p/search', key: 'search', label: 'Search 4 items')))
     after = identities(page(node(:text_input, 'page:p/search', key: 'search', label: 'Search 5 items')))
