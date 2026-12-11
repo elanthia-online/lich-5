@@ -830,6 +830,14 @@ RSpec.describe Lich::DragonRealms::DRCMM do
   end
 
   # ================================================================
+  describe '.moonwatch_findable?' do
+    it 'uses the launcher resolver, not the existence check' do
+      allow(Script).to receive(:exists?).with('moonwatch').and_return(true)
+      allow(Script).to receive(:startable_as?).with('moonwatch').and_return(false)
+      expect(described_class.moonwatch_findable?).to be false
+    end
+  end
+
   # check_moonwatch
   # ================================================================
   describe '.check_moonwatch' do
@@ -892,8 +900,7 @@ RSpec.describe Lich::DragonRealms::DRCMM do
       stub_const("#{described_class}::MOONWATCH_READY_TIMEOUT", 0.3)
       stub_const("#{described_class}::MOONWATCH_LOCK_WAIT_MARGIN", 0.05)
       allow(Script).to receive(:running?).with('moonwatch') { world[:running] }
-      allow(Script).to receive(:exists?).with('moonwatch').and_return(true)
-      allow(Script).to receive(:version).with('moonwatch').and_return(Gem::Version.new('1.0.0'))
+      allow(Script).to receive(:startable_as?).with('moonwatch').and_return(true)
       allow(described_class).to receive(:pause) do |*_args|
         sleep 0.002
         world[:polls] += 1
@@ -1037,8 +1044,7 @@ RSpec.describe Lich::DragonRealms::DRCMM do
 
         world[:running] = false
         allow(described_class).to receive(:start_script).with('moonwatch').and_return(nil)
-        allow(Script).to receive(:exists?).with('moonwatch').and_return(false)
-        allow(Script).to receive(:version).with('moonwatch').and_return(nil)
+        allow(Script).to receive(:startable_as?).with('moonwatch').and_return(false)
         expect(check).to be false # missing: fails at once, and clears the latch
 
         world[:running] = true
@@ -1145,8 +1151,7 @@ RSpec.describe Lich::DragonRealms::DRCMM do
     context 'when moonwatch fails to start or exits early' do
       it 'fails fast when moonwatch cannot be found, without restoring the saved data' do
         UserVars.moons = ready_moons
-        allow(Script).to receive(:exists?).with('moonwatch').and_return(false)
-        allow(Script).to receive(:version).with('moonwatch').and_return(nil)
+        allow(Script).to receive(:startable_as?).with('moonwatch').and_return(false)
         allow(described_class).to receive(:start_script).with('moonwatch').and_return(nil)
         stub_const("#{described_class}::MOONWATCH_READY_TIMEOUT", 5)
         result = check
@@ -1156,26 +1161,26 @@ RSpec.describe Lich::DragonRealms::DRCMM do
         expect(result).to be false
       end
 
+      it 'waits for a reserved start instead of reporting moonwatch missing' do
+        allow(described_class).to receive(:start_script).with('moonwatch').and_return(nil)
+        allow(Script).to receive(:startable_as?).with('moonwatch').and_return(true)
+        started = monotonic
+        expect(check).to be false
+        expect(monotonic - started).to be >= 0.3
+        expect(bold_messages.last).to include('moonwatch did not start within 0.3 seconds')
+        expect(bold_messages.join).not_to include('moonwatch could not be found')
+      end
+
       it 'leaves no saved sun data for the celestial checks to trust when moonwatch cannot be found' do
         UserVars.moons = ready_moons
         UserVars.sun = { 'day' => true, 'night' => false, 'timer' => 120, 'running' => false }
-        allow(Script).to receive(:exists?).with('moonwatch').and_return(false)
-        allow(Script).to receive(:version).with('moonwatch').and_return(nil)
+        allow(Script).to receive(:startable_as?).with('moonwatch').and_return(false)
         allow(described_class).to receive(:start_script).with('moonwatch').and_return(nil)
         result = Timeout.timeout(5) do
           [described_class.bright_celestial_object?, described_class.any_celestial_object?, described_class.visible_moons]
         end
         expect(UserVars.sun).to eq({})
         expect(result).to eq([false, false, []])
-      end
-
-      it 'treats a malformed version header as a found script (no false "could not be found")' do
-        allow(Script).to receive(:exists?).with('moonwatch').and_return(false)
-        allow(Script).to receive(:version).with('moonwatch').and_raise(ArgumentError, 'Malformed version number string 1.0 beta')
-        allow(described_class).to receive(:start_script).with('moonwatch').and_return(nil)
-        expect(check).to be false
-        expect(bold_messages.grep(/could not be found/)).to be_empty
-        expect(bold_messages.last).to include('moonwatch did not start within 0.3 seconds')
       end
 
       it 'gives up at the deadline when start_script returns nil and moonwatch never runs' do
@@ -1381,8 +1386,7 @@ RSpec.describe Lich::DragonRealms::DRCMM do
       end
 
       it 'does not look for a missing moonwatch again on the next calls' do
-        allow(Script).to receive(:exists?).with('moonwatch').and_return(false)
-        allow(Script).to receive(:version).with('moonwatch').and_return(nil)
+        allow(Script).to receive(:startable_as?).with('moonwatch').and_return(false)
         allow(described_class).to receive(:start_script).with('moonwatch').and_return(nil)
         expect(check).to be false
         expect(bold_messages.last).to include('moonwatch could not be found')
@@ -1391,7 +1395,7 @@ RSpec.describe Lich::DragonRealms::DRCMM do
         Lich::Messaging.clear_messages!
         2.times { expect(check).to be false }
         expect(described_class).to have_received(:start_script).once
-        expect(Script).to have_received(:version).once
+        expect(Script).to have_received(:startable_as?).with('moonwatch').once
         expect(Lich::Messaging.messages).to be_empty
       end
 
@@ -1687,8 +1691,8 @@ RSpec.describe Lich::DragonRealms::DRCMM do
         expect(bold_messages.grep(/could not be found|unavailable/)).to be_empty
       end
 
-      it 'waits on the deadline, not on Script.exists?, when moonwatch shows up running after a nil start' do
-        allow(Script).to receive(:exists?).with('moonwatch').and_return(false)
+      it 'waits on the deadline, not on the launch lookup, when moonwatch shows up running after a nil start' do
+        allow(Script).to receive(:startable_as?).with('moonwatch').and_return(false)
         allow(described_class).to receive(:start_script).with('moonwatch') do
           world[:running] = true # published by the other starter meanwhile
           nil
@@ -1697,10 +1701,11 @@ RSpec.describe Lich::DragonRealms::DRCMM do
         expect(check).to be true
       end
 
-      it 'waits for a duplicate start of a custom/<subdir>/ moonwatch that Script.exists? cannot see' do
-        # Script.start resolves custom/<subdir>/ scripts; Script.exists? does
-        # not, but Script.version does (it shares Script.start's resolver).
-        allow(Script).to receive(:exists?).with('moonwatch').and_return(false)
+      it 'waits for a duplicate start of a moonwatch the launch lookup finds (including custom/<subdir>/)' do
+        # The launch lookup resolves custom/<subdir>/ scripts, so a nil from
+        # start_script for an installed moonwatch is a duplicate start, not a
+        # missing script.
+        allow(Script).to receive(:startable_as?).with('moonwatch').and_return(true)
         allow(described_class).to receive(:start_script).with('moonwatch').and_return(nil)
         world[:on_poll] = lambda do |n|
           world[:running] = true if n >= 2

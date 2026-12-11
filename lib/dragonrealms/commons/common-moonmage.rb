@@ -855,18 +855,15 @@ module Lich
         Lich::Messaging.msg("plain", "DRCMM: Not waiting for moonwatch's moon data again until it publishes the data or stops.")
       end
 
-      # Whether Lich can find a moonwatch script file. Script.exists? does not
-      # look in custom/<subdir>/, which Script.start does, so when it says no
-      # this asks Script.version, which resolves names the same way
-      # Script.start does and returns nil when no file matches.
+      # Whether Script.start would launch moonwatch. Uses the launcher's own
+      # resolution, so a nested .lich is not launchable and a prefix-only
+      # match such as moonwatch2.lic does not count. A supported file reserved
+      # by a start that has not published yet is launchable, so the caller
+      # keeps waiting instead of reporting moonwatch missing.
       #
       # @return [Boolean]
       def moonwatch_findable?
-        return true if Script.exists?('moonwatch')
-
-        !Script.version('moonwatch').nil?
-      rescue ArgumentError
-        true # the file was found, but its version header is malformed
+        Script.startable_as?('moonwatch')
       end
 
       # Polls until moonwatch is running with real moon data, moonwatch stops
