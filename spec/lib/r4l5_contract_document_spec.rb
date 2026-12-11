@@ -44,13 +44,18 @@ RSpec.describe Lich::ContractDocument do
     expect { described_class.read('https://example.org/manifest', redirects: 0) }.to raise_error(Lich::RuntimeGemContract::Error, /too many/)
   end
 
-  describe 'a server error or dropped connection' do
+  describe 'a server error, timeout, reset or refused connection' do
     before { stub_const("#{described_class}::RETRY_DELAYS", [0, 0]) }
 
+    let(:paths) { [] }
+
+    # Answers each request with the next response, in order, and records the
+    # path it asked for.
     def served(*responses)
       http = instance_double(Net::HTTP)
       allow(Net::HTTP).to receive(:start).and_yield(http)
-      allow(http).to receive(:request) do |_request, &block|
+      allow(http).to receive(:request) do |request, &block|
+        paths << request.path
         reply = responses.shift
         raise reply if reply.is_a?(Class) || reply.is_a?(Exception)
 
@@ -86,7 +91,7 @@ RSpec.describe Lich::ContractDocument do
       moved = Net::HTTPFound.new('1.1', '302', 'Found').tap { |response| response['location'] = 'https://example.org/moved' }
       served(moved, Net::HTTPBadGateway.new('1.1', '502', 'Bad Gateway'), moved, ok('moved bytes'))
       expect(described_class.read('https://example.org/manifest')).to eq('moved bytes')
-      expect(Net::HTTP).to have_received(:start).exactly(4).times
+      expect(paths).to eq(%w[/manifest /moved /manifest /moved])
     end
   end
 

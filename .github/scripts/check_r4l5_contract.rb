@@ -10,9 +10,11 @@ module Lich
   module ContractDocument
     LIMIT = 5 * 1024 * 1024
     # Seconds to wait before the second and third attempts at a document whose
-    # server failed (HTTP 5xx) or whose connection dropped or timed out. A 5xx
-    # from the contract host failed CI three times in a fortnight; a lasting
-    # outage still fails, with the same message.
+    # server failed (HTTP 5xx) or whose connection timed out, was reset or was
+    # refused (TRANSIENT_ERRORS). A peer that closes without replying raises
+    # EOFError or an SSL error, and is not retried. A 5xx from the contract
+    # host failed CI three times in a fortnight; a lasting outage still fails,
+    # with the same message.
     RETRY_DELAYS = [2, 5].freeze
     TRANSIENT_ERRORS = [Net::OpenTimeout, Net::ReadTimeout, Errno::ECONNRESET, Errno::ECONNREFUSED].freeze
 
