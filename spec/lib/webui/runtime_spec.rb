@@ -968,22 +968,31 @@ RSpec.describe Lich::WebUI::Runtime do
         [address, render['generation'], second['cid']]
       end
 
-      it 'refuses a stale press whose ID a sibling inserted before it gave to another button' do
+      # Registers a page of rows built by +row+ for each name in +names+, whose
+      # Remove buttons record the row they belong to.
+      def rows_page(id, names, &row)
+        events = seen
+        registry.register(Lich::WebUI::Page.new(owner: owner, id: id, title: id) do
+          names.each { |name| instance_exec(name, ->(_event) { events << [:remove, name] }, &row) }
+        end)
+      end
+
+      it 'applies a stale press to the button the user pressed, not the one that took its ID' do
         address, old, save = attach_and_shift(status: true)
         expect(page.render.tree.find(save).props[:label]).to eq('Delete')
 
-        expect(event(address, old, save, 'activate', {}, 5)).to eq(:refused)
+        expect(event(address, old, save, 'activate', {}, 5)).to eq(:queued)
         drain
-        expect(taken).to be_empty
-        expect(first_connection.sent.reverse.find { |message| message['type'] == 'refusal' }).to include('reason' => 'stale_generation')
+        expect(taken).to eq([['Save', 1]])
       end
 
-      it 'refuses it when both buttons share a label, since the sibling before it changed' do
+      it 'refuses it when both buttons share a label, since neither can be told apart' do
         shown[:labels] = %w[Remove Remove]
         address, old, second = attach_and_shift(status: true)
         expect(event(address, old, second, 'activate', {}, 5)).to eq(:refused)
         drain
         expect(taken).to be_empty
+        expect(first_connection.sent.reverse.find { |message| message['type'] == 'refusal' }).to include('reason' => 'stale_generation')
       end
 
       it 'still applies a stale press when the unkeyed button kept its place' do
@@ -993,11 +1002,126 @@ RSpec.describe Lich::WebUI::Runtime do
         expect(taken).to eq([['Save', 1]])
       end
 
+      it 'applies a stale press when only an earlier button was relabelled' do
+        address, old, save = attach_and_shift(status: false)
+        shown[:labels] = %w[Undo Save]
+        runtime.refresh(page)
+        expect(event(address, old, save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([['Save', 1]])
+      end
+
+      it 'refuses a stale press on a keyed button relabelled since, as Start becoming Stop' do
+        pressed = seen
+        state = { running: false }
+        toggled = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'run', title: 'Run') do
+          button(key: 'run', label: state[:running] ? 'Stop' : 'Start', on: { activate: ->(_event) { pressed << [:run, state[:running]] } })
+        end)
+        address, render = attach(first_connection, toggled)
+        state[:running] = true
+        runtime.refresh(toggled)
+
+        cid = render.fetch('tree').fetch('children').first['cid']
+        expect(event(address, render['generation'], cid, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
       it 'refuses a stale press older than the generations it keeps identities for' do
         address, render = attach(first_connection, page)
         save = render.fetch('tree').fetch('children').last
         Lich::WebUI::ViewerStore::REPLAY_IDENTITY_GENERATIONS.times { runtime.refresh(page) }
         expect(event(address, render['generation'], save['cid'], 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
+      # The review's case: removing the clicked row itself slid the next row's
+      # identical Remove into its ID. A double press does it: the first press
+      # removes the row, the second goes out against the old tree.
+      {
+        'a text and a Remove per row'       => lambda { |name, remove|
+          text(content: name)
+          button(label: 'Remove', on: { activate: remove })
+        },
+        'a bare Remove per row'             => ->(_name, remove) { button(label: 'Remove', on: { activate: remove }) },
+        'a row holding a text and a Remove' => ->(name, remove) { stack { text(content: name); button(label: 'Remove', on: { activate: remove }) } }
+      }.each do |layout, row|
+        it "refuses a stale press on a removed row instead of pressing the next row's Remove (#{layout})" do
+          names = %w[A B]
+          shown_rows = rows_page('rows', names, &row)
+          address, render = attach(first_connection, shown_rows)
+          tree = shown_rows.render.tree
+          a_remove = tree.each.find { |node| node.type == :button }.cid
+          names.shift
+          runtime.refresh(shown_rows)
+          expect(shown_rows.render.tree.find(a_remove)&.props&.fetch(:label)).to eq('Remove')
+
+          expect(event(address, render['generation'], a_remove, 'activate', {}, 5)).to eq(:refused)
+          drain
+          expect(taken).to be_empty
+        end
+      end
+
+      it 'follows a stale press into its row when rows with different text keep their order' do
+        names = %w[A B]
+        shown_rows = rows_page('rows', names) { |name, remove| stack { text(content: name); button(label: 'Remove', on: { activate: remove }) } }
+        address, render = attach(first_connection, shown_rows)
+        b_remove = shown_rows.render.tree.each.select { |node| node.type == :button }.last.cid
+        names.unshift('Z')
+        runtime.refresh(shown_rows)
+
+        expect(event(address, render['generation'], b_remove, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:remove, 'B']])
+      end
+
+      it 'applies a stale press in rows that look the same when nothing around it changed' do
+        pressed = seen
+        rows = { count: 2 }
+        shown_rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'ropes', title: 'Ropes') do
+          rows[:count].times { |index| stack { text(content: 'rope'); button(label: 'Remove', on: { activate: ->(_event) { pressed << [:remove, index] } }) } }
+        end)
+        address, render = attach(first_connection, shown_rows)
+        first = shown_rows.render.tree.each.find { |node| node.type == :button }.cid
+        runtime.refresh(shown_rows)
+
+        expect(event(address, render['generation'], first, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:remove, 0]])
+      end
+
+      it 'refuses a stale press on the first of two bare Remove buttons once the first is gone' do
+        pressed = seen
+        rows = { names: %w[A B] }
+        shown_rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'bare', title: 'Bare') do
+          rows[:names].each { |name| button(label: 'Remove', on: { activate: ->(_event) { pressed << [:remove, name] } }) }
+        end)
+        address, render = attach(first_connection, shown_rows)
+        first = render.fetch('tree').fetch('children').first['cid']
+        rows[:names] = %w[B]
+        runtime.refresh(shown_rows)
+
+        expect(event(address, render['generation'], first, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
+      it 'refuses a stale press when a checkbox-then-label list loses its first row and gains another' do
+        pressed = seen
+        rows = { names: %w[A B] }
+        shown_rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'after', title: 'After') do
+          rows[:names].each do |name|
+            button(label: 'Remove', on: { activate: ->(_event) { pressed << [:remove, name] } })
+            text(content: name)
+          end
+        end)
+        address, render = attach(first_connection, shown_rows)
+        first = render.fetch('tree').fetch('children').first['cid']
+        rows[:names] = %w[B C]
+        runtime.refresh(shown_rows)
+
+        expect(event(address, render['generation'], first, 'activate', {}, 5)).to eq(:refused)
         drain
         expect(taken).to be_empty
       end
