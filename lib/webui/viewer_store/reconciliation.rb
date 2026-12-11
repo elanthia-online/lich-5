@@ -29,7 +29,7 @@ module Lich
           previous_components = attachment.render ? attachment.render.tree.each.to_h { |node| [node.cid, node] } : {}
           attachment.render = render
           attachment.delivered_generation = render.generation
-          record_replay_identities!(attachment, render)
+          record_control_identities!(attachment, render)
           previous = attachment_values(attachment).select { |(_cid, property), value| property == :checked && value }.keys
           seed_values!(attachment, render.tree, previous_components)
           live_inputs = render.tree.each.select { |node| acknowledged_input?(node) }.to_h { |node| [node.cid, true] }
@@ -46,46 +46,17 @@ module Lich
 
       private
 
-      # Keeps the identity of every replayable control in this render, so a stale
-      # event can be checked against the control the user actually saw.
+      # Keeps the identity of every control in this render for the last few
+      # generations, so a stale event can follow the control the user acted on.
       # Requires the store mutex.
       # @param attachment [Attachment] viewer receiving the render
       # @param render [Page::Render] render just recorded for the viewer
       # @return [void]
       # @api private
-      def record_replay_identities!(attachment, render)
-        identities = attachment.replay_identities
-        identities[render.generation] = replay_identities(render.tree)
+      def record_control_identities!(attachment, render)
+        identities = attachment.control_identities
+        identities[render.generation] = control_identities(render.tree)
         identities.delete(identities.keys.min) while identities.size > REPLAY_IDENTITY_GENERATIONS
-      end
-
-      # Identifies each replayable control by what decides which control an ID
-      # names. An unkeyed component takes the count of unkeyed siblings before it
-      # as its ID (TreeBuilder#component), so inserting or removing one gives its
-      # ID to a neighbour. The identity is the control's type and label, plus the
-      # type and label of the unkeyed siblings before each unkeyed step of its
-      # path. Keyed steps add nothing: a key does not move. Mirrors
-      # controlIdentity in app.js.
-      # @param tree [Component] delivered page tree
-      # @return [Hash{String => Array}] frozen identities keyed by component ID
-      # @api private
-      def replay_identities(tree)
-        identities = {}
-        pending = [[tree, nil]]
-        until pending.empty?
-          node, context = pending.pop
-          # Linked lists ([head, rest]) share their tails, so a long run of
-          # unkeyed siblings costs one pair each, not a copy of everything before.
-          before = nil
-          node.children.each do |child|
-            keyed = !child.props[:key].nil?
-            child_context = keyed ? context : [before, context].freeze
-            identities[child.cid] = [child.type, child.props[:label], child_context].freeze if REPLAY_IDENTITY_TYPES.include?(child.type)
-            pending << [child, child_context] unless child.children.empty?
-            before = [[child.type, child.props[:label]].freeze, before].freeze unless keyed
-          end
-        end
-        identities.freeze
       end
 
       # Seeds only absent viewer fields and repairs removed select choices without fabricating events.
