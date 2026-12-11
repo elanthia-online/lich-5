@@ -1212,6 +1212,64 @@ test('a stale click on one of two rows that look the same is retried when nothin
   assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
 });
 
+// A Delete shown only on the selected row is the only Delete in every render,
+// so it says nothing about its row: neither a moved selection nor a double
+// press may retry it on another row.
+for (const nested of [false, true]) {
+  for (const [change, laterNames, laterSelected] of [['the selection moves to the next row', ['A', 'B', 'C'], 'B'],
+    ['a double press deletes the row and selects the next', ['B', 'C'], 'B']]) {
+    test(`a stale click on a Delete shown on the selected row only is not retried when ${change} (${nested ? 'in a row' : 'flat'})`, t => {
+      const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+      receive({ type: 'hello', pages: [{ address: 'selected' }] });
+      const rows = (names, selected) => {
+        const children = [];
+        names.forEach(name => {
+          const parts = [{ type: 'text', props: { content: name } }].concat(name === selected ? [{ type: 'button', props: { label: 'Delete' } }] : []);
+          if (!nested) parts.forEach(part => children.push({ ...part, cid: `root/${part.type}:${children.length}`, children: [] }));
+          else {
+            const cid = `root/stack:${children.length}`;
+            children.push({ type: 'stack', cid, props: {}, children: parts.map((part, index) => ({ ...part, cid: `${cid}/${part.type}:${index}`, children: [] })) });
+          }
+        });
+        return children;
+      };
+      const bindings = tree => Object.fromEntries(JSON.stringify(tree).match(/root[^"]*button:\d+/g).map(cid => [cid, ['activate']]));
+      const render = (generation, names, selected) => {
+        const children = rows(names, selected);
+        receive({ type: 'render', page: 'selected', generation, bindings: bindings(children), tree: { type: 'page', cid: 'root', props: {}, children } });
+      };
+      render(1, ['A', 'B', 'C'], 'A');
+      dom.window.document.querySelector('button').click();
+      const click = sent.at(-1);
+      render(2, laterNames, laterSelected);
+      receive({ type: 'refusal', reason: 'stale_generation', page: 'selected', cid: click.cid, event: 'activate', request: click.request });
+      render(2, laterNames, laterSelected);
+      assert.deepEqual(sent.filter(message => message.event === 'activate' && message.request !== click.request), [], "B's Delete never gets A's click");
+      assert.equal(dom.window.document.querySelectorAll('.notification').length, 1, 'the dropped click is reported');
+    });
+  }
+}
+
+test('a stale click is retried on its button when a disabled look-alike is appended after it', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'profile' }] });
+  const render = (generation, appended) => receive({ type: 'render', page: 'profile', generation,
+    bindings: { 'root/button:1': ['activate'], 'root/button:2': ['activate'] },
+    tree: { type: 'page', cid: 'root', props: {}, children: [
+      { type: 'text', cid: 'root/text:0', props: { content: 'Profile' } },
+      { type: 'button', cid: 'root/button:1', props: { label: 'Save' }, children: [] }
+    ].concat(appended ? [{ type: 'button', cid: 'root/button:2', props: { label: 'Save', disabled: true }, children: [] }] : []) } });
+  render(1, false);
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  render(2, true);
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'profile', cid: click.cid, event: 'activate', request: click.request });
+  render(2, true);
+  const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+  assert.deepEqual(retries.map(message => message.cid), ['root/button:1']);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+});
+
 test('a sent checkbox follows its control when a redraw moves its ID, and never ticks the control that took it', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'boxes' }] });

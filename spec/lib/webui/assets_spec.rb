@@ -20,7 +20,7 @@ RSpec.describe 'WebUI browser assets' do
     expect(html).not_to match(/\son[a-z]+\s*=/i)
   end
 
-  it 'leaves the same viewer-held properties out of control identities as the server' do
+  it 'leaves the same viewer-held properties out of content digests as the server' do
     app = File.read(File.join(assets_dir, 'app.js'))
     listed = app[/const VIEWER_PROPERTIES = new Set\(\[([^\]]*)\]\)/m, 1].to_s.scan(/"([a-z_]+)"/).flatten
     expect(listed.sort).to eq(Lich::WebUI::ViewerStore::VIEWER_PROPERTIES.map(&:to_s).sort)

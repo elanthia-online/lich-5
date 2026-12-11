@@ -3,10 +3,10 @@
 require_relative '../../spec_helper'
 require_relative '../../../lib/webui/viewer_store'
 
-# Control identities decide which control a stale event, a viewer value or a
+# Aligning two trees decides which control a stale event, a viewer value or a
 # draft belongs to after a redraw. These specs generate random unkeyed and keyed
 # layouts, apply random edits while tracking which node is which, and check
-# that an identity never leads to a control that merely took another's ID.
+# that the alignment never leads to a control that merely took another's ID.
 # A generated node; +tag+ is its true identity across edits and never enters a tree.
 WebUIIdentitySpecNode = Struct.new(:tag, :type, :label, :content, :key, :children)
 
@@ -84,25 +84,35 @@ RSpec.describe Lich::WebUI::ViewerStore do
     [component.type, component.props.except(*described_class::VIEWER_PROPERTIES), component.children.map { |child| content(child) }]
   end
 
-  # What surrounds +cid+ at each level of its path, exactly: the content of the
-  # earlier unkeyed siblings, and the step's own content and key.
-  def visible_prefix(tree, cid)
-    path = [tree]
-    path << path.last.children.find { |child| cid == child.cid || cid.start_with?("#{child.cid}/") } until path.last.nil? || path.last.cid == cid
-    return if path.last.nil?
-
-    path.each_cons(2).map do |parent, step|
-      before = parent.children.take_while { |child| !child.equal?(step) }.select { |child| child.props[:key].nil? }
-      [before.map { |child| content(child) }, content(step), step.props[:key]]
-    end
-  end
-
   def copy(node)
     WebUIIdentitySpecNode.new(node.tag, node.type, node.label, node.content, node.key, node.children.map { |child| copy(child) })
   end
 
+  # The components from the page down to +cid+.
+  def path(tree, cid)
+    found = [tree]
+    found << found.last.children.find { |child| cid == child.cid || cid.start_with?("#{child.cid}/") } until found.last.cid == cid
+    found
+  end
+
+  # Checks one wrong landing: at the first level where the two paths part, the
+  # earlier component and the one it led to must not be told apart by content
+  # while one of them is still there unchanged (the earlier one where it is
+  # now, or the later one where it was).
+  def check_landing(seed, cid, target, trees, tags)
+    (old_tree, new_tree), (old_tags, new_tags) = trees, tags
+    old_cids, new_cids = old_tags.invert, new_tags.invert
+    source, landed = path(old_tree, cid).zip(path(new_tree, target)).find { |was, now| old_tags[was.cid] != new_tags[now.cid] }
+    return if content(source) == content(landed)
+
+    still = new_cids[old_tags[source.cid]] && content(new_tree.find(new_cids[old_tags[source.cid]])) == content(source)
+    expect(still).to be_falsey, "seed #{seed}: #{cid} led to #{target} while it is still at #{new_cids[old_tags[source.cid]]}"
+    before = old_cids[new_tags[landed.cid]] && content(old_tree.find(old_cids[new_tags[landed.cid]])) == content(landed)
+    expect(before).to be_falsey, "seed #{seed}: #{cid} led to #{target}, which was already #{old_cids[new_tags[landed.cid]]}"
+  end
+
   it 'never leads a control to one that was told apart from it before and still is' do
-    checked = located = moved = kept = 0
+    checked = located = moved = refused = 0
     1500.times do |seed|
       random = Random.new(seed)
       tags = (1..).each
@@ -114,80 +124,123 @@ RSpec.describe Lich::WebUI::ViewerStore do
       new_tree, new_tags = build(changed)
       before = identities(old_tree)
       after = identities(new_tree)
-      old_cids = old_tags.invert
-      new_cids = new_tags.invert
+      loose = after.locator(before)
+      strict = after.locator(before, strict: true)
 
-      old_tags.each do |cid, tag|
+      old_tags.each_key do |cid|
         checked += 1
-        target = after.locate(before, cid)
-        kept += 1 if target == cid && before[cid].nil?
+        target = loose.call(cid)
+        exact = strict.call(cid)
+        # Strict follows a subset of what loose follows, to the same place.
+        expect(exact).to be_nil.or(eq(target)), "seed #{seed}: strict #{cid} -> #{exact}, loose -> #{target.inspect}"
+        refused += 1 if target && exact.nil?
         next unless target
 
         located += 1
         moved += 1 if target != cid
-        found = new_tags[target]
-        next if found == tag
-
-        if before[cid] && after[target] == before[cid]
-          # Found by identity: acceptable only when the node there was not told
-          # apart from this one before and still is, i.e. its own identity
-          # changed, and the control acted on is not still told apart elsewhere.
-          expect(before[old_cids[found]]).not_to eq(after[target]), "seed #{seed}: #{cid} led to pre-existing #{target}"
-          expect(new_cids[tag] && after[new_cids[tag]]).not_to eq(before[cid]), "seed #{seed}: #{cid} still present"
-        else
-          # A look-alike kept its ID: it had no identity, everything before it and
-          # its own content at every level must be visibly the same, and the node
-          # there must not be another control the earlier tree could tell apart.
-          expect(before[cid]).to be_nil, "seed #{seed}: identified #{cid} fell back to its position"
-          expect(target).to eq(cid)
-          expect(visible_prefix(new_tree, cid)).to eq(visible_prefix(old_tree, cid)), "seed #{seed}: #{cid} kept its ID after a change before it"
-          expect(old_cids[found] && before[old_cids[found]]).to be_nil, "seed #{seed}: #{cid} kept its ID onto identifiable #{old_cids[found]}"
-        end
+        check_landing(seed, cid, target, [old_tree, new_tree], [old_tags, new_tags]) unless new_tags[target] == old_tags[cid]
       end
     end
     # The run must reach the interesting cases, not only trivial ones.
     expect(checked).to be > 10_000
     expect(located).to be > checked / 2
     expect(moved).to be > 1000
-    expect(kept).to be > 500
+    expect(refused).to be > 100
+  end
+
+  it 'agrees with an exhaustive search of every longest alignment on small sequences' do
+    alignment = described_class::SiblingAlignment
+    # Every longest common subsequence of a and b, as lists of [i, j] pairs.
+    all_longest = lambda do |a, b|
+      table = Array.new(a.length + 1) { Array.new(b.length + 1, 0) }
+      (a.length - 1).downto(0) { |i| (b.length - 1).downto(0) { |j| table[i][j] = a[i] == b[j] ? table[i + 1][j + 1] + 1 : [table[i + 1][j], table[i][j + 1]].max } }
+      walk = lambda do |i, j|
+        return [[]] if i == a.length || j == b.length || table[i][j].zero?
+
+        found = []
+        found.concat(walk.call(i + 1, j + 1).map { |rest| [[i, j], *rest] }) if a[i] == b[j] && table[i][j] == table[i + 1][j + 1] + 1
+        found.concat(walk.call(i + 1, j)) if table[i + 1][j] == table[i][j]
+        found.concat(walk.call(i, j + 1)) if table[i][j + 1] == table[i][j]
+        found.uniq
+      end
+      walk.call(0, 0)
+    end
+    random = Random.new(7)
+    3000.times do
+      a = Array.new(random.rand(7)) { random.rand(3) }
+      b = Array.new(random.rand(7)) { random.rand(3) }
+      followed, old_used, new_used = alignment.longest_matches(a, b)
+      options = all_longest.call(a, b)
+      a.each_index do |i|
+        partners = options.map { |option| option.find { |pair| pair[0] == i }&.last }.uniq
+        expect(followed[i]).to eq(partners.length == 1 ? partners.first : nil), "#{a} #{b} at #{i}: #{partners}"
+        expect(old_used[i]).to eq(partners.any?), "#{a} #{b} at #{i}"
+      end
+      b.each_index { |j| expect(new_used[j]).to eq(options.any? { |option| option.any? { |pair| pair[1] == j } }), "#{a} #{b} new #{j}" }
+    end
+  end
+
+  it 'gives the same answer in a narrow band as over the whole table, on long sequences' do
+    alignment = described_class::SiblingAlignment
+    random = Random.new(11)
+    widened = 0
+    800.times do
+      a = Array.new(20 + random.rand(60)) { random.rand(4) }
+      b = a.dup
+      (random.rand(2).zero? ? 1 + random.rand(4) : 10 + random.rand(40)).times do
+        random.rand(2).zero? ? b.insert(random.rand(b.length + 1), random.rand(4)) : b.delete_at(random.rand([b.length, 1].max))
+      end
+      widened += 1 if alignment.banded(a, b, [8, (a.length - b.length).abs].max).nil?
+      expect(alignment.longest_matches(a, b)).to eq(alignment.banded(a, b, a.length + b.length)), "#{a} #{b}"
+    end
+    expect(widened).to be > 100
+  end
+
+  it 'pairs nothing by position in a stretch that holds an element some longest alignment matches' do
+    alignment = described_class::SiblingAlignment
+    # [A, Delete, A] -> [Delete, A, A]: which A stayed is ambiguous, so the
+    # stretch is too, and a rotation must not be read as an edit in place.
+    expect(alignment.map([1, 0, 1], [0, 1, 1])).to eq([nil, nil, nil])
+    expect(alignment.map([2, 2, 0], [1, 2, 0])).to eq([nil, nil, 2])
+    # A stretch of changed elements only is paired by position.
+    expect(alignment.map([5, 1, 6], [5, 2, 6])).to eq([0, 1, 2])
+  end
+
+  it 'gives up past its cell limit instead of guessing' do
+    stub_const("#{described_class}::SiblingAlignment::CELL_LIMIT", 100)
+    earlier = Array.new(60) { |index| index }
+    expect(described_class::SiblingAlignment.map(earlier, earlier.reverse)).to all(be_nil)
+    expect(described_class::SiblingAlignment.map(earlier, earlier)).to eq(earlier)
   end
 
   def node(type, cid, children = [], **props)
     Lich::WebUI::Component.new(type: type, cid: cid, props: props, children: children)
   end
 
+  def row(cid, *parts)
+    node(:stack, cid, parts.each_with_index.map { |(type, value), index| node(type, "#{cid}/#{type}:#{index}", **(type == :text ? { content: value } : { label: value })) })
+  end
+
+  def page(*children) = node(:page, 'page:p', children)
+
   # page > stack > rows of a text and a Remove; +above+ adds a status line first.
   def nested(names, above: false)
-    rows = names.each_with_index.map do |name, index|
-      row = "page:p/stack:0/stack:#{index}"
-      node(:stack, row, [node(:text, "#{row}/text:0", content: name), node(:button, "#{row}/button:1", label: 'Remove')])
-    end
-    children = (above ? [node(:text, 'page:p/text:0', content: 'Saved')] : []) + [node(:stack, "page:p/stack:#{above ? 1 : 0}", rows.map { |row| rebase(row, above) })]
-    node(:page, 'page:p', children)
+    holder = "page:p/stack:#{above ? 1 : 0}"
+    rows = names.each_with_index.map { |name, index| row("#{holder}/stack:#{index}", [:text, name], [:button, 'Remove']) }
+    page(*(above ? [node(:text, 'page:p/text:0', content: 'Saved')] : []), node(:stack, holder, rows))
   end
 
-  def rebase(component, above)
-    return component unless above
-
-    cid = component.cid.sub('page:p/stack:0', 'page:p/stack:1')
-    node(component.type, cid, component.children.map { |child| rebase(child, above) }, **component.props)
-  end
-
-  it 'tells rows with different text apart below a container, and follows them when the container moves' do
+  it 'follows rows with different text below a container when the container moves' do
     before = identities(nested(%w[x y]))
-    expect(before.by_cid.values).to all(be_truthy)
     after = identities(nested(%w[x y], above: true))
-    expect(after.locate(before, 'page:p/stack:0/stack:0/button:1')).to eq('page:p/stack:1/stack:0/button:1')
-    expect(after.locate(before, 'page:p/stack:0/stack:1/button:1')).to eq('page:p/stack:1/stack:1/button:1')
+    expect(after.locate(before, 'page:p/stack:0/stack:0/button:1', strict: true)).to eq('page:p/stack:1/stack:0/button:1')
+    expect(after.locate(before, 'page:p/stack:0/stack:1/button:1', strict: true)).to eq('page:p/stack:1/stack:1/button:1')
   end
 
-  it 'keeps identities in a nested form when a status line in the same container changes' do
+  it 'keeps a nested form when a status line in the same container changes' do
     form = lambda do |status|
-      rows = %w[x y].each_with_index.map do |name, index|
-        row = "page:p/stack:0/stack:#{index + 1}"
-        node(:stack, row, [node(:text, "#{row}/text:0", content: name), node(:text_input, "#{row}/text_input:1", label: 'Count')])
-      end
-      node(:page, 'page:p', [node(:stack, 'page:p/stack:0', [node(:text, 'page:p/stack:0/text:0', content: status)] + rows)])
+      rows = %w[x y].each_with_index.map { |name, index| row("page:p/stack:0/stack:#{index + 1}", [:text, name], [:text_input, 'Count']) }
+      page(node(:stack, 'page:p/stack:0', [node(:text, 'page:p/stack:0/text:0', content: status), *rows]))
     end
     before = identities(form.call('Updated 1'))
     after = identities(form.call('Updated 2'))
@@ -195,43 +248,68 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(after.locate(before, 'page:p/stack:0/stack:2/text_input:1')).to eq('page:p/stack:0/stack:2/text_input:1')
   end
 
-  it 'never lets an identified control fall back to its position onto a new row' do
-    row = ->(cid, name) { node(:stack, cid, [node(:button, "#{cid}/button:0", label: 'Remove'), node(:text, "#{cid}/text:1", content: name)]) }
-    before = identities(node(:page, 'page:p', [row.call('page:p/stack:0', 'X')]))
-    after = identities(node(:page, 'page:p', [row.call('page:p/stack:0', 'Y'), row.call('page:p/stack:1', 'X')]))
-    # X now has a look-alike, so its earlier identity is gone: refused, never Y's.
-    expect(after.locate(before, 'page:p/stack:0/button:0')).to be_nil
+  it 'follows a row into its new place when a different row is inserted before it' do
+    before = identities(page(row('page:p/stack:0', [:button, 'Remove'], [:text, 'X'])))
+    after = identities(page(row('page:p/stack:0', [:button, 'Remove'], [:text, 'Y']), row('page:p/stack:1', [:button, 'Remove'], [:text, 'X'])))
+    expect(after.locate(before, 'page:p/stack:0/button:0', strict: true)).to eq('page:p/stack:1/button:0')
   end
 
   it 'refuses the place of a removed look-alike to a different row appended after it' do
-    row = ->(cid, name) { node(:stack, cid, [node(:button, "#{cid}/button:0", label: 'Remove'), node(:text, "#{cid}/text:1", content: name)]) }
-    before = identities(node(:page, 'page:p', [row.call('page:p/stack:0', 'A'), row.call('page:p/stack:1', 'A')]))
-    after = identities(node(:page, 'page:p', [row.call('page:p/stack:0', 'A'), row.call('page:p/stack:1', 'B')]))
+    before = identities(page(row('page:p/stack:0', [:button, 'Remove'], [:text, 'A']), row('page:p/stack:1', [:button, 'Remove'], [:text, 'A'])))
+    after = identities(page(row('page:p/stack:0', [:button, 'Remove'], [:text, 'A']), row('page:p/stack:1', [:button, 'Remove'], [:text, 'B'])))
     expect(after.locate(before, 'page:p/stack:1/button:0')).to be_nil
   end
 
-  it 'tells rows apart by any visible property, such as long text in fragments' do
-    row = ->(cid, text) { node(:stack, cid, [node(:text, "#{cid}/text:0", content: '', fragments: [text]), node(:button, "#{cid}/button:1", label: 'Remove')]) }
-    before = identities(node(:page, 'page:p', [row.call('page:p/stack:0', 'A'), row.call('page:p/stack:1', 'B')]))
-    after = identities(node(:page, 'page:p', [row.call('page:p/stack:0', 'B'), row.call('page:p/stack:1', 'A')]))
-    expect(after.locate(before, 'page:p/stack:0/button:1')).to eq('page:p/stack:1/button:1')
+  it 'refuses rows that trade places, since nothing says which one stayed (lists that reorder take keys)' do
+    before = identities(page(row('page:p/stack:0', [:text, 'A'], [:button, 'Remove']), row('page:p/stack:1', [:text, 'B'], [:button, 'Remove'])))
+    after = identities(page(row('page:p/stack:0', [:text, 'B'], [:button, 'Remove']), row('page:p/stack:1', [:text, 'A'], [:button, 'Remove'])))
+    expect(after.locate(before, 'page:p/stack:0/button:1')).to be_nil
+    expect(after.locate(before, 'page:p/stack:1/button:1')).to be_nil
   end
 
   it 'keeps a keyed control when only its label changes' do
-    before = identities(node(:page, 'page:p', [node(:text_input, 'page:p/search', key: 'search', label: 'Search 4 items')]))
-    after = identities(node(:page, 'page:p', [node(:text_input, 'page:p/search', key: 'search', label: 'Search 5 items')]))
+    before = identities(page(node(:text_input, 'page:p/search', key: 'search', label: 'Search 4 items')))
+    after = identities(page(node(:text_input, 'page:p/search', key: 'search', label: 'Search 5 items')))
     expect(after.locate(before, 'page:p/search')).to eq('page:p/search')
   end
 
-  it 'gives every identity to at most one component of a tree' do
-    200.times do |seed|
-      random = Random.new(seed)
-      tags = (1..).each
-      root = WebUIIdentitySpecNode.new(tags.next, :page, nil, nil, nil, Array.new(1 + random.rand(6)) { subtree(random, tags, 3) })
-      keyed!(random, root) if seed.even?
-      tree, = build(root)
-      found = identities(tree).by_cid.values.compact
-      expect(found.uniq.length).to eq(found.length), "seed #{seed}"
+  # Flat rows of a text and, on the selected row only, a Delete. A per-row
+  # action takes its row from the line before it, so it must never move to
+  # another row's line.
+  def flat(names, selected)
+    children = []
+    names.each do |name|
+      children << node(:text, "page:p/text:#{children.length}", content: name)
+      children << node(:button, "page:p/button:#{children.length}", label: 'Delete') if name == selected
     end
+    page(*children)
+  end
+
+  {
+    'the selection moves to the next row'               => [%w[A B C], 'A', %w[A B C], 'B'],
+    'the first row is deleted and the next selected'    => [%w[A B C], 'A', %w[B C], 'B'],
+    'the last row is deleted and the previous selected' => [%w[A B], 'B', %w[A], 'A'],
+  }.each do |change, (names, selected, later_names, later_selected)|
+    it "refuses a stale press on a per-row Delete when #{change}" do
+      before = identities(flat(names, selected))
+      after = identities(flat(later_names, later_selected))
+      delete = before.children_by_cid['page:p'].find { |cid| cid.include?('button') }
+      expect(after.locate(before, delete, strict: true)).to be_nil
+    end
+  end
+
+  it 'refuses a stale press on a Delete placed before its row text once that row is gone' do
+    before = identities(page(node(:button, 'page:p/button:0', label: 'Delete'), node(:text, 'page:p/text:1', content: 'A'), node(:text, 'page:p/text:2', content: 'B')))
+    after = identities(page(node(:button, 'page:p/button:0', label: 'Delete'), node(:text, 'page:p/text:1', content: 'B')))
+    expect(after.locate(before, 'page:p/button:0', strict: true)).to be_nil
+  end
+
+  it 'follows a press past a status line inserted or changed above it, and past a disabled look-alike appended after it' do
+    profile = ->(*extra, before: []) { page(*before, node(:text, "page:p/text:#{before.length}", content: 'Profile'), node(:button, "page:p/button:#{before.length + 1}", label: 'Save'), *extra) }
+    origin = identities(profile.call)
+    status = identities(profile.call(before: [node(:text, 'page:p/text:0', content: 'Saved')]))
+    disabled = identities(profile.call(node(:button, 'page:p/button:2', label: 'Save', disabled: true)))
+    expect(status.locate(origin, 'page:p/button:1', strict: true)).to eq('page:p/button:2')
+    expect(disabled.locate(origin, 'page:p/button:1', strict: true)).to eq('page:p/button:1')
   end
 end
