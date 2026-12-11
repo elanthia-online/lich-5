@@ -235,21 +235,21 @@ RSpec.describe Lich::DragonRealms::SlackBot, 'deadline-bounded request' do
 
     # The real send path: post builds its connection with Net::HTTP.new(host,
     # port), which takes the proxy from http_proxy. The worst case for the
-    # connect: the CONNECT reply comes just inside its share, then the TLS
-    # handshake stalls.
-    it 'keeps a CONNECT reply at the end of its share followed by a TLS hang within the budget of post' do
+    # connect: the CONNECT reply comes late in its share, then the TLS handshake
+    # stalls.
+    it 'keeps a CONNECT reply late in its share followed by a TLS hang within the budget of post' do
       allow(Lich).to receive(:log)
       stub_target_lookup('slack.com')
       budget = 3.0
       client_hello = Queue.new
-      # Answers the CONNECT inside its read share (CONNECT_SHARE_OF_BUDGET of
-      # the budget, split three ways through a proxy), then reads the
-      # ClientHello and never answers it. It answers at 0.6 of the share: at
-      # 0.8 s against a share under 0.9 s, a reply 0.1 s late turned the
-      # expected OpenTimeout into a ReadTimeout on a loaded runner.
-      read_share = budget * described_class::CONNECT_SHARE_OF_BUDGET / 3
+      # Answers the CONNECT at 0.54 s, 0.6 of its 0.9 s read share (90% of the
+      # budget, split three ways through a proxy), then reads the ClientHello
+      # and never answers it. A reply at 0.8 s turned the expected OpenTimeout
+      # into a ReadTimeout on a loaded runner. The delay is fixed rather than
+      # taken from the share, so a share cut below 0.54 s fails here; the
+      # share examples below pin its size.
       serve_proxy do |conn|
-        sleep(read_share * 0.6)
+        sleep 0.54
         conn.write("HTTP/1.1 200 Connection established\r\n\r\n")
         client_hello << conn.readpartial(65_536)
       end
