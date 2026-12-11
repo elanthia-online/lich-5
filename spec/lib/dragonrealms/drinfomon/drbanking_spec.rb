@@ -693,18 +693,16 @@ RSpec.describe Lich::DragonRealms::DRBanking do
 
     # Runs operation in a thread; once it signals that it holds the lock,
     # saves another script's settings from this thread.
-    # @return [Array(Boolean, Float)] what save_settings returned, seconds taken
+    # @return [Boolean] what save_settings returned
     def save_while_locked(locked, &operation)
       writer = Thread.new(&operation)
       locked.pop
-      started = monotonic
       saved = other.save_settings('otherscript', { 'n' => 1 }, 'DR:CharA')
-      elapsed = monotonic - started
       writer.join
-      [saved, elapsed]
+      saved
     end
 
-    it 'goes through promptly while DRBanking runs Ruby code inside its transaction' do
+    it 'goes through while DRBanking runs Ruby code inside its transaction' do
       seed_row('CharA', { 'Crossings' => 1 })
       locked = Queue.new
       allow(adapter).to receive(:save_settings!).and_wrap_original do |original, *args|
@@ -715,7 +713,7 @@ RSpec.describe Lich::DragonRealms::DRBanking do
         original.call(*args)
       end
 
-      saved, = save_while_locked(locked) { described_module.update_balance('Crossings', 7) }
+      saved = save_while_locked(locked) { described_module.update_balance('Crossings', 7) }
 
       # saved is the claim: a writer still waiting at the busy timeout gives
       # up, so a slow wait cannot pass. How long the wait took is the runner's.
@@ -804,7 +802,7 @@ RSpec.describe Lich::DragonRealms::DRBanking do
         original.call(*args)
       end
 
-      saved, = save_while_locked(locked) { described_module.all_accounts }
+      saved = save_while_locked(locked) { described_module.all_accounts }
 
       # saved is the claim: a writer still waiting at the busy timeout gives up.
       expect(saved).to be(true)
