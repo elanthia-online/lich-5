@@ -1129,6 +1129,35 @@ test('a click survives two renders landing back to back while it is in flight', 
   assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
 });
 
+for (const inserted of [false, true]) {
+  test(`a stale click ${inserted ? 'is dropped when a sibling inserted before it gave its ID to another button' : 'is retried when its unkeyed button keeps its place'}`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'actions' }] });
+    // Unkeyed components take positional IDs: a status line inserted above
+    // Delete and Save moves Save's old ID to Delete.
+    const buttons = shifted => (shifted ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat(
+      ['Delete', 'Save'].map((label, index) => ({ type: 'button', cid: `root/button:${index + (shifted ? 1 : 0)}`, props: { label }, children: [] })));
+    const render = (generation, shifted) => receive({ type: 'render', page: 'actions', generation,
+      bindings: { 'root/button:0': ['activate'], 'root/button:1': ['activate'], 'root/button:2': ['activate'] },
+      tree: { type: 'page', cid: 'root', props: { title: 'Actions' }, children: buttons(shifted) } });
+    render(1, false);
+    dom.window.document.querySelectorAll('button')[1].click();
+    const click = sent.at(-1);
+    assert.equal(click.cid, 'root/button:1');
+    render(2, inserted);
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: click.cid, event: 'activate', request: click.request });
+    render(2, inserted);
+    const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+    if (inserted) {
+      assert.deepEqual(retries, [], 'Delete now holds root/button:1 and must not receive the Save click');
+    } else {
+      assert.equal(retries.length, 1);
+      assert.equal(retries[0].cid, 'root/button:1');
+      assert.equal(retries[0].generation, 2);
+    }
+  });
+}
+
 function refusalFixture(t) {
   const result = fixture();
   t.after(() => result.dom.window.close());

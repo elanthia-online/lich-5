@@ -943,6 +943,66 @@ RSpec.describe Lich::WebUI::Runtime do
       expect(taken).to be_empty
     end
 
+    context 'when the stale ID may now name a different control' do
+      # Unkeyed components take positional IDs. A status line that appears above
+      # two buttons moves the second button's old ID to the first.
+      let(:shown) { { status: false, labels: %w[Delete Save] } }
+      let(:page) do
+        events = seen
+        state = shown
+        registry.register(Lich::WebUI::Page.new(owner: owner, id: 'shift', title: 'Shift') do
+          text(content: 'Saved') if state[:status]
+          state[:labels].each_with_index do |label, index|
+            button(label: label, on: { activate: ->(_event) { events << [label, index] } })
+          end
+        end)
+      end
+
+      # Attaches, then refreshes with or without the status line. Returns the
+      # address, the generation the browser still shows, and the second button's ID.
+      def attach_and_shift(status:)
+        address, render = attach(first_connection, page)
+        second = render.fetch('tree').fetch('children').last
+        shown[:status] = status
+        runtime.refresh(page)
+        [address, render['generation'], second['cid']]
+      end
+
+      it 'refuses a stale press whose ID a sibling inserted before it gave to another button' do
+        address, old, save = attach_and_shift(status: true)
+        expect(page.render.tree.find(save).props[:label]).to eq('Delete')
+
+        expect(event(address, old, save, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+        expect(first_connection.sent.reverse.find { |message| message['type'] == 'refusal' }).to include('reason' => 'stale_generation')
+      end
+
+      it 'refuses it when both buttons share a label, since the sibling before it changed' do
+        shown[:labels] = %w[Remove Remove]
+        address, old, second = attach_and_shift(status: true)
+        expect(event(address, old, second, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
+      it 'still applies a stale press when the unkeyed button kept its place' do
+        address, old, save = attach_and_shift(status: false)
+        expect(event(address, old, save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([['Save', 1]])
+      end
+
+      it 'refuses a stale press older than the generations it keeps identities for' do
+        address, render = attach(first_connection, page)
+        save = render.fetch('tree').fetch('children').last
+        Lich::WebUI::ViewerStore::REPLAY_IDENTITY_GENERATIONS.times { runtime.refresh(page) }
+        expect(event(address, render['generation'], save['cid'], 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+    end
+
     it 'checks a stale change against the current page, so a control disabled since is refused' do
       address, render = attach(first_connection, page)
       echo = render.fetch('tree').fetch('children').first
