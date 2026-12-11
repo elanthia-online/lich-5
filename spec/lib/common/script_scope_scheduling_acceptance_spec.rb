@@ -253,7 +253,9 @@ RSpec.describe 'scheduled repository, sail2 and gemstonev source acceptance' do
     # its 10 s re-enable takes 1 s here. The path is the claim, not the wait
     # (this example was the suite's slowest, at 10 s).
     scheduler = service.runtime.scheduler
+    intervals = []
     allow(scheduler).to receive(:schedule).and_wrap_original do |original, owner, interval_ms, **options, &work|
+      intervals << interval_ms
       original.call(owner, interval_ms / 10, **options, &work)
     end
     form = repository
@@ -268,6 +270,7 @@ RSpec.describe 'scheduled repository, sail2 and gemstonev source acceptance' do
     expect(@downloads.size).to eq(2)
     expect(@downloads.last).to eq([['repository', 'download zeta.lic --author=Zed --game=GS'], { force: true }])
     Timeout.timeout(5) { sleep 0.01 until form.instance_variable_get(:@download_timer).nil? }
+    expect(intervals.uniq).to eq([10_000]) # the script's own interval, before the speed-up
     expect(button.sensitive?).to be(true)
     expect(form.instance_variable_get(:@pending_link)).to be_nil
     button.send(:emit_handlers, :activate)
