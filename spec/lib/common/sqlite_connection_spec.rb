@@ -536,8 +536,9 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
   # Timeout delivered while it sleeps would unwind through SQLite and leave the
   # connection locked, so the next thread to use it would block forever with
   # the GVL held. Run in a child process so a regression hangs only the child.
-  # The holder commits 0.2 s after the interrupt, well inside the 5 s timeout;
-  # the interrupt must have ended the wait by then.
+  # The holder commits once the interrupted thread has ended, or after 1 s,
+  # well inside the 5 s timeout; the interrupt must have ended the wait while
+  # the lock was still held.
   describe 'interrupting a thread that is waiting for the lock' do
     let(:harness) do
       <<~'RUBY'
@@ -592,7 +593,9 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         # Use every pooled connection, including the interrupted one.
         writers = (2..5).map { |n| Thread.new { db[:rows].insert(n: n) } }
         writers.each(&:join)
-        # Well under the 5 s busy timeout a missed interrupt would wait out.
+        # ended_while_locked is what catches a missed interrupt: the holder
+        # commits after at most 1.2 s, and the waiter then writes. elapsed
+        # catches a waiter still stuck after COMMIT, as a lock left held is.
         puts outcome, ended_while_locked, (elapsed < 3.0), db[:rows].select_order_map(:n).inspect
       RUBY
     end
@@ -829,24 +832,27 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
     end
 
     it 'gives a writer queued behind four waiting connections its own lock wait instead of a pool timeout' do
-      # A 1.2 s busy timeout keeps the shape of the 5 s default (pool timeout
-      # three busy timeouts) in 1.8 s instead of 5.6 s. COMMIT at 1.8 s keeps
-      # 0.6 s on both sides: after the first four writers give up (1.2 s) and
-      # before the queued writers that took their connections do (2.4 s).
-      allow(Lich).to receive(:sqlite_busy_timeout_ms).and_return(1200)
+      # A 1.5 s busy timeout keeps the shape of the 5 s default (pool timeout
+      # three busy timeouts) in about 1.5 s. COMMIT comes once the four
+      # writers holding connections have given up and handed them to queued
+      # writers, each of which has then just begun its own 1.5 s lock wait:
+      # no fixed sleep has to land between the two give-ups.
+      allow(Lich).to receive(:sqlite_busy_timeout_ms).and_return(1500)
       db = open_db
       holder = hold_write_lock
       threads = concurrent_writers(db, 10)
-      # Past the busy timeout: the four writers holding connections give up
-      # and hand them to queued writers, which must still be waiting for them.
-      sleep 1.8
+      deadline = monotonic + 10
+      sleep 0.01 until threads.count { |t| !t.alive? } >= 4 || monotonic > deadline
+      gave_up = threads.reject(&:alive?)
       holder.execute('COMMIT')
       outcomes = threads.map { |t| t.value.first }
 
+      # The four that held connections waited out the lock; every queued
+      # writer then got a connection and a lock wait of its own, and wrote.
       expect(outcomes).not_to include(Sequel::PoolTimeout)
-      expect(outcomes - [:ok]).to all(eq(Sequel::DatabaseError))
-      expect(outcomes.count(:ok)).to be >= 6
-      expect(db[:rows].count).to eq(1 + outcomes.count(:ok))
+      expect(gave_up.map { |t| t.value.first }).to eq([Sequel::DatabaseError] * 4)
+      expect(outcomes.count(:ok)).to eq(6)
+      expect(db[:rows].count).to eq(7)
     end
 
     # Boundary: a lock held past every waiter's budget. Each writer fails, and
