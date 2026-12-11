@@ -266,7 +266,7 @@ module Lich
 
             parent = earlier.parent_by_cid[cid]
             target = parent && walk.call(parent)
-            found[cid] = target && step(earlier, parent, target, cid, alignment(earlier, parent, target, alignments, budget))
+            found[cid] = target && step(earlier, parent, target, cid, alignment(earlier, parent, target, alignments, budget, strict))
           end
           lambda do |cid|
             target = walk.call(cid)
@@ -279,9 +279,13 @@ module Lich
         # The sibling alignment between +parent+'s children in +earlier+ and
         # +target+'s here, computed once per pair. A keyed sibling is found by
         # its key alone, wherever it moved, and never takes part in aligning the
-        # unkeyed ones: a component whose key changed is a new one.
+        # unkeyed ones: a component whose key changed is a new one. Pairing a
+        # changed sibling by its kind in an uneven stretch serves values only:
+        # for a stale event (+strict+) a row edited and a row replaced look the
+        # same, and running a click on the replacement is worse than refusing.
+        # The memo belongs to one locator, which has one +strict+.
         # @return [Array<Integer, nil>]
-        def alignment(earlier, parent, target, alignments, budget)
+        def alignment(earlier, parent, target, alignments, budget, strict)
           alignments[[parent, target]] ||= begin
             olds = earlier.children_by_cid[parent]
             news = children_by_cid[target]
@@ -289,7 +293,7 @@ module Lich
             new_free = news.each_index.reject { |index| keyed_by_cid[news[index]] }
             kinds = [old_free.map { |index| earlier.sign_by_cid[olds[index]].hash }, new_free.map { |index| sign_by_cid[news[index]].hash }]
             unkeyed = SiblingAlignment.map(old_free.map { |index| earlier.step_by_cid[olds[index]] },
-                                           new_free.map { |index| step_by_cid[news[index]] }, budget, kinds)
+                                           new_free.map { |index| step_by_cid[news[index]] }, budget, strict ? nil : kinds)
             by_key = news.each_index.select { |index| keyed_by_cid[news[index]] }.to_h { |index| [step_by_cid[news[index]], index] }
             map = olds.map { |old| by_key[earlier.step_by_cid[old]] if earlier.keyed_by_cid[old] }
             old_free.each_with_index { |index, at| map[index] = unkeyed[at] && new_free[unkeyed[at]] }

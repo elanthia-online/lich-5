@@ -1611,6 +1611,29 @@ RSpec.describe Lich::WebUI::Runtime do
         expect(taken).to be_empty
       end
 
+      # The fourth review's case: a row's content changing in the same render
+      # that inserts a status line looks like a row replaced, so a stale click
+      # is refused rather than run on the replacement.
+      { 'a row of two' => [%w[A B], %w[X B]], 'a single panel' => [%w[A], %w[X]] }.each do |shape, (from, to)|
+        it "refuses a stale press when #{shape} is replaced while a status line appears" do
+          pressed = seen
+          state = { names: from, saved: false }
+          rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: "replaced-#{from.length}", title: 'Replaced') do
+            text(content: 'Saved') if state[:saved]
+            state[:names].each { |name| stack { text(content: name); button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } }
+          end)
+          address, render = attach(first_connection, rows)
+          a_delete = rows.render.tree.children.first.children.last.cid
+          state[:names] = to
+          state[:saved] = true
+          runtime.refresh(rows)
+
+          expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:refused)
+          drain
+          expect(taken).to be_empty
+        end
+      end
+
       it 'applies a stale press when a status line after the button is removed' do
         pressed = seen
         state = { saved: true }

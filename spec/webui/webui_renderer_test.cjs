@@ -1308,6 +1308,28 @@ for (const [change, laterNames, keyed, expected] of [['a keyed list swaps', ['b'
   });
 }
 
+test('a stale click is not retried when its panel is replaced while a status line appears', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'panel' }] });
+  const render = (generation, saved, name) => {
+    const cid = `root/stack:${saved ? 1 : 0}`;
+    receive({ type: 'render', page: 'panel', generation, bindings: { [`${cid}/button:1`]: ['activate'] },
+      tree: { type: 'page', cid: 'root', props: {}, children: (saved ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' }, children: [] }] : []).concat([
+        { type: 'stack', cid, props: {}, children: [
+          { type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] },
+          { type: 'button', cid: `${cid}/button:1`, props: { label: 'Delete' }, children: [] }
+        ] }]) } });
+  };
+  render(1, false, 'A');
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  render(2, true, 'X');
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'panel', cid: click.cid, event: 'activate', request: click.request });
+  render(2, true, 'X');
+  assert.deepEqual(sent.filter(message => message.event === 'activate' && message.request !== click.request), [], "X's Delete never gets A's click");
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 1);
+});
+
 test('a stale click is retried on its button when a disabled look-alike is appended after it', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'profile' }] });
@@ -1992,6 +2014,37 @@ for (const opening of ['client', 'server']) {
     assert.equal(document.activeElement, trigger('inner'));
     assert.equal(trigger('inner').getAttribute('aria-expanded'), 'false');
     assert.equal(trigger('outer').getAttribute('aria-expanded'), 'true');
+  });
+}
+
+// A focused menu entry follows strictly, like a retry: when the line before
+// it vanished and another line of its kind moved up, the entry may now belong
+// to another row, so focus goes to the menu rather than to an entry the next
+// Enter would press.
+for (const withClose of [true, false]) {
+  test(`a focused menu entry is not kept when its row's line vanished (${withClose ? 'with' : 'without'} another entry)`, t => {
+    const { dom, receive, sent } = fixture();
+    t.after(() => dom.window.close());
+    const { document } = dom.window;
+    receive({ type: 'hello', pages: [{ address: 'menu-rows' }] });
+    const render = (generation, names) => receive({ type: 'render', page: 'menu-rows', generation,
+      bindings: { menu: ['dismiss'], close: ['activate'], [`menu/button:${names.length + 1}`]: ['activate'] }, submissions: {},
+      tree: { type: 'page', cid: 'root', props: {}, children: [
+        { type: 'group', cid: 'menu', props: { menu: 'context', key: 'actions', open: true }, children: [
+          ...(withClose ? [{ type: 'button', cid: 'close', props: { label: 'Close', key: 'close' } }] : []),
+          ...names.map((name, index) => ({ type: 'text', cid: `menu/text:${index + 1}`, props: { content: name } })),
+          { type: 'button', cid: `menu/button:${names.length + 1}`, props: { label: 'Delete' } }
+        ] }
+      ] } });
+    render(1, ['A', 'B']);
+    const del = document.querySelector('[data-cid="menu/button:3"]');
+    del.focus();
+    assert.equal(document.activeElement, del);
+    render(2, ['A']);
+    const now = document.querySelector('[data-cid="menu/button:2"]');
+    assert.notEqual(document.activeElement, now, "focus must not sit on the Delete that is now A's");
+    assert.equal(document.activeElement?.tagName === 'BUTTON', false);
+    assert.equal(sent.filter(message => message.type === 'event').length, 0);
   });
 }
 
