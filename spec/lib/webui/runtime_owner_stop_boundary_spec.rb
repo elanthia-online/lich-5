@@ -143,12 +143,13 @@ RSpec.describe 'WebUI runtime owner-stop boundaries' do
 
     terminating = Thread.new { runtime.terminate_owner(owner) }
     # Release the running callback only once termination has discarded the
-    # queued one: Dispatcher#shutdown_owner clears the queue, then joins the
-    # busy worker, and that join is the first place the thread sleeps here.
-    # A fixed 50 ms let a slow runner release it first.
+    # queued one: Dispatcher#shutdown_owner cancels each queued event, which
+    # consumes the queued submission, before it joins the busy worker. A
+    # fixed 50 ms let a slow runner release it first.
+    queued = snapshots.first
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
-    sleep 0.005 until terminating.status == 'sleep' || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-    expect(terminating.status).to eq('sleep')
+    sleep 0.005 until queued[queued.cids.first].consumed? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+    expect(queued[queued.cids.first]).to be_consumed
     release << true
     expect(terminating.value).to eq([page])
     expect(ran).to be_empty
