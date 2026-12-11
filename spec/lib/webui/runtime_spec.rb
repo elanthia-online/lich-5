@@ -1046,6 +1046,104 @@ RSpec.describe Lich::WebUI::Runtime do
       expect(viewers.property(viewers.attachments_for(editor).first, field, :value)).to eq('note for B')
     end
 
+    # The second review of this layer: keyed rows keep their values when the
+    # list reorders, a moved unkeyed row's value never goes to the row that
+    # took its place, and a parked value never crosses into another key.
+    def picks_page(id, state, keyed:)
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: id, title: id) do
+        state[:names].each { |name| stack(key: (name if keyed)) { text(content: name); checkbox(label: 'Pick', checked: false, on: { change: ->(_event) {} }) } }
+      end)
+    end
+
+    def pick_of(page, name) = page.render.tree.children.find { |row| row.children.first.props[:content] == name }.children.last
+    def ticked?(page, name) = viewers.property(viewers.attachments_for(page).first, pick_of(page, name), :checked)
+
+    { 'swap' => [%w[a b], %w[b a]], 'rotation' => [%w[a b c], %w[b c a]] }.each do |change, (from, to)|
+      it "keeps an unsent tick on a keyed row across a #{change} of the list" do
+        state = { names: from }
+        picks = picks_page("picks-#{change}", state, keyed: true)
+        address, render = attach(first_connection, picks)
+        change(address, render, pick_of(picks, 'a').cid, true, 5)
+        state[:names] = to
+        runtime.refresh(picks)
+        expect(ticked?(picks, 'a')).to be(true)
+        expect(to.reject { |name| name == 'a' }.map { |name| ticked?(picks, name) }).to all(be(false))
+      end
+    end
+
+    it "never gives a moved unkeyed row's tick to the row that took its old place" do
+      state = { names: %w[A B C] }
+      picks = picks_page('picks-moved', state, keyed: false)
+      address, render = attach(first_connection, picks)
+      change(address, render, pick_of(picks, 'A').cid, true, 5)
+      state[:names] = %w[X B C A]
+      runtime.refresh(picks)
+      expect(ticked?(picks, 'X')).to be(false)
+    end
+
+    it "never gives a keyed panel's parked tick to a panel with another key" do
+      state = { current: 'A' }
+      panel = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'panel', title: 'Panel') do
+        text(content: 'Details')
+        stack(key: state[:current]) { checkbox(label: 'Confirm', checked: false, on: { change: ->(_event) {} }) } if state[:current]
+      end)
+      address, render = attach(first_connection, panel)
+      change(address, render, panel.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      state[:current] = nil
+      runtime.refresh(panel)
+      state[:current] = 'B'
+      runtime.refresh(panel)
+      box = panel.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(panel).first, box, :checked)).to be(false)
+      # Panel A back with its own key: its own tick returns.
+      state[:current] = nil
+      runtime.refresh(panel)
+      state[:current] = 'A'
+      runtime.refresh(panel)
+      box = panel.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(panel).first, box, :checked)).to be(true)
+    end
+
+    it 'keeps typed text when a banner appears above its form while a line in the form changes' do
+      state = { banner: false, count: 1 }
+      form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'banner', title: 'Banner') do
+        text(content: 'Banner') if state[:banner]
+        stack do
+          text(content: "Updated #{state[:count]}")
+          text_input(label: 'Name', value: '', on: { change: ->(_event) {} })
+        end
+      end)
+      address, render = attach(first_connection, form)
+      change(address, render, form.render.tree.each.find { |node| node.type == :text_input }.cid, 'typed', 5)
+      state[:banner] = true
+      state[:count] = 2
+      runtime.refresh(form)
+      field = form.render.tree.each.find { |node| node.type == :text_input }
+      expect(viewers.property(viewers.attachments_for(form).first, field, :value)).to eq('typed')
+    end
+
+    it 'keeps a collapsed row collapsed when a hidden table is shown again' do
+      state = { shown: true }
+      tree = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'rows', title: 'Rows') do
+        text(content: 'Inventory')
+        if state[:shown]
+          table(columns: [{ key: 'name', label: 'Name' }], expanded: ['a'], on: { row_toggle: ->(_event) {} },
+                rows: [{ key: 'a', cells: { name: 'A' } }, { key: 'a1', parent: 'a', cells: { name: 'A1' } }, { key: 'b', cells: { name: 'B' } }])
+        end
+      end)
+      address, render = attach(first_connection, tree)
+      table = tree.render.tree.each.find { |node| node.type == :table }
+      runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: table.cid,
+                                       event: 'row_toggle', payload: { row: 'a', expanded: false }, request: 5)
+      drain
+      state[:shown] = false
+      runtime.refresh(tree)
+      state[:shown] = true
+      runtime.refresh(tree)
+      table = tree.render.tree.each.find { |node| node.type == :table }
+      expect(viewers.property(viewers.attachments_for(tree).first, table, :expanded)).to eq([])
+    end
+
     it "parks every property of a vanished table, not only the last, and gives them back when it is shown again" do
       shown_table = { on: true }
       inventory = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'inventory', title: 'Inventory') do
@@ -1474,6 +1572,43 @@ RSpec.describe Lich::WebUI::Runtime do
           drain
           expect(taken).to eq([[:delete, 'A'], [:delete, 'B']])
         end
+      end
+
+      # The third review's cases. A keyed list that reorders keeps its stale
+      # clicks on their own row; an unkeyed row that moved is refused rather
+      # than run on the row that took its old place.
+      { 'swap' => [%w[a b], %w[b a]], 'rotation' => [%w[a b c], %w[b c a]] }.each do |change, (from, to)|
+        it "applies a stale press on a keyed row after a #{change} of the list" do
+          pressed = seen
+          state = { names: from }
+          rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: "keyed-#{change}", title: 'Keyed') do
+            state[:names].each { |name| stack(key: name) { text(content: name); button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } }
+          end)
+          address, render = attach(first_connection, rows)
+          a_delete = rows.render.tree.children.first.children.last.cid
+          state[:names] = to
+          runtime.refresh(rows)
+
+          expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:queued)
+          drain
+          expect(taken).to eq([[:delete, 'a']])
+        end
+      end
+
+      it 'refuses a stale press on an unkeyed row that moved, instead of running it on the row that took its place' do
+        pressed = seen
+        state = { names: %w[A B C] }
+        rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'moved', title: 'Moved') do
+          state[:names].each { |name| stack { text(content: name); button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } }
+        end)
+        address, render = attach(first_connection, rows)
+        a_delete = rows.render.tree.children.first.children.last.cid
+        state[:names] = %w[X B C A]
+        runtime.refresh(rows)
+
+        expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
       end
 
       it 'applies a stale press when a status line after the button is removed' do

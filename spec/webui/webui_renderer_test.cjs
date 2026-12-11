@@ -1278,6 +1278,36 @@ for (const keyed of [false, true]) {
   });
 }
 
+for (const [change, laterNames, keyed, expected] of [['a keyed list swaps', ['b', 'a'], true, 'root/stack:a/button:1'],
+  ['a keyed list rotates', ['b', 'c', 'a'], true, 'root/stack:a/button:1'], ['its unkeyed row moved and another took its place', ['X', 'b', 'c', 'a'], false, null]]) {
+  test(`a stale click ${expected ? 'is retried on its row' : 'is not retried'} when ${change}`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'order' }] });
+    const rows = names => names.map((name, index) => {
+      const cid = keyed ? `root/stack:${name}` : `root/stack:${index}`;
+      return { type: 'stack', cid, props: keyed ? { key: name } : {}, children: [
+        { type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] },
+        { type: 'button', cid: `${cid}/button:1`, props: { label: 'Delete' }, children: [] }
+      ] };
+    });
+    const render = (generation, names) => {
+      const children = rows(names);
+      receive({ type: 'render', page: 'order', generation, bindings: Object.fromEntries(children.map(row => [row.children[1].cid, ['activate']])),
+        tree: { type: 'page', cid: 'root', props: {}, children } });
+    };
+    const first = keyed ? ['a', 'b', 'c'].slice(0, laterNames.length) : ['a', 'b', 'c'];
+    render(1, first);
+    dom.window.document.querySelectorAll('button')[0].click();
+    const click = sent.at(-1);
+    render(2, laterNames);
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'order', cid: click.cid, event: 'activate', request: click.request });
+    render(2, laterNames);
+    const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+    assert.deepEqual(retries.map(message => message.cid), expected ? [expected] : []);
+    assert.equal(dom.window.document.querySelectorAll('.notification').length, expected ? 0 : 1);
+  });
+}
+
 test('a stale click is retried on its button when a disabled look-alike is appended after it', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'profile' }] });

@@ -34,13 +34,17 @@ module Lich
           if before
             after = attachment.control_identities[render.generation]
             locate = after.locator(before)
-            follow_values!(attachment, before, after, locate, previous_components)
+            restored = follow_values!(attachment, before, after, locate, previous_components)
             # Seeding compares a table, tabs or select with its own previous state,
             # wherever it was, not with whatever held its ID before.
             previous_components = previous_components.each_with_object({}) do |(cid, node), moved|
               target = locate.call(cid)
               moved[target] = node if target
             end
+            # A control given back its parked values is seeded against the
+            # component it was when it vanished, so a table keeps the rows the
+            # viewer collapsed rather than taking every row as new.
+            previous_components.merge!(restored)
           end
           previous = attachment_values(attachment).select { |(_cid, property), value| property == :checked && value }.keys
           seed_values!(attachment, render.tree, previous_components)
@@ -91,13 +95,14 @@ module Lich
       # @param after [ControlIdentities] shape of the new render
       # @param locate [Proc] after.locator(before)
       # @param previous [Hash{String => Component}] the previous render's components by ID
-      # @return [void]
+      # @return [Hash{String => Component}] the component each control given back its parked values was
       # @api private
       def follow_values!(attachment, before, after, locate, previous)
         values = attachment_values(attachment)
         parked = attachment.parked_values
         moved = {}
         fresh = {}
+        restored = {}
         values.group_by { |(cid, _name), _value| cid }.each do |cid, entries|
           place = before.place_by_cid[cid]
           # The control's current values supersede any set aside at its place,
@@ -107,8 +112,7 @@ module Lich
           if target
             entries.each { |(_cid, name), value| moved[[target, name]] = value }
           elsif place
-            kept = entries.to_h { |(_cid, name), value| [name, value] }
-            parked[place] = [kept, previous[cid]&.props&.slice(*kept.keys) || {}]
+            parked[place] = [entries.to_h { |(_cid, name), value| [name, value] }, previous[cid]]
             fresh[place] = true
           end
         end
@@ -122,11 +126,12 @@ module Lich
           target = after.cid_by_place[place]
           next unless target && !occupied.key?(target)
 
-          kept, declared = parked[place]
-          next unless attachment.render.tree.find(target)&.props&.slice(*kept.keys) == declared
+          kept, component = parked[place]
+          next unless attachment.render.tree.find(target)&.props&.slice(*kept.keys) == component&.props&.slice(*kept.keys)
 
           parked.delete(place)
           kept.each { |name, value| moved[[target, name]] = value }
+          restored[target] = component
         end
         parked.shift while parked.size > PARKED_VALUE_LIMIT
         values.replace(moved)
@@ -134,6 +139,7 @@ module Lich
           target = locate.call(cid)
           [target, request] if target
         end.to_h)
+        restored
       end
 
       # Seeds only absent viewer fields and repairs removed select choices without fabricating events.

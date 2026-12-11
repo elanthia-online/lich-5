@@ -41,8 +41,8 @@ module Lich
         attr_reader :release_epochs
         # @return [Hash{Integer => ControlIdentities}] tree shapes by delivered generation
         attr_reader :control_identities
-        # @return [Hash{Integer => Array(Hash{Symbol => Object}, Hash{Symbol => Object})}] values of vanished
-        #   controls by place, with the values each declared
+        # @return [Hash{Integer => Array(Hash{Symbol => Object}, Component)}] values of vanished
+        #   controls by place, with the component each was
         attr_reader :parked_values
         attr_accessor :release_request
 
