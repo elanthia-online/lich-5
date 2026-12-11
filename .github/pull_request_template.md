@@ -1,8 +1,8 @@
 <!--
 Title: type(scope): description. The scope is required: all, gs or dr
 (main and pre/beta… are for release PRs only). Put ! after the scope for a
-breaking change. The title becomes the changelog line.
-See docs/contributing/commit-and-pr-titles.md.
+breaking change. For feat, fix, perf, refactor and docs, the title becomes
+the changelog line. See docs/contributing/commit-and-pr-titles.md.
 Link the issue here, e.g. "Fixes #123".
 -->
 
