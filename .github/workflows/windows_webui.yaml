@@ -36,7 +36,6 @@ jobs:
             os = $env:RUNNER_OS
             image = $env:ImageVersion
             ruby = (& ruby --version)
-            node = (& node --version)
             devkit = $env:RI_DEVKIT
             gem_home = (& ruby -e 'puts Gem.dir')
           } | ConvertTo-Json | Set-Content tmp/windows-webui/runner.json
@@ -71,12 +70,15 @@ jobs:
           }
           # Every selected group is blocking; unrelated gem checks are omitted.
           # The groups run at once, each in its own Ruby process (the runner has
-          # four vCPUs); run one after another they were most of the job.
+          # four vCPUs); run one after another they were most of the job. Each
+          # keeps its own RSpec status file (spec_helper names it after
+          # TEST_ENV_NUMBER).
           $root = (Get-Location).Path
           $runs = foreach ($group in $groups.GetEnumerator()) {
             Start-Job -Name $group.Key -ArgumentList $group.Key, $group.Value, $root -ScriptBlock {
               param($name, $specFiles, $root)
               Set-Location $root
+              $env:TEST_ENV_NUMBER = "-windows-$name"
               $clock = [Diagnostics.Stopwatch]::StartNew()
               & ruby -S rspec @specFiles --format progress --format json --out "tmp/windows-webui/$name.json" *> "tmp/windows-webui/$name.log"
               $code = $LASTEXITCODE
@@ -85,8 +87,20 @@ jobs:
               $code
             }
           }
+          # Each group's log is printed as soon as the group ends. A group still
+          # running at the deadline (a hung example) has its log so far printed,
+          # is stopped and fails the step, well inside the job's 45 minutes, so
+          # the log names it and the diagnostics upload still runs.
+          $deadline = [DateTime]::UtcNow.AddMinutes(20)
+          $pending = [Collections.Generic.List[object]]::new()
+          foreach ($run in $runs) { $pending.Add($run) }
           $failed = $false
-          foreach ($run in $runs) {
+          while ($pending.Count -gt 0) {
+            $left = [int][Math]::Ceiling(($deadline - [DateTime]::UtcNow).TotalSeconds)
+            if ($left -le 0) { break }
+            $run = Wait-Job -Job $pending.ToArray() -Any -Timeout $left
+            if (-not $run) { break }
+            [void]$pending.Remove($run)
             $name = $run.Name
             $code = Receive-Job -Job $run -Wait -AutoRemoveJob
             Write-Output "::group::$name"
@@ -98,6 +112,17 @@ jobs:
               $seconds = (Get-Content "tmp/windows-webui/$name-runtime.json" -Raw | ConvertFrom-Json).seconds
               "${name}: $($result.summary.example_count) examples, $($result.summary.failure_count) failures, $($result.summary.pending_count) pending; ${seconds}s" | Out-File $env:GITHUB_STEP_SUMMARY -Append
             }
+          }
+          foreach ($run in $pending) {
+            $name = $run.Name
+            Write-Output "::error::Windows group $name did not finish within 20 minutes; its log so far follows"
+            Write-Output "::group::$name (unfinished)"
+            Get-Content "tmp/windows-webui/$name.log" -ErrorAction SilentlyContinue
+            Write-Output '::endgroup::'
+            Stop-Job -Job $run
+            Remove-Job -Job $run -Force
+            "${name}: did not finish within 20 minutes" | Out-File $env:GITHUB_STEP_SUMMARY -Append
+            $failed = $true
           }
           if ($failed) { exit 1 }
       - name: Upload Windows coverage and diagnostics
@@ -124,6 +149,10 @@ jobs:
           node-version: '26.5.0'
           cache: npm
           cache-dependency-path: spec/webui/package-lock.json
+      - name: Record runner
+        shell: pwsh
+        run: |
+          [ordered]@{ os = $env:RUNNER_OS; image = $env:ImageVersion; node = (& node --version) } | ConvertTo-Json
       - run: npm ci --prefix spec/webui
       - name: Install renderer engines
         working-directory: spec/webui

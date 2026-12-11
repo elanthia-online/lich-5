@@ -31,18 +31,31 @@ test('Windows coverage has no gate of its own: CI decides whether to call it', (
 test('Windows coverage stays bounded and blocking with pinned read-only actions', () => {
   assert.match(workflow, /permissions:\n  contents: read\n/);
   assert.doesNotMatch(workflow, /(?:^\s*[\w-]+: write$|permissions: write-all)/m);
-  assert.match(workflow, /runs-on: windows-latest\n    timeout-minutes: 45/);
+  // Every job is bounded, and every checkout drops its credentials.
+  const jobBlocks = workflow.slice(workflow.indexOf('\njobs:\n')).split(/\n(?=  [A-Za-z_][\w-]*:\n)/).slice(1);
+  assert.equal(jobBlocks.length, 2);
+  for (const block of jobBlocks) {
+    assert.match(block, /\n    runs-on: windows-latest\n    timeout-minutes: 45\n/);
+    const checkouts = block.match(/uses: actions\/checkout@/g) || [];
+    const fenced = block.match(/uses: actions\/checkout@[^\n]+\n        with:\n          persist-credentials: false\n/g) || [];
+    assert.ok(checkouts.length >= 1);
+    assert.equal(fenced.length, checkouts.length);
+  }
   const actions = [...workflow.matchAll(/uses: ([^\n]+)/g)].map(match => match[1]);
   assert.ok(actions.length >= 4);
   for (const action of actions) assert.match(action, /^[\w/-]+@[0-9a-f]{40}(?: #.*)?$/);
-  assert.match(workflow, /persist-credentials: false/);
   assert.doesNotMatch(workflow, /continue-on-error:/);
   assert.ok(!selected.includes('spec/lib/gemcheck_spec.rb'));
   // Each group runs in its own job process; its exit code comes back through
-  // Receive-Job, and any failing group fails the step.
+  // Receive-Job, and any failing group fails the step. A group still running
+  // at the step's deadline is printed, stopped and fails the step too.
   assert.match(workflow, /^              & ruby -S rspec @specFiles[^\n]*\n              \$code = \$LASTEXITCODE\n/m);
+  assert.match(workflow, /^          \$deadline = \[DateTime\]::UtcNow\.AddMinutes\((\d+)\)$/m);
+  assert.ok(Number(workflow.match(/AddMinutes\((\d+)\)/)[1]) < 40, 'the step deadline ends before the job limit');
+  assert.match(workflow, /^            \$run = Wait-Job -Job \$pending\.ToArray\(\) -Any -Timeout \$left$/m);
   assert.match(workflow, /^            \$code = Receive-Job -Job \$run -Wait -AutoRemoveJob$/m);
   assert.match(workflow, /^            if \(\$code -ne 0\) \{ \$failed = \$true \}$/m);
+  assert.match(workflow, /^          foreach \(\$run in \$pending\) \{\n[\s\S]*?^            Stop-Job -Job \$run\n[\s\S]*?^            \$failed = \$true\n          \}$/m);
   assert.match(workflow, /^          if \(\$failed\) \{ exit 1 \}$/m);
   assert.match(workflow, /if: \$\{\{ !cancelled\(\) \}\}\n        uses: actions\/upload-artifact@/);
 });
