@@ -856,7 +856,6 @@ RSpec.describe Lich::DragonRealms::DRCMM do
       Lich::Messaging.messages.select { |m| m[:type] == 'bold' }.map { |m| m[:message] }
     end
 
-    # Fails the example (instead of hanging the suite) if check_moonwatch never returns.
     # For a call that must not wait at all: with the ready timeout raised to
     # 3 s, a wait of any kind (polling or not) takes seconds, while returning
     # at once takes milliseconds, so 1 s tells them apart on any runner.
@@ -867,6 +866,7 @@ RSpec.describe Lich::DragonRealms::DRCMM do
       expect(monotonic - started).to be < 1.0
     end
 
+    # Fails the example (instead of hanging the suite) if check_moonwatch never returns.
     def check(**kwargs)
       Timeout.timeout(5) { described_class.check_moonwatch(**kwargs) }
     end
