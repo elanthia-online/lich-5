@@ -84,8 +84,8 @@ module Lich
       # removed sibling hands an ID to a neighbour; an identity never moves with it.
       #
       # At each step of a component's path the identity holds one token:
-      # - a keyed step: its key (a key never moves; a keyed control keeps its
-      #   identity when relabelled);
+      # - a keyed step: its ID segment, type and key (a key never moves; a
+      #   keyed control keeps its identity when relabelled);
       # - an unkeyed step: its type and label, when no other unkeyed sibling has
       #   the same type and label and the same types and labels along the rest of
       #   the path;
@@ -157,9 +157,9 @@ module Lich
         children.flat_map do |child, keyed, entries|
           sign = identity_sign(child, memo)
           sign_key = identity_sign_key(child, memo)
-          step = keyed ? [:key, child.props[:key]].hash : 0
+          step = keyed ? [:key, identity_segment(parent, child)].hash : 0
           entries.map do |node, path, tokens, key|
-            token, token_key = identity_token(child, keyed, sign, sign_key, path, looks, alike, memo)
+            token, token_key = identity_token(parent, child, keyed, sign, sign_key, path, looks, alike, memo)
             found = token && tokens
             [node, [step, sign_key, path].hash, found && [token, tokens].freeze, found ? [token_key, key].hash : 0]
           end
@@ -169,9 +169,10 @@ module Lich
       # The token for +child+'s step on the path to one of its nodes.
       # @return [Array(Array, Integer), nil] token and its digest, or nil when ambiguous
       # @api private
-      def identity_token(child, keyed, sign, sign_key, path, looks, alike, memo)
+      def identity_token(parent, child, keyed, sign, sign_key, path, looks, alike, memo)
         if keyed
-          [[:keyed, child.props[:key]].freeze, [1, child.props[:key]].hash]
+          segment = identity_segment(parent, child)
+          [[:keyed, segment].freeze, [1, segment].hash]
         elsif looks[[sign_key, path].hash] == 1
           [[:unique, sign].freeze, [2, sign_key].hash]
         elsif alike[[sign_key, path, identity_digest(child, memo)].hash] == 1
@@ -180,11 +181,11 @@ module Lich
       end
 
       # Records, for each node below +parent+, what surrounds it at each level of
-      # its path, as a linked list of levels. A keyed level is its key (a key
-      # never moves). An unkeyed level is a digest of the content of the unkeyed
-      # siblings before it, a digest of its own content, and, when an unkeyed
-      # sibling with the same content follows, a digest of the content up to
-      # that sibling (nil otherwise).
+      # its path, as a linked list of levels. A keyed level is its ID segment,
+      # type and key (a key never moves). An unkeyed level is a digest of the
+      # content of the unkeyed siblings before it, a digest of its own content,
+      # and, when an unkeyed sibling with the same content follows, a digest of
+      # the content up to that sibling (nil otherwise).
       # @param parent [Component] subtree root
       # @param memo [Hash] per-tree caches
       # @param levels [Array] position of +parent+
@@ -208,11 +209,21 @@ module Lich
                     index += 1
                     [before[index], identity_digest(child, memo), upto[index]].freeze
                   else
-                    [:keyed, child.props[:key]].freeze
+                    [:keyed, identity_segment(parent, child)].freeze
                   end
           positions[child.cid] = [level, levels].freeze
           identity_positions(child, memo, positions[child.cid], positions)
         end
+      end
+
+      # A keyed step's own ID segment (its type and key, TreeBuilder#component),
+      # which stays put when an unkeyed ancestor's position changes.
+      # @param parent [Component] the step's parent
+      # @param child [Component] the keyed step
+      # @return [String] segment of the child's ID below its parent
+      # @api private
+      def identity_segment(parent, child)
+        child.cid.delete_prefix("#{parent.cid}/")
       end
 
       # @param node [Component] delivered component
