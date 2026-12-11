@@ -36,6 +36,17 @@ RSpec.describe Lich::Util::Update::Tarball do
     expect(remote).to be_closed
   end
 
+  # The release installer's stall examples don't time the download, so this is
+  # what shows the client's timeouts reach it: without them, a stalled download
+  # waits out Net::HTTP's 60 s default and those examples still pass.
+  it 'opens the download with the client timeouts' do
+    uri = double('uri')
+    allow(URI).to receive(:parse).with(url).and_return(uri)
+    expect(uri).to receive(:open).with(read_timeout: 1).and_return(remote)
+
+    described_class.with_extracted(url, 'lich5-5.99.0') { nil }
+  end
+
   it 'removes everything when the block raises' do
     expect { described_class.with_extracted(url, 'lich5-5.99.0') { raise 'install failed' } }.to raise_error('install failed')
     expect(Dir.children(temp_dir)).to be_empty
