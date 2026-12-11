@@ -187,18 +187,24 @@ module Lich
         end
 
         # Declares a buff under which the category's techniques (or only those
-        # of one type) cost nothing and/or skip their cooldown check. Cost and
-        # cooldown are separate, since a buff can waive one without the other.
+        # of one type, or only the named ones) cost nothing and/or skip their
+        # cooldown check. Cost and cooldown are separate, since a buff can
+        # waive one without the other. +only:+ names are resolved against the
+        # table on first use (PSMS is still loading at declaration time), so a
+        # misspelt name raises on the first cost or cooldown check while the
+        # buff is active.
         #
         # @param buff [String, Regexp] the Effects::Buffs entry
         # @param type [Symbol, nil] limit to techniques of this :type; nil for all
+        # @param only [String, Symbol, Array<String, Symbol>, nil] limit to these techniques; nil for all
         # @param affects [Symbol, Array<Symbol>] :cost, :cooldown, or both
         # @return [void]
         # @example
         #   free_under "Glorious Momentum", type: :area_of_effect
         #   free_under "Ardor of the Scourge", type: :assault, affects: :cooldown
-        def free_under(buff, type: nil, affects: %i[cost cooldown])
-          (@free_conditions ||= []) << { buff: buff, type: type, affects: Array(affects) }
+        #   free_under "Shadow Dance", only: %w[cutthroat subdue], affects: :cost
+        def free_under(buff, type: nil, only: nil, affects: %i[cost cooldown])
+          (@free_conditions ||= []) << { buff: buff, type: type, only: only && Array(only), affects: Array(affects) }
         end
 
         # @api private
@@ -220,8 +226,18 @@ module Lich
           (@free_conditions || []).any? do |c|
             c[:affects].include?(aspect) &&
               (c[:type].nil? || psm[:type] == c[:type]) &&
-              PSMS.effect_active?(Effects::Buffs, c[:buff])
+              PSMS.effect_active?(Effects::Buffs, c[:buff]) &&
+              free_for?(c, psm)
           end
+        end
+
+        # Whether a {#free_under} condition's +only:+ list includes the technique.
+        # @raise [ArgumentError] if an +only:+ name is not a technique in this category
+        def free_for?(condition, psm)
+          return true if condition[:only].nil?
+
+          condition[:only_short_names] ||= condition[:only].map { |name| technique(name)[:short_name] }
+          condition[:only_short_names].include?(psm[:short_name])
         end
 
         # @return [Array(String, Hash)] the technique's long name and table entry
