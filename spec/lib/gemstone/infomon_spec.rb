@@ -1371,9 +1371,17 @@ RSpec.describe Lich::Gemstone::Infomon, "when the database is busy" do
   end
 
   it "keeps the process running while a write waits for another connection's lock" do
+    monotonic = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    idle = 0
+    idle_until = monotonic.call + 0.6
+    while monotonic.call < idle_until
+      sleep 0.01
+      idle += 1
+    end
     holder = hold_write_lock(infomon.file, 0.6)
     ticks = 0
     stop = false
+    started = monotonic.call
     ticker = Thread.new do
       until stop
         sleep 0.01
@@ -1384,10 +1392,13 @@ RSpec.describe Lich::Gemstone::Infomon, "when the database is busy" do
     expect(wait_until { row("busy.wait") }).to be(true)
     stop = true
     ticker.join
+    waited = monotonic.call - started
     holder.join
-    # a C busy timeout holds the GVL for the whole wait: no ticks at all. The
-    # floor only has to tell that apart, not measure the scheduler (60 at most).
-    expect(ticks).to be >= 5
+    # Ticks per second against the same runner's idle rate, so a slow runner
+    # lowers both. A C busy timeout holds the GVL for the whole wait (no
+    # ticks); a wait that spins without sleeping leaves one per thread time
+    # slice (about a tenth of the idle rate).
+    expect(ticks / waited * 2).to be >= idle / 0.6
   end
 
   context "with a short busy timeout" do
