@@ -39,11 +39,6 @@ jobs:
           cache: npm
           cache-dependency-path: spec/webui/package-lock.json
       - run: npm ci --prefix spec/webui
-      - name: Restore Playwright browsers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('spec/webui/package-lock.json') }}
       - name: Install renderer engines and headed display dependencies
         working-directory: spec/webui
         run: |
@@ -52,6 +47,7 @@ jobs:
           retry() {
             for attempt in 1 2 3; do
               "$@" && return 0
+              [ "$attempt" -lt 3 ] || break
               echo "::warning::'$*' failed (attempt $attempt); refreshing the package index"
               sudo apt-get update -q || true
               sleep $((attempt * 20))
@@ -123,6 +119,7 @@ jobs:
           retry() {
             for attempt in 1 2 3; do
               "$@" && return 0
+              [ "$attempt" -lt 3 ] || break
               echo "::warning::'$*' failed (attempt $attempt); refreshing the package index"
               sudo apt-get update -q || true
               sleep $((attempt * 20))
