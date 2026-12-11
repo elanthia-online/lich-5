@@ -4,8 +4,10 @@ module Lich
   module WebUI
     class ViewerStore
       # Properties a viewer can change (contract scope :viewer, in any component).
-      # They never enter a content digest. app.js VIEWER_PROPERTIES lists the
-      # same names.
+      # They never enter a content digest, in any component: a property a script
+      # sets under one of these names elsewhere (a progress bar's value) is left
+      # out too, so rows differing only in it count as look-alikes and a stale
+      # click on one is refused. app.js VIEWER_PROPERTIES lists the same names.
       VIEWER_PROPERTIES = Contract.schemas.each_value.flat_map do |schema|
         schema[:properties].select { |_name, definition| definition[:scope] == :viewer }.keys
       end.uniq.freeze
@@ -14,9 +16,10 @@ module Lich
       # only what every longest alignment agrees on. Mirrors alignSiblings in
       # app.js.
       module SiblingAlignment
-        # Upper bound on the cells one alignment may compute. A larger change
-        # aligns nothing, so every control in it is refused rather than guessed.
-        CELL_LIMIT = 4_000_000
+        # Upper bound on the cells the alignments between one pair of trees may
+        # compute together. Past it, nothing more aligns, so a control in a change
+        # that large is refused rather than guessed.
+        CELL_LIMIT = 1_000_000
 
         module_function
 
@@ -28,16 +31,42 @@ module Lich
         # on both sides; anything else is not followed.
         # @param earlier [Array<Integer>] step digests of the earlier siblings
         # @param later [Array<Integer>] step digests of the later siblings
+        # @param budget [Array(Integer)] cells left for this pair of trees, spent here
         # @return [Array<Integer, nil>] index in +later+ for each earlier sibling, or nil
-        def map(earlier, later)
+        def map(earlier, later, budget = [CELL_LIMIT])
           return Array.new(earlier.length) { |index| index } if earlier == later
 
-          matched = longest_matches(earlier, later)
+          matched = matches(earlier, later, budget)
           return Array.new(earlier.length) unless matched
 
           followed, old_used, new_used = matched
           pair_gaps!(followed, old_used, new_used)
           followed
+        end
+
+        # #longest_matches over only the elements whose content the other side
+        # also has: the rest can never match, so leaving them out changes no
+        # longest alignment and keeps a list of changed rows cheap.
+        # @return [Array(Array, Array, Array), nil] as #longest_matches, by full index
+        def matches(earlier, later, budget)
+          seen = later.to_h { |step| [step, true] }
+          olds = earlier.each_index.select { |index| seen[earlier[index]] }
+          shared = olds.to_h { |index| [earlier[index], true] }
+          news = later.each_index.select { |index| shared[later[index]] }
+          left = olds.map { |index| earlier[index] }
+          right = news.map { |index| later[index] }
+          found = left == right ? [Array.new(left.length) { |index| index }, Array.new(left.length, true), Array.new(right.length, true)] : longest_matches(left, right, budget)
+          return unless found
+
+          followed = Array.new(earlier.length)
+          old_used = Array.new(earlier.length, false)
+          new_used = Array.new(later.length, false)
+          olds.each_with_index do |index, at|
+            followed[index] = found[0][at] && news[found[0][at]]
+            old_used[index] = found[1][at]
+          end
+          news.each_with_index { |index, at| new_used[index] = found[2][at] }
+          [followed, old_used, new_used]
         end
 
         # Pairs, by position, the elements no longest alignment matches, inside
@@ -57,14 +86,16 @@ module Lich
         # Longest common subsequences of the two sequences, computed in a band
         # around the diagonal that widens until it holds every longest one (an
         # alignment drifting k diagonals away needs at least k edits).
+        # @param budget [Array(Integer)] cells left for this pair of trees, spent here
         # @return [Array(Array, Array, Array), nil] the partner every longest
         #   alignment gives each earlier element (or nil), and whether some
         #   longest alignment matches each earlier and each later element; nil
-        #   past CELL_LIMIT
-        def longest_matches(earlier, later)
+        #   once the budget is spent
+        def longest_matches(earlier, later, budget = [CELL_LIMIT])
           width = [8, (earlier.length - later.length).abs].max
           loop do
-            return if (2 * width + 1) * (earlier.length + 1) > CELL_LIMIT
+            budget[0] -= 2 * ((2 * width) + 1) * (earlier.length + 1)
+            return if budget[0].negative?
 
             result = banded(earlier, later, width)
             return result if result
@@ -74,32 +105,45 @@ module Lich
         end
 
         # One banded pass; nil when an edit script within the band is longer
-        # than the band, so a longest alignment may lie outside it.
+        # than the band, so a longest alignment may lie outside it (a band as
+        # wide as the longer sequence holds the whole table).
         # @return [Array(Array, Array, Array), nil]
         def banded(earlier, later, width)
           n = earlier.length
           m = later.length
+          last = 2 * width
           forward = band(n, m, width) { |i, j| earlier[i - 1] == later[j - 1] }
           length = forward[n][m - n + width]
-          return if n + m - (2 * length) > width
+          return if n + m - (2 * length) > width && width < [n, m].max
 
           backward = band(n, m, width, reverse: true) { |i, j| earlier[i] == later[j] }
-          at = ->(table, i, j) { (j - i).abs <= width && j.between?(0, m) ? table[i][j - i + width] : -1 }
           followed = Array.new(n)
           old_used = Array.new(n, false)
           new_used = Array.new(m, false)
           n.times do |i|
-            partners = []
+            ahead = forward[i]
+            behind = backward[i + 1]
+            partner = nil
+            count = 0
             skipped = -1
-            ([i - width, 0].max..[i + width + 1, m].min).each do |j|
-              skipped = [skipped, at.(forward, i, j) + at.(backward, i + 1, j)].max
-              next unless j < m && earlier[i] == later[j] && at.(forward, i, j) + 1 + at.(backward, i + 1, j + 1) == length
-
-              partners << j
-              new_used[j] = true
+            j = i - width < 0 ? 0 : i - width
+            stop = i + width + 1 > m ? m : i + width + 1
+            while j <= stop
+              offset = j - i + width
+              # Cells read -1 outside the band: (i, j) at +offset+, (i + 1, j)
+              # one diagonal down, (i + 1, j + 1) on the same diagonal.
+              before = offset <= last ? ahead[offset] : -1
+              after = offset.positive? && offset - 1 <= last ? behind[offset - 1] : -1
+              skipped = before + after if before + after > skipped
+              if j < m && earlier[i] == later[j] && before + 1 + (offset <= last ? behind[offset] : -1) == length
+                partner = j
+                count += 1
+                new_used[j] = true
+              end
+              j += 1
             end
-            old_used[i] = !partners.empty?
-            followed[i] = partners.first if partners.length == 1 && skipped < length
+            old_used[i] = count.positive?
+            followed[i] = partner if count == 1 && skipped < length
           end
           [followed, old_used, new_used]
         end
@@ -109,30 +153,33 @@ module Lich
         # cells outside the band read as -1.
         # @return [Array<Array<Integer>>] rows by earlier index, columns by diagonal offset
         def band(n, m, width, reverse: false)
-          table = Array.new(n + 1) { Array.new((2 * width) + 1, -1) }
-          rows = reverse ? n.downto(0) : 0.upto(n)
-          rows.each do |i|
-            columns = ([i - width, 0].max..[i + width, m].min).to_a
-            (reverse ? columns.reverse : columns).each do |j|
-              edge = reverse ? (i == n || j == m) : (i.zero? || j.zero?)
-              table[i][j - i + width] = if edge
-                                          0
-                                        else
-                                          step = reverse ? 1 : -1
-                                          diagonal = table[i + step][j - i + width]
-                                          best = [cell(table, i + step, j, width, m), cell(table, i, j + step, width, m)].max
-                                          diagonal >= 0 && yield(i, j) ? [best, diagonal + 1].max : best
-                                        end
+          last = 2 * width
+          table = Array.new(n + 1) { Array.new(last + 1, -1) }
+          step = reverse ? 1 : -1
+          (reverse ? n.downto(0) : 0.upto(n)).each do |i|
+            row = table[i]
+            near = table[i + step] if (i + step).between?(0, n)
+            from = i - width < 0 ? 0 : i - width
+            to = i + width > m ? m : i + width
+            j = reverse ? to : from
+            while reverse ? j >= from : j <= to
+              offset = j - i + width
+              if reverse ? (i == n || j == m) : (i.zero? || j.zero?)
+                row[offset] = 0
+              else
+                # (i + step, j) is one diagonal away from (i, j), (i, j + step)
+                # one the other way, (i + step, j + step) on the same diagonal.
+                across = (offset - step).between?(0, last) ? near[offset - step] : -1
+                along = (offset + step).between?(0, last) ? row[offset + step] : -1
+                best = across > along ? across : along
+                diagonal = near[offset]
+                best = diagonal + 1 if diagonal >= 0 && diagonal + 1 > best && yield(i, j)
+                row[offset] = best
+              end
+              j -= step
             end
           end
           table
-        end
-
-        # @return [Integer] the cell, or -1 outside the table or the band
-        def cell(table, i, j, width, m)
-          return -1 if i.negative? || i >= table.length || j.negative? || j > m || (j - i).abs > width
-
-          table[i][j - i + width]
         end
       end
 
@@ -140,7 +187,8 @@ module Lich
       # of one tree in a later one (#locate). It holds, for each component, its
       # parent, its children, a digest of its step (a keyed child's ID segment;
       # an unkeyed child's whole visible content) and its type and label.
-      ControlIdentities = Data.define(:root, :parent_by_cid, :children_by_cid, :index_by_cid, :step_by_cid, :sign_by_cid) do
+      ControlIdentities = Data.define(:root, :parent_by_cid, :children_by_cid, :index_by_cid, :step_by_cid, :sign_by_cid,
+                                      :keyed_by_cid) do
         # Finds where a control of an earlier tree is in this one, by aligning
         # its siblings, then its parent's siblings and so on up to the page
         # (SiblingAlignment.map). A keyed step aligns only with its own key. An
@@ -149,11 +197,16 @@ module Lich
         # position, with the same type and label, only where nothing around it is
         # ambiguous.
         #
-        # A stale event (+strict+) also needs, at every level, its neighbours
-        # still there: in a flat list, the line a control followed is what tells
-        # rows apart, so a vanished neighbour could mean it now belongs to the
-        # next row. Values do not, so an error line removed next to a field keeps
-        # its typed text.
+        # A stale event (+strict+) is also refused when a sibling next to the
+        # control vanished and another of the same type and label now stands in
+        # its place, checked among
+        # the control's own siblings and, while it is the only child of an
+        # unkeyed wrapper, among the wrapper's: in a flat list the line a
+        # control follows is what tells rows apart, so a different line moving
+        # up next to it could mean it now belongs to the next row. A row whose
+        # own content tells it apart, a keyed step, or a line removed with
+        # nothing moving into its place does not refuse it. Values do not use
+        # this, so an error line removed next to a field keeps its typed text.
         #
         # Without keys, two things cannot be told apart: look-alikes that match
         # in every visible way trading places, and a row replaced by a different
@@ -161,46 +214,86 @@ module Lich
         # stand for data.
         # @param earlier [ControlIdentities] shape of the earlier tree
         # @param cid [String] the control's ID in the earlier tree
-        # @param strict [Boolean] require unchanged neighbours (stale events)
+        # @param strict [Boolean] refuse when a neighbour was replaced (stale events)
         # @return [String, nil] its ID here, or nil when gone or not distinguishable
         def locate(earlier, cid, strict: false)
           locator(earlier, strict: strict).call(cid)
         end
 
-        # A memoizing #locate for many controls of the same earlier tree.
+        # A memoizing #locate for many controls of the same earlier tree. All of
+        # its alignments share one SiblingAlignment::CELL_LIMIT budget.
         # @param earlier [ControlIdentities] shape of the earlier tree
-        # @param strict [Boolean] require unchanged neighbours (stale events)
+        # @param strict [Boolean] refuse when a neighbour was replaced (stale events)
         # @return [Proc] cid -> ID here, or nil
         def locator(earlier, strict: false)
           found = { earlier.root => root }
           alignments = {}
+          budget = [SiblingAlignment::CELL_LIMIT]
           walk = lambda do |cid|
             return found[cid] if found.key?(cid)
 
             parent = earlier.parent_by_cid[cid]
             target = parent && walk.call(parent)
-            found[cid] = target && step(earlier, parent, target, cid, strict, alignments)
+            found[cid] = target && step(earlier, parent, target, cid, alignment(earlier, parent, target, alignments, budget))
           end
-          walk
+          lambda do |cid|
+            target = walk.call(cid)
+            target if target && (!strict || neighbours_kept?(earlier, cid, found, alignments))
+          end
         end
 
         private
 
-        # The child of +target+ that +cid+, a child of +parent+ in +earlier+,
-        # aligns with, or nil.
-        # @return [String, nil]
-        def step(earlier, parent, target, cid, strict, alignments)
-          olds = earlier.children_by_cid[parent]
-          news = children_by_cid[target]
-          map = alignments[[parent, target]] ||= SiblingAlignment.map(olds.map { |old| earlier.step_by_cid[old] },
-                                                                      news.map { |new| step_by_cid[new] })
-          index = earlier.index_by_cid[cid]
-          at = map[index]
-          return unless at
-          return if strict && ((index.positive? && !map[index - 1]) || (index + 1 < olds.length && !map[index + 1]))
+        # The sibling alignment between +parent+'s children in +earlier+ and
+        # +target+'s here, computed once per pair.
+        # @return [Array<Integer, nil>]
+        def alignment(earlier, parent, target, alignments, budget)
+          alignments[[parent, target]] ||= SiblingAlignment.map(earlier.children_by_cid[parent].map { |old| earlier.step_by_cid[old] },
+                                                                children_by_cid[target].map { |new| step_by_cid[new] }, budget)
+        end
 
-          candidate = news[at]
+        # The child of +target+ that +cid+, a child of +parent+ in +earlier+,
+        # aligns with (with the same content, or the same type and label), or nil.
+        # @return [String, nil]
+        def step(earlier, _parent, target, cid, map)
+          at = map[earlier.index_by_cid[cid]]
+          return unless at
+
+          candidate = children_by_cid[target][at]
           candidate if step_by_cid[candidate] == earlier.step_by_cid[cid] || sign_by_cid[candidate] == earlier.sign_by_cid[cid]
+        end
+
+        # Whether no sibling next to the located control vanished with one of
+        # the same kind now in its place, among its own siblings and, while it is the only
+        # child of an unkeyed wrapper, the wrapper's (#locate).
+        # @return [Boolean]
+        def neighbours_kept?(earlier, cid, found, alignments)
+          loop do
+            parent = earlier.parent_by_cid[cid]
+            return true if parent.nil? || earlier.keyed_by_cid[cid]
+
+            map = alignments[[parent, found[parent]]]
+            olds = earlier.children_by_cid[parent]
+            news = children_by_cid[found[parent]]
+            index = earlier.index_by_cid[cid]
+            at = map[index]
+            return false if replaced?(earlier, olds, news, map, index - 1, at - 1)
+            return false if replaced?(earlier, olds, news, map, index + 1, at + 1)
+            return true unless olds.length == 1
+
+            cid = parent
+          end
+        end
+
+        # Whether the earlier sibling at +was+ vanished (aligned with nothing)
+        # and the sibling now at +now+ has its type and label, as the next row's
+        # line moving up into a deleted row's place does. A different kind of
+        # sibling moving up (a button after a removed status line) does not count.
+        # @return [Boolean]
+        def replaced?(earlier, olds, news, map, was, now)
+          return false unless was.between?(0, olds.length - 1) && now.between?(0, news.length - 1) && map[was].nil?
+
+          sign_by_cid[news[now]] == earlier.sign_by_cid[olds[was]]
         end
       end
 
@@ -224,16 +317,18 @@ module Lich
         indexes = {}
         steps = {}
         signs = {}
+        keyed = {}
         tree.each do |node|
           signs[node.cid] = [node.type, node.props[:label]].freeze
           children[node.cid] = node.children.map(&:cid).freeze
           node.children.each_with_index do |child, index|
             parents[child.cid] = node.cid
             indexes[child.cid] = index
-            steps[child.cid] = child.props[:key].nil? ? [:content, identity_digest(child, digests)].hash : [:keyed, identity_segment(node, child)].hash
+            keyed[child.cid] = true unless child.props[:key].nil?
+            steps[child.cid] = keyed[child.cid] ? [:keyed, identity_segment(node, child)].hash : [:content, identity_digest(child, digests)].hash
           end
         end
-        ControlIdentities.new(tree.cid, parents.freeze, children.freeze, indexes.freeze, steps.freeze, signs.freeze)
+        ControlIdentities.new(tree.cid, parents.freeze, children.freeze, indexes.freeze, steps.freeze, signs.freeze, keyed.freeze)
       end
 
       # A keyed step's own ID segment (its type and key, TreeBuilder#component),

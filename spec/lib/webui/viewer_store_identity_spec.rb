@@ -213,6 +213,30 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(described_class::SiblingAlignment.map(earlier, earlier)).to eq(earlier)
   end
 
+  it 'pairs a long list whose every element changed by position, however long, instead of giving up' do
+    earlier = Array.new(1024) { |index| index }
+    later = Array.new(1024) { |index| 10_000 + index }
+    expect(described_class::SiblingAlignment.map(earlier, later)).to eq(earlier)
+    # Half changed: the unchanged half aligns, the changed one pairs in place.
+    half = earlier.map { |index| index.even? ? index : 10_000 + index }
+    expect(described_class::SiblingAlignment.map(earlier, half)).to eq(earlier)
+  end
+
+  it 'shares one cell budget among the alignments between a pair of trees' do
+    group = ->(cid, values) { node(:stack, cid, values.each_with_index.map { |value, index| node(:text, "#{cid}/text:#{index}", content: value) }) }
+    # The first line moved to the end: one banded pass of 2 x 17 x 41 cells each.
+    values = Array.new(40) { |index| index.to_s }
+    moved = values.rotate
+    before = identities(page(group.call('page:p/stack:0', values), group.call('page:p/stack:1', values)))
+    after = identities(page(group.call('page:p/stack:0', moved), group.call('page:p/stack:1', moved)))
+    expect(after.locate(before, 'page:p/stack:1/text:1')).to eq('page:p/stack:1/text:0')
+    stub_const("#{described_class}::SiblingAlignment::CELL_LIMIT", 2000)
+    locate = after.locator(before)
+    expect(locate.call('page:p/stack:0/text:1')).to eq('page:p/stack:0/text:0')
+    expect(locate.call('page:p/stack:1/text:1')).to be_nil
+    expect(after.locate(before, 'page:p/stack:1/text:1')).to eq('page:p/stack:1/text:0')
+  end
+
   def node(type, cid, children = [], **props)
     Lich::WebUI::Component.new(type: type, cid: cid, props: props, children: children)
   end
@@ -296,6 +320,31 @@ RSpec.describe Lich::WebUI::ViewerStore do
       delete = before.children_by_cid['page:p'].find { |cid| cid.include?('button') }
       expect(after.locate(before, delete, strict: true)).to be_nil
     end
+  end
+
+  it 'follows a quick second press in a list of rows once the first press removed the row before it' do
+    rows = ->(names, keyed) { page(*names.each_with_index.map { |name, index| keyed ? node(:stack, "page:p/stack:#{name}", [node(:text, "page:p/stack:#{name}/text:0", content: name), node(:button, "page:p/stack:#{name}/button:1", label: 'Delete')], key: name) : row("page:p/stack:#{index}", [:text, name], [:button, 'Delete']) }) }
+    expect(identities(rows.call(%w[B C], false)).locate(identities(rows.call(%w[A B C], false)), 'page:p/stack:1/button:1', strict: true)).to eq('page:p/stack:0/button:1')
+    expect(identities(rows.call(%w[B C], true)).locate(identities(rows.call(%w[A B C], true)), 'page:p/stack:B/button:1', strict: true)).to eq('page:p/stack:B/button:1')
+  end
+
+  it 'follows a keyed button whose keyed neighbour was removed, since its key tells it apart' do
+    buttons = ->(*keys) { page(*keys.map { |key| node(:button, "page:p/button:#{key}", label: 'Delete', key: key) }) }
+    expect(identities(buttons.call('a', 'c')).locate(identities(buttons.call('a', 'b', 'c')), 'page:p/button:c', strict: true)).to eq('page:p/button:c')
+  end
+
+  it 'follows a press when a line next to it is removed and nothing of its kind moves up' do
+    saved = identities(page(node(:button, 'page:p/button:0', label: 'Save'), node(:text, 'page:p/text:1', content: 'Saved.')))
+    plain = identities(page(node(:button, 'page:p/button:0', label: 'Save')))
+    expect(plain.locate(saved, 'page:p/button:0', strict: true)).to eq('page:p/button:0')
+    options = identities(page(node(:checkbox, 'page:p/checkbox:0', label: 'Advanced'), node(:text, 'page:p/text:1', content: 'Advanced options'), node(:button, 'page:p/button:2', label: 'Close')))
+    closed = identities(page(node(:checkbox, 'page:p/checkbox:0', label: 'Advanced'), node(:button, 'page:p/button:1', label: 'Close')))
+    expect(closed.locate(options, 'page:p/checkbox:0', strict: true)).to eq('page:p/checkbox:0')
+  end
+
+  it 'refuses a stale press on a Delete wrapped on its own once the row text before the wrapper is gone' do
+    wrapped = ->(*names) { page(*names.each_with_index.map { |name, index| node(:text, "page:p/text:#{index}", content: name) }, node(:stack, "page:p/stack:#{names.length}", [node(:button, "page:p/stack:#{names.length}/button:0", label: 'Delete')])) }
+    expect(identities(wrapped.call('A')).locate(identities(wrapped.call('A', 'B')), 'page:p/stack:2/button:0', strict: true)).to be_nil
   end
 
   it 'refuses a stale press on a Delete placed before its row text once that row is gone' do

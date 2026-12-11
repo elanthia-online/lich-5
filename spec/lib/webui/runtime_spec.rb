@@ -1150,6 +1150,49 @@ RSpec.describe Lich::WebUI::Runtime do
         end
       end
 
+      # The quick second press: Delete on A, then on B before the redraw that
+      # removed A arrives. B's row tells itself apart, keyed or not.
+      [false, true].each do |keyed|
+        it "applies a quick second press in a list after the first press removed the row before it (#{keyed ? 'keyed' : 'unkeyed'} rows)" do
+          pressed = seen
+          state = { names: %w[A B C] }
+          rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'quick', title: 'Quick') do
+            state[:names].each do |name|
+              stack(key: (name if keyed)) do
+                text(content: name)
+                button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name]; state[:names] -= [name] } })
+              end
+            end
+          end)
+          address, render = attach(first_connection, rows)
+          a_delete, b_delete = rows.render.tree.each.select { |node| node.type == :button }.map(&:cid)
+          expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:queued)
+          drain
+          runtime.refresh(rows)
+
+          expect(event(address, render['generation'], b_delete, 'activate', {}, 6)).to eq(:queued)
+          drain
+          expect(taken).to eq([[:delete, 'A'], [:delete, 'B']])
+        end
+      end
+
+      it 'applies a stale press when a status line after the button is removed' do
+        pressed = seen
+        state = { saved: true }
+        form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'saved', title: 'Saved') do
+          button(label: 'Save', on: { activate: ->(_event) { pressed << [:save] } })
+          text(content: 'Saved.') if state[:saved]
+        end)
+        address, render = attach(first_connection, form)
+        save = render.fetch('tree').fetch('children').first['cid']
+        state[:saved] = false
+        runtime.refresh(form)
+
+        expect(event(address, render['generation'], save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:save]])
+      end
+
       it 'applies a stale press when a disabled look-alike is appended after the button' do
         pressed = seen
         state = { second: false }
