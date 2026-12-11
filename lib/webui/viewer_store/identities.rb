@@ -245,11 +245,20 @@ module Lich
         private
 
         # The sibling alignment between +parent+'s children in +earlier+ and
-        # +target+'s here, computed once per pair.
+        # +target+'s here, computed once per pair. A keyed sibling pairs only
+        # with its own key, never by position with another: a component whose
+        # key changed is a new one.
         # @return [Array<Integer, nil>]
         def alignment(earlier, parent, target, alignments, budget)
-          alignments[[parent, target]] ||= SiblingAlignment.map(earlier.children_by_cid[parent].map { |old| earlier.step_by_cid[old] },
-                                                                children_by_cid[target].map { |new| step_by_cid[new] }, budget)
+          alignments[[parent, target]] ||= begin
+            olds = earlier.children_by_cid[parent]
+            news = children_by_cid[target]
+            map = SiblingAlignment.map(olds.map { |old| earlier.step_by_cid[old] }, news.map { |new| step_by_cid[new] }, budget)
+            map.each_with_index.map do |at, index|
+              keyed = at && (earlier.keyed_by_cid[olds[index]] || keyed_by_cid[news[at]])
+              at unless keyed && earlier.step_by_cid[olds[index]] != step_by_cid[news[at]]
+            end
+          end
         end
 
         # The child of +target+ that +cid+, a child of +parent+ in +earlier+,
