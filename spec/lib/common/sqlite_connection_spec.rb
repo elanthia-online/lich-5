@@ -889,7 +889,7 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         holders.each(&:join)
 
         # The claim is the lower bound: the kill waits out the whole pool wait.
-        # The upper bound only rules out a hang. 0.4 s of slack (1.5x) failed
+        # The upper bound only rules out a hang. 0.4 s of slack (1.67x) failed
         # on loaded runners, and a lock wait on top (0.8 s) was never told apart.
         pool_wait = Lich.sqlite_pool_timeout_s
         expect(result).to be_nil
