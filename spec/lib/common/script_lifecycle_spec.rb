@@ -3880,6 +3880,8 @@ RSpec.describe 'Lich::Common::Script lifecycle extensions' do
     end
 
     it 'bounds reload while another startup reservation is live' do
+      # Above join(2), so only the 0.01 s passed below can end the reload in time.
+      stub_const('Lich::Common::Script::LIBRARY_RELOAD_TIMEOUT', 30)
       reservation = Object.new
       script_class.class_variable_set(:@@loaded_libraries, Set['libutil'])
       script_class.__send__(:__begin_start, reservation, 'libutil', :force => true)
