@@ -291,6 +291,14 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(after.locate(before, 'page:p/stack:1/button:1')).to be_nil
   end
 
+  it 'never pairs a keyed control with one whose key changed, even alone in its place' do
+    menu = ->(key) { page(node(:group, "page:p/group:#{key}", [node(:button, "page:p/group:#{key}/button:0", label: 'Action')], key: key, label: nil)) }
+    before = identities(menu.call('actions'))
+    after = identities(menu.call('others'))
+    expect(after.locate(before, 'page:p/group:actions')).to be_nil
+    expect(after.locate(before, 'page:p/group:actions/button:0')).to be_nil
+  end
+
   it 'keeps a keyed control when only its label changes' do
     before = identities(page(node(:text_input, 'page:p/search', key: 'search', label: 'Search 4 items')))
     after = identities(page(node(:text_input, 'page:p/search', key: 'search', label: 'Search 5 items')))
