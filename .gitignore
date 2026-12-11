@@ -44,6 +44,7 @@ doc/yard/
 !spec/fixtures/README.md
 !spec/fixtures/streams/MANIFEST.md
 !bench/README.md
+!.github/pull_request_template.md
 
 # --- Test database artifacts ---
 spec/*.db
