@@ -250,6 +250,7 @@ module Lich
           respond "   #{$clean_lich_char}set <variable> [on|off]   set a global toggle variable on or off"
           respond "   #{$clean_lich_char}debuglogs                 show debug log retention setting"
           respond "   #{$clean_lich_char}debuglogs <number>        set how many debug logs to keep (default: #{Lich::MAX_DEBUG_LOGS_DEFAULT})"
+          respond "   #{$clean_lich_char}scriptlog <script> [on|off] start or stop a script's debug log (shows its state with neither)"
           respond
           respond "   #{$clean_lich_char}lich5-update --<command>  Lich5 ecosystem management "
           respond "                              see #{$clean_lich_char}lich5-update --help"
