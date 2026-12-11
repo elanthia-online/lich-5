@@ -712,14 +712,16 @@ RSpec.describe Lich::Common::DatabaseAdapter do
           sleep 0.01
         end
       end
-      occasional.join(5)
+      finished = occasional.join(5)
       stop = true
       looper.join
       occasional.join
 
       # Ten answers inside join(5) is the claim (a starved caller would not get
       # them); the largest wait only has to stay well short of starvation,
-      # not within a few GVL hand-offs on a loaded runner.
+      # not within a few GVL hand-offs on a loaded runner. The looper is
+      # stopped before checking, so a failure leaves no thread spinning.
+      expect(finished).to equal(occasional)
       expect(latencies.size).to eq(10)
       expect(latencies.max).to be < 2.0
     end
