@@ -6,7 +6,8 @@ module Lich
       # Serializes event validation and queue admission with delivery/detachment.
       # The yielded runtime work may enqueue callbacks, but never runs script code.
       # Only unchanged transfer/release authority can outlive a paint generation;
-      # compressed epochs are retained per viewer, never a render history.
+      # compressed epochs and the last few generations' control identities are
+      # retained per viewer, never a render history.
       # @param attachment [Attachment] exact viewer/page association
       # @param message [Hash] validated event envelope with generation and optional request
       # @return [Object] runtime admission result, or :queued for a duplicate request
@@ -66,8 +67,8 @@ module Lich
       private
 
       # A browser retries a stale toggle or plain button press against the newer
-      # tree, unchanged, as long as its control is still there (app.js
-      # replayRenderIntents). Doing that here instead keeps the user's order: a
+      # tree, unchanged, as long as the same control is still there (app.js
+      # replayRenderIntents, controlIdentity). Doing that here instead keeps the user's order: a
       # retry sent after the refusal could land behind the user's next action,
       # so a checkbox change followed by Close ran the Close first and lost the
       # change. The event then goes through the same validation against the
@@ -86,6 +87,12 @@ module Lich
 
         component = attachment.render&.tree&.find(message[:cid])
         return false unless component
+
+        # The ID must still name the control the user acted on. An unkeyed
+        # sibling inserted or removed before it moves positional IDs, so a stale
+        # press of Save could otherwise run the Delete that took its ID.
+        sent = attachment.replay_identities.dig(generation, message[:cid])
+        return false unless sent && sent == attachment.replay_identities.dig(current, message[:cid])
 
         case [component.type, message[:event].to_s]
         when [:checkbox, 'change'], [:toggle, 'change'] then true
