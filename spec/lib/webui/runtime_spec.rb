@@ -1176,6 +1176,43 @@ RSpec.describe Lich::WebUI::Runtime do
         end
       end
 
+      # The third review's cases. A keyed list that reorders keeps its stale
+      # clicks on their own row; an unkeyed row that moved is refused rather
+      # than run on the row that took its old place.
+      { 'swap' => [%w[a b], %w[b a]], 'rotation' => [%w[a b c], %w[b c a]] }.each do |change, (from, to)|
+        it "applies a stale press on a keyed row after a #{change} of the list" do
+          pressed = seen
+          state = { names: from }
+          rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: "keyed-#{change}", title: 'Keyed') do
+            state[:names].each { |name| stack(key: name) { text(content: name); button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } }
+          end)
+          address, render = attach(first_connection, rows)
+          a_delete = rows.render.tree.children.first.children.last.cid
+          state[:names] = to
+          runtime.refresh(rows)
+
+          expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:queued)
+          drain
+          expect(taken).to eq([[:delete, 'a']])
+        end
+      end
+
+      it 'refuses a stale press on an unkeyed row that moved, instead of running it on the row that took its place' do
+        pressed = seen
+        state = { names: %w[A B C] }
+        rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'moved', title: 'Moved') do
+          state[:names].each { |name| stack { text(content: name); button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } }
+        end)
+        address, render = attach(first_connection, rows)
+        a_delete = rows.render.tree.children.first.children.last.cid
+        state[:names] = %w[X B C A]
+        runtime.refresh(rows)
+
+        expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
       it 'applies a stale press when a status line after the button is removed' do
         pressed = seen
         state = { saved: true }
