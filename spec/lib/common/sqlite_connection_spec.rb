@@ -827,15 +827,17 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
     end
 
     it 'gives a writer queued behind four waiting connections its own lock wait instead of a pool timeout' do
-      # A 1 s busy timeout keeps the shape of the 5 s default (pool timeout
-      # three busy timeouts) and the same 0.6 s margin, in 1.6 s instead of 5.6 s.
-      allow(Lich).to receive(:sqlite_busy_timeout_ms).and_return(1000)
+      # A 1.2 s busy timeout keeps the shape of the 5 s default (pool timeout
+      # three busy timeouts) in 1.8 s instead of 5.6 s. COMMIT at 1.8 s keeps
+      # 0.6 s on both sides: after the first four writers give up (1.2 s) and
+      # before the queued writers that took their connections do (2.4 s).
+      allow(Lich).to receive(:sqlite_busy_timeout_ms).and_return(1200)
       db = open_db
       holder = hold_write_lock
       threads = concurrent_writers(db, 10)
       # Past the busy timeout: the four writers holding connections give up
       # and hand them to queued writers, which must still be waiting for them.
-      sleep 1.6
+      sleep 1.8
       holder.execute('COMMIT')
       outcomes = threads.map { |t| t.value.first }
 
