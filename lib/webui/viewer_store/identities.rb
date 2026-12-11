@@ -3,217 +3,237 @@
 module Lich
   module WebUI
     class ViewerStore
-      # Control identities of one delivered tree (see #control_identities). An
-      # identity is independent of position, so a control keeps it when an
-      # unkeyed sibling inserted or removed before it moves its ID. Every
-      # identity is unique within its tree. A position records, at each level of
-      # a component's path, what surrounds it (#identity_positions).
       # Properties a viewer can change (contract scope :viewer, in any component).
-      # They never enter an identity or a content digest. app.js VIEWER_PROPERTIES
-      # lists the same names.
+      # They never enter a content digest. app.js VIEWER_PROPERTIES lists the
+      # same names.
       VIEWER_PROPERTIES = Contract.schemas.each_value.flat_map do |schema|
         schema[:properties].select { |_name, definition| definition[:scope] == :viewer }.keys
       end.uniq.freeze
 
-      ControlIdentities = Data.define(:by_cid, :key_by_cid, :cid_by_key, :position_by_cid, :sign_by_cid) do
-        # Whether a look-alike is still in the same place: at every level, the
-        # same content before it and the same content of its own; and when an
-        # unkeyed sibling with the same content followed it, the same content up
-        # to that sibling too, so neither its own removal nor a roll of rows lets
-        # that sibling slide into its ID.
-        # @param earlier [Array] positions as linked levels, ending in []
-        # @param later [Array] positions as linked levels, ending in []
-        # @return [Boolean]
-        def self.same_place?(earlier, later)
-          until earlier.empty? || later.empty?
-            (was, earlier), (now, later) = earlier, later
-            if was.first == :keyed || now.first == :keyed
-              return false unless was == now
-            else
-              return false unless was[0] == now[0] && was[1] == now[1] && (was[2].nil? || was[2] == now[2])
+      # Aligns two sibling sequences the way a diff aligns lines, and reports
+      # only what every longest alignment agrees on. Mirrors alignSiblings in
+      # app.js.
+      module SiblingAlignment
+        # Upper bound on the cells one alignment may compute. A larger change
+        # aligns nothing, so every control in it is refused rather than guessed.
+        CELL_LIMIT = 4_000_000
+
+        module_function
+
+        # Aligns +earlier+ with +later+. An element is followed when every
+        # longest common subsequence matches it, and always to the same element.
+        # An element that no longest alignment matches (its content changed, or
+        # it was removed or added) is paired by position only inside a stretch
+        # between followed elements that holds the same number of such elements
+        # on both sides; anything else is not followed.
+        # @param earlier [Array<Integer>] step digests of the earlier siblings
+        # @param later [Array<Integer>] step digests of the later siblings
+        # @return [Array<Integer, nil>] index in +later+ for each earlier sibling, or nil
+        def map(earlier, later)
+          return Array.new(earlier.length) { |index| index } if earlier == later
+
+          matched = longest_matches(earlier, later)
+          return Array.new(earlier.length) unless matched
+
+          followed, old_used, new_used = matched
+          pair_gaps!(followed, old_used, new_used)
+          followed
+        end
+
+        # Pairs, by position, the elements no longest alignment matches, inside
+        # each stretch between followed elements that holds as many on both
+        # sides and nothing that some alignment matches.
+        # @return [void]
+        def pair_gaps!(followed, old_used, new_used)
+          anchors = followed.each_index.select { |index| followed[index] }
+          [[-1, -1], *anchors.map { |index| [index, followed[index]] }, [followed.length, new_used.length]].each_cons(2) do |(old_from, new_from), (old_to, new_to)|
+            next unless old_to - old_from == new_to - new_from
+            next if (old_from + 1...old_to).any? { |index| old_used[index] } || (new_from + 1...new_to).any? { |index| new_used[index] }
+
+            (old_from + 1...old_to).each { |index| followed[index] = new_from + index - old_from }
+          end
+        end
+
+        # Longest common subsequences of the two sequences, computed in a band
+        # around the diagonal that widens until it holds every longest one (an
+        # alignment drifting k diagonals away needs at least k edits).
+        # @return [Array(Array, Array, Array), nil] the partner every longest
+        #   alignment gives each earlier element (or nil), and whether some
+        #   longest alignment matches each earlier and each later element; nil
+        #   past CELL_LIMIT
+        def longest_matches(earlier, later)
+          width = [8, (earlier.length - later.length).abs].max
+          loop do
+            return if (2 * width + 1) * (earlier.length + 1) > CELL_LIMIT
+
+            result = banded(earlier, later, width)
+            return result if result
+
+            width *= 2
+          end
+        end
+
+        # One banded pass; nil when an edit script within the band is longer
+        # than the band, so a longest alignment may lie outside it.
+        # @return [Array(Array, Array, Array), nil]
+        def banded(earlier, later, width)
+          n = earlier.length
+          m = later.length
+          forward = band(n, m, width) { |i, j| earlier[i - 1] == later[j - 1] }
+          length = forward[n][m - n + width]
+          return if n + m - (2 * length) > width
+
+          backward = band(n, m, width, reverse: true) { |i, j| earlier[i] == later[j] }
+          at = ->(table, i, j) { (j - i).abs <= width && j.between?(0, m) ? table[i][j - i + width] : -1 }
+          followed = Array.new(n)
+          old_used = Array.new(n, false)
+          new_used = Array.new(m, false)
+          n.times do |i|
+            partners = []
+            skipped = -1
+            ([i - width, 0].max..[i + width + 1, m].min).each do |j|
+              skipped = [skipped, at.(forward, i, j) + at.(backward, i + 1, j)].max
+              next unless j < m && earlier[i] == later[j] && at.(forward, i, j) + 1 + at.(backward, i + 1, j + 1) == length
+
+              partners << j
+              new_used[j] = true
+            end
+            old_used[i] = !partners.empty?
+            followed[i] = partners.first if partners.length == 1 && skipped < length
+          end
+          [followed, old_used, new_used]
+        end
+
+        # Longest-common-subsequence lengths for prefixes (or, with +reverse+,
+        # suffixes) of the two sequences, for cells within +width+ diagonals;
+        # cells outside the band read as -1.
+        # @return [Array<Array<Integer>>] rows by earlier index, columns by diagonal offset
+        def band(n, m, width, reverse: false)
+          table = Array.new(n + 1) { Array.new((2 * width) + 1, -1) }
+          rows = reverse ? n.downto(0) : 0.upto(n)
+          rows.each do |i|
+            columns = ([i - width, 0].max..[i + width, m].min).to_a
+            (reverse ? columns.reverse : columns).each do |j|
+              edge = reverse ? (i == n || j == m) : (i.zero? || j.zero?)
+              table[i][j - i + width] = if edge
+                                          0
+                                        else
+                                          step = reverse ? 1 : -1
+                                          diagonal = table[i + step][j - i + width]
+                                          best = [cell(table, i + step, j, width, m), cell(table, i, j + step, width, m)].max
+                                          diagonal >= 0 && yield(i, j) ? [best, diagonal + 1].max : best
+                                        end
             end
           end
-          earlier.empty? && later.empty?
+          table
         end
 
-        # @param cid [String] component ID
-        # @return [Array, nil] identity, or nil when absent or not distinguishable
-        def [](cid)
-          by_cid[cid]
-        end
+        # @return [Integer] the cell, or -1 outside the table or the band
+        def cell(table, i, j, width, m)
+          return -1 if i.negative? || i >= table.length || j.negative? || j > m || (j - i).abs > width
 
-        # @param identity [Array] identity from this or another tree
-        # @param key [Integer] that identity's digest
-        # @return [String, nil] ID of the component here with exactly that identity
-        def find(identity, key)
-          cid = cid_by_key[key]
-          cid if cid && by_cid[cid] == identity
+          table[i][j - i + width]
         end
+      end
 
-        # Finds where a control of an earlier tree is in this one. A control with
-        # an identity is the component with that identity here, at the same ID or
-        # another, or nowhere. A look-alike, which has none, keeps its ID only
-        # while it is in the same place (.same_place?) and the component there
-        # now is not another control the earlier tree could tell apart.
+      # The shape of one delivered tree, kept per generation to find a control
+      # of one tree in a later one (#locate). It holds, for each component, its
+      # parent, its children, a digest of its step (a keyed child's ID segment;
+      # an unkeyed child's whole visible content) and its type and label.
+      ControlIdentities = Data.define(:root, :parent_by_cid, :children_by_cid, :index_by_cid, :step_by_cid, :sign_by_cid) do
+        # Finds where a control of an earlier tree is in this one, by aligning
+        # its siblings, then its parent's siblings and so on up to the page
+        # (SiblingAlignment.map). A keyed step aligns only with its own key. An
+        # unkeyed step aligns with the sibling that every longest alignment of
+        # the siblings' content gives it; one whose content changed is paired by
+        # position, with the same type and label, only where nothing around it is
+        # ambiguous.
+        #
+        # A stale event (+strict+) also needs, at every level, its neighbours
+        # still there: in a flat list, the line a control followed is what tells
+        # rows apart, so a vanished neighbour could mean it now belongs to the
+        # next row. Values do not, so an error line removed next to a field keeps
+        # its typed text.
         #
         # Without keys, two things cannot be told apart: look-alikes that match
-        # in every visible way trading places, and a control with no look-alike
-        # whose surroundings changed (one row replaced by another in a list of
-        # one). Key controls that stand for data.
-        # @param earlier [ControlIdentities] identities of the earlier tree
+        # in every visible way trading places, and a row replaced by a different
+        # one in the same place with nothing else to align. Key controls that
+        # stand for data.
+        # @param earlier [ControlIdentities] shape of the earlier tree
         # @param cid [String] the control's ID in the earlier tree
+        # @param strict [Boolean] require unchanged neighbours (stale events)
         # @return [String, nil] its ID here, or nil when gone or not distinguishable
-        def locate(earlier, cid)
-          identity = earlier[cid]
-          return find(identity, earlier.key_by_cid[cid]) if identity
+        def locate(earlier, cid, strict: false)
+          locator(earlier, strict: strict).call(cid)
+        end
 
-          was = earlier.position_by_cid[cid]
-          now = position_by_cid[cid]
-          return unless was && now && ControlIdentities.same_place?(was, now)
+        # A memoizing #locate for many controls of the same earlier tree.
+        # @param earlier [ControlIdentities] shape of the earlier tree
+        # @param strict [Boolean] require unchanged neighbours (stale events)
+        # @return [Proc] cid -> ID here, or nil
+        def locator(earlier, strict: false)
+          found = { earlier.root => root }
+          alignments = {}
+          walk = lambda do |cid|
+            return found[cid] if found.key?(cid)
 
-          current = self[cid]
-          cid unless current && earlier.find(current, key_by_cid[cid])
+            parent = earlier.parent_by_cid[cid]
+            target = parent && walk.call(parent)
+            found[cid] = target && step(earlier, parent, target, cid, strict, alignments)
+          end
+          walk
+        end
+
+        private
+
+        # The child of +target+ that +cid+, a child of +parent+ in +earlier+,
+        # aligns with, or nil.
+        # @return [String, nil]
+        def step(earlier, parent, target, cid, strict, alignments)
+          olds = earlier.children_by_cid[parent]
+          news = children_by_cid[target]
+          map = alignments[[parent, target]] ||= SiblingAlignment.map(olds.map { |old| earlier.step_by_cid[old] },
+                                                                      news.map { |new| step_by_cid[new] })
+          index = earlier.index_by_cid[cid]
+          at = map[index]
+          return unless at
+          return if strict && ((index.positive? && !map[index - 1]) || (index + 1 < olds.length && !map[index + 1]))
+
+          candidate = news[at]
+          candidate if step_by_cid[candidate] == earlier.step_by_cid[cid] || sign_by_cid[candidate] == earlier.sign_by_cid[cid]
         end
       end
 
       private
 
-      # Identifies every component of a delivered tree by what makes it the same
-      # control from one tree to the next, independent of its position. Unkeyed
-      # components take positional IDs (TreeBuilder#component), so an inserted or
-      # removed sibling hands an ID to a neighbour; an identity never moves with it.
-      #
-      # At each step of a component's path the identity holds one token:
-      # - a keyed step: its ID segment, type and key (a key never moves; a
-      #   keyed control keeps its identity when relabelled);
-      # - an unkeyed step: its type and label, when no other unkeyed sibling has
-      #   the same type and label and the same types and labels along the rest of
-      #   the path;
-      # - otherwise a digest of the step's whole visible content (every property
-      #   but VIEWER_PROPERTIES, throughout its subtree), when no such look-alike
-      #   sibling has the same content.
-      # When look-alikes have the same content too, the component cannot be told
-      # apart from them and has no identity (nil); ControlIdentities#locate finds
-      # it again only at its own ID. Look-alikes are compared without positions,
-      # which makes every identity unique in its tree; should two components
-      # ever share one, both get none. Values a viewer can change never enter an
-      # identity. Mirrors controlIdentities in app.js.
+      # Records the shape of a delivered tree (ControlIdentities): each
+      # component's parent, children and position among them, the digest of
+      # its step (a keyed child's ID segment, which never moves; an unkeyed
+      # child's whole visible content, every property but VIEWER_PROPERTIES
+      # throughout its subtree) and its type and label. Unkeyed components take
+      # positional IDs (TreeBuilder#component), so an inserted or removed
+      # sibling hands an ID to a neighbour; ControlIdentities#locate aligns
+      # content instead. Mirrors treeShape in app.js.
       # @param tree [Component] delivered page tree
-      # @return [ControlIdentities] identities of every component
+      # @return [ControlIdentities] shape of the tree
       # @api private
       def control_identities(tree)
-        memo = { signs: {}.compare_by_identity, sign_keys: {}.compare_by_identity, digests: {}.compare_by_identity }
-        by_cid = { tree.cid => [].freeze }
-        key_by_cid = { tree.cid => 0 }
-        identity_entries(tree, memo).each do |node, _path, tokens, key|
-          by_cid[node.cid] = tokens
-          key_by_cid[node.cid] = key if tokens
-        end
-        counts = Hash.new(0)
-        key_by_cid.each_value { |key| counts[key] += 1 }
-        cid_by_key = {}
-        key_by_cid.each { |cid, key| counts[key] == 1 ? cid_by_key[key] = cid : by_cid[cid] = nil }
-        positions = { tree.cid => [].freeze }
-        identity_positions(tree, memo, positions[tree.cid], positions)
-        signs = tree.each.to_h { |node| [node.cid, identity_sign(node, memo)] }
-        ControlIdentities.new(by_cid.freeze, key_by_cid.freeze, cid_by_key.freeze, positions.freeze, signs.freeze)
-      end
-
-      # Lists every node below +parent+ with a digest of its path (steps, types
-      # and labels), its tokens from parent's child down to it, and a digest of
-      # those tokens. Digests only group and index: two paths sharing one count
-      # as look-alikes, and an index hit is checked against the tokens, so a
-      # shared digest fails closed. Tokens are linked lists ([head, rest]) that
-      # share their tails, so each level adds one pair per node, not a copy.
-      # @param parent [Component] subtree root
-      # @param memo [Hash] per-tree caches of signs and content digests
-      # @return [Array<Array(Component, Integer, Array, Integer)>] node, path digest, tokens (nil once ambiguous), token digest
-      # @api private
-      def identity_entries(parent, memo)
-        children = parent.children.map do |child|
-          entries = identity_entries(child, memo)
-          entries.unshift([child, 0, [].freeze, 0])
-          [child, !child.props[:key].nil?, entries]
-        end
-        looks = Hash.new(0)
-        children.each do |child, keyed, entries|
-          next if keyed
-
-          # One count per sibling: a sibling holding two matching nodes (two rows
-          # below one container) is still one sibling; those rows are told
-          # apart one level down.
-          sign = identity_sign_key(child, memo)
-          entries.map { |entry| entry[1] }.uniq.each { |path| looks[[sign, path].hash] += 1 }
-        end
-        alike = Hash.new(0)
-        children.each do |child, keyed, entries|
-          next if keyed
-
-          sign = identity_sign_key(child, memo)
-          entries.map { |entry| entry[1] }.uniq.each do |path|
-            alike[[sign, path, identity_digest(child, memo)].hash] += 1 if looks[[sign, path].hash] > 1
+        digests = {}.compare_by_identity
+        parents = {}
+        children = {}
+        indexes = {}
+        steps = {}
+        signs = {}
+        tree.each do |node|
+          signs[node.cid] = [node.type, node.props[:label]].freeze
+          children[node.cid] = node.children.map(&:cid).freeze
+          node.children.each_with_index do |child, index|
+            parents[child.cid] = node.cid
+            indexes[child.cid] = index
+            steps[child.cid] = child.props[:key].nil? ? [:content, identity_digest(child, digests)].hash : [:keyed, identity_segment(node, child)].hash
           end
         end
-        children.flat_map do |child, keyed, entries|
-          sign = identity_sign(child, memo)
-          sign_key = identity_sign_key(child, memo)
-          step = keyed ? [:key, identity_segment(parent, child)].hash : 0
-          entries.map do |node, path, tokens, key|
-            token, token_key = identity_token(parent, child, keyed, sign, sign_key, path, looks, alike, memo)
-            found = token && tokens
-            [node, [step, sign_key, path].hash, found && [token, tokens].freeze, found ? [token_key, key].hash : 0]
-          end
-        end
-      end
-
-      # The token for +child+'s step on the path to one of its nodes.
-      # @return [Array(Array, Integer), nil] token and its digest, or nil when ambiguous
-      # @api private
-      def identity_token(parent, child, keyed, sign, sign_key, path, looks, alike, memo)
-        if keyed
-          segment = identity_segment(parent, child)
-          [[:keyed, segment].freeze, [1, segment].hash]
-        elsif looks[[sign_key, path].hash] == 1
-          [[:unique, sign].freeze, [2, sign_key].hash]
-        elsif alike[[sign_key, path, identity_digest(child, memo)].hash] == 1
-          [[:content, sign, identity_digest(child, memo)].freeze, [3, sign_key, identity_digest(child, memo)].hash]
-        end
-      end
-
-      # Records, for each node below +parent+, what surrounds it at each level of
-      # its path, as a linked list of levels. A keyed level is its ID segment,
-      # type and key (a key never moves). An unkeyed level is a digest of the
-      # content of the unkeyed siblings before it, a digest of its own content,
-      # and, when an unkeyed sibling with the same content follows, a digest of
-      # the content up to that sibling (nil otherwise).
-      # @param parent [Component] subtree root
-      # @param memo [Hash] per-tree caches
-      # @param levels [Array] position of +parent+
-      # @param positions [Hash{String => Array}] filled with each node's position
-      # @return [void]
-      # @api private
-      def identity_positions(parent, memo, levels, positions)
-        unkeyed = parent.children.select { |child| child.props[:key].nil? }
-        before = [0]
-        unkeyed.each { |child| before << [before.last, identity_digest(child, memo)].hash }
-        following = {}
-        upto = Array.new(unkeyed.length)
-        (unkeyed.length - 1).downto(0) do |index|
-          own = identity_digest(unkeyed[index], memo)
-          upto[index] = following[own] && before[following[own]]
-          following[own] = index
-        end
-        index = -1
-        parent.children.each do |child|
-          level = if child.props[:key].nil?
-                    index += 1
-                    [before[index], identity_digest(child, memo), upto[index]].freeze
-                  else
-                    [:keyed, identity_segment(parent, child)].freeze
-                  end
-          positions[child.cid] = [level, levels].freeze
-          identity_positions(child, memo, positions[child.cid], positions)
-        end
+        ControlIdentities.new(tree.cid, parents.freeze, children.freeze, indexes.freeze, steps.freeze, signs.freeze)
       end
 
       # A keyed step's own ID segment (its type and key, TreeBuilder#component),
@@ -226,31 +246,15 @@ module Lich
         child.cid.delete_prefix("#{parent.cid}/")
       end
 
-      # @param node [Component] delivered component
-      # @param memo [Hash] per-tree caches
-      # @return [Array] type and label
-      # @api private
-      def identity_sign(node, memo)
-        memo[:signs][node] ||= [node.type, node.props[:label]].freeze
-      end
-
-      # @param node [Component] delivered component
-      # @param memo [Hash] per-tree caches
-      # @return [Integer] digest of the node's type and label
-      # @api private
-      def identity_sign_key(node, memo)
-        memo[:sign_keys][node] ||= identity_sign(node, memo).hash
-      end
-
       # Digests a subtree's visible content: every property but those a viewer
       # can change (VIEWER_PROPERTIES), throughout the subtree.
       # @param node [Component] delivered component
-      # @param memo [Hash] per-tree caches
+      # @param digests [Hash] per-tree cache
       # @return [Integer] content digest
       # @api private
-      def identity_digest(node, memo)
-        memo[:digests][node] ||= [
-          node.type, node.props.except(*VIEWER_PROPERTIES), node.children.map { |child| identity_digest(child, memo) }
+      def identity_digest(node, digests)
+        digests[node] ||= [
+          node.type, node.props.except(*VIEWER_PROPERTIES), node.children.map { |child| identity_digest(child, digests) }
         ].hash
       end
     end

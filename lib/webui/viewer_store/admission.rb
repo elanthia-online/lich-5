@@ -86,12 +86,14 @@ module Lich
         return unless generation.is_a?(Integer) && generation.positive? && current && generation < current
         return if message.key?(:submission)
 
-        # Follow the control the user acted on by identity, never by ID alone: an
-        # unkeyed sibling inserted or removed before it moves positional IDs, so a
-        # stale press of Save could otherwise run the Delete that took its ID.
+        # Follow the control the user acted on by aligning the trees, never by
+        # ID alone: an unkeyed sibling inserted or removed before it moves
+        # positional IDs, so a stale press of Save could otherwise run the Delete
+        # that took its ID. Strict: a vanished neighbour refuses it, since a
+        # per-row action could now be another row's.
         sent = attachment.control_identities[generation]
         shown = attachment.control_identities[current]
-        cid = sent && shown&.locate(sent, message[:cid])
+        cid = sent && shown&.locate(sent, message[:cid], strict: true)
         component = cid && attachment.render&.tree&.find(cid)
         return unless component
         # A control relabelled since (a keyed Start that became Stop) is not the

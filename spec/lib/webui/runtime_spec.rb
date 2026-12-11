@@ -986,9 +986,19 @@ RSpec.describe Lich::WebUI::Runtime do
         expect(taken).to eq([['Save', 1]])
       end
 
-      it 'refuses it when both buttons share a label, since neither can be told apart' do
+      it 'follows the second of two look-alike buttons past a status line inserted above both' do
         shown[:labels] = %w[Remove Remove]
         address, old, second = attach_and_shift(status: true)
+        expect(event(address, old, second, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([['Remove', 1]])
+      end
+
+      it 'refuses a stale press on one of two look-alike buttons once one of them is gone' do
+        shown[:labels] = %w[Remove Remove]
+        address, old, second = attach_and_shift(status: false)
+        shown[:labels] = %w[Remove]
+        runtime.refresh(page)
         expect(event(address, old, second, 'activate', {}, 5)).to eq(:refused)
         drain
         expect(taken).to be_empty
@@ -1105,6 +1115,57 @@ RSpec.describe Lich::WebUI::Runtime do
         expect(event(address, render['generation'], first, 'activate', {}, 5)).to eq(:refused)
         drain
         expect(taken).to be_empty
+      end
+
+      # The second review's case: a Delete shown only on the selected row is
+      # the only Delete on the page in every render, so it says nothing about
+      # its row. Neither a moved selection nor a double press may run it on
+      # another row.
+      {
+        'flat'     => ->(name, delete) { text(content: name); delete&.call },
+        'in a row' => ->(name, delete) { stack { text(content: name); delete&.call } }
+      }.each do |layout, row|
+        {
+          'the selection moves to the next row'                 => [%w[A B C], 'B'],
+          'a double press deletes the row and selects the next' => [%w[B C], 'B']
+        }.each do |change, (later_names, later_selected)|
+          it "refuses a stale press on a Delete shown on the selected row only when #{change} (#{layout})" do
+            pressed = seen
+            state = { names: %w[A B C], selected: 'A' }
+            rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'selected', title: 'Selected') do
+              state[:names].each do |name|
+                delete = -> { button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } if state[:selected] == name
+                instance_exec(name, delete, &row)
+              end
+            end)
+            address, render = attach(first_connection, rows)
+            delete = rows.render.tree.each.find { |node| node.type == :button }.cid
+            state[:names], state[:selected] = later_names, later_selected
+            runtime.refresh(rows)
+
+            expect(event(address, render['generation'], delete, 'activate', {}, 5)).to eq(:refused)
+            drain
+            expect(taken).to be_empty
+          end
+        end
+      end
+
+      it 'applies a stale press when a disabled look-alike is appended after the button' do
+        pressed = seen
+        state = { second: false }
+        profile = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'profile', title: 'Profile') do
+          text(content: 'Profile')
+          button(label: 'Save', on: { activate: ->(_event) { pressed << [:save, 1] } })
+          button(label: 'Save', disabled: true, on: { activate: ->(_event) { pressed << [:save, 2] } }) if state[:second]
+        end)
+        address, render = attach(first_connection, profile)
+        save = render.fetch('tree').fetch('children').last['cid']
+        state[:second] = true
+        runtime.refresh(profile)
+
+        expect(event(address, render['generation'], save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:save, 1]])
       end
 
       it 'refuses a stale press when a checkbox-then-label list loses its first row and gains another' do
