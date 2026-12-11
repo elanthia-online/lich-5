@@ -1308,6 +1308,28 @@ for (const [change, laterNames, keyed, expected] of [['a keyed list swaps', ['b'
   });
 }
 
+test('a stale click is not retried when its panel is replaced while a status line appears', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'panel' }] });
+  const render = (generation, saved, name) => {
+    const cid = `root/stack:${saved ? 1 : 0}`;
+    receive({ type: 'render', page: 'panel', generation, bindings: { [`${cid}/button:1`]: ['activate'] },
+      tree: { type: 'page', cid: 'root', props: {}, children: (saved ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' }, children: [] }] : []).concat([
+        { type: 'stack', cid, props: {}, children: [
+          { type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] },
+          { type: 'button', cid: `${cid}/button:1`, props: { label: 'Delete' }, children: [] }
+        ] }]) } });
+  };
+  render(1, false, 'A');
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  render(2, true, 'X');
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'panel', cid: click.cid, event: 'activate', request: click.request });
+  render(2, true, 'X');
+  assert.deepEqual(sent.filter(message => message.event === 'activate' && message.request !== click.request), [], "X's Delete never gets A's click");
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 1);
+});
+
 test('a stale click is retried on its button when a disabled look-alike is appended after it', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'profile' }] });
