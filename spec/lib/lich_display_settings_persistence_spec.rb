@@ -240,7 +240,8 @@ RSpec.describe 'persisted display settings' do
     end
   end
 
-  it 'terminates a stuck child and retains its stderr in the timeout diagnostic' do
+  # :slow: waits out the helper's 2 s child timeout, which leaves a slow runner room to boot the child.
+  it 'terminates a stuck child and retains its stderr in the timeout diagnostic', :slow do
     expect do
       # 2 s shows the helper ends a stuck child and keeps its stderr as well as
       # 5 s did, against a child that would sleep a minute, and still leaves
