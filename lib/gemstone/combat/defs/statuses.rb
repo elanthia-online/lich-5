@@ -272,6 +272,30 @@ module Lich
                             /(?<target>.+?) is enraged by your attack\!/
                           ].freeze),
 
+            # CMAN Swiftkick (#2484). The caster sees "seems", bystanders
+            # "appears". The target group only admits an article-led
+            # creature name (bolded in the XML feed): when a creature kicks
+            # a player, the line's only bolded link is the ATTACKER, so a
+            # pattern that admitted the player target would enrage the
+            # creature that kicked. "You feel enraged!" (a creature kicking
+            # us) is left out for the same reason - the line starts with the
+            # bolded creature, not "You".
+            # Removal: only one creature calm-down has been seen (3.6s after
+            # the kick, 2026-12-02 log corpus); most kicked creatures died
+            # still enraged. The 11 player-side enrages (4.0-9.8s) all ended
+            # with the second-person "You calm down slightly, catching your
+            # breath.", which this pattern does not match. Whether every
+            # creature prints this line is unconfirmed, so the timer fallback
+            # in STATUS_DURATIONS stays. The pronoun arrives in its own link.
+            StatusDef.new(:enraged,
+                          [
+                            /You swiftly place your kick!  (?<target>(?:<pushBold\/>)?(?:The|An?) .+?) seems enraged!/,
+                            /delivers a well placed kick!  (?<target>(?:<pushBold\/>)?(?:The|An?) .+?) appears enraged!/
+                          ].freeze,
+                          [
+                            /(?<target>(?:<pushBold\/>)?(?:The|An?) .+?) calms down slightly, catching #{MK_PRE}(?:his|her|its)#{MK_POST} breath\./
+                          ].freeze),
+
             StatusDef.new(:natures_decay,
                           [
                             /An earthy, sweet aroma clings to (?<target>.+?) in a murky haze, accompanied by soot brown specks of leaf mold\./,
