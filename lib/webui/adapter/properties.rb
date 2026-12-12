@@ -73,7 +73,12 @@ module Lich
           end
           if definition[:scope] == :viewer
             if (page = root_for(node).page) && node.cid && node.published && !(%i[tabs select].include?(node.type) && @viewer && @dirty_roots[root_for(node)])
-              target = [page, node.cid, name]
+              # Publish with the root's other changes, after the callback that
+              # made them, instead of rendering the page once per write. The
+              # root is marked only after the write lands (below): a script
+              # thread can stall past the render delay, and an earlier mark
+              # would render the old value with nothing queued after it.
+              target = [page, node.cid, name, root_for(node)]
               next
             end
             validated = validate_property(node, handle, name, value)
@@ -145,8 +150,9 @@ module Lich
           dirty!(root_for(node))
         end
         if target
-          page, cid, name = target
-          page.set(cid, name, value, viewer: @viewer)
+          page, cid, name, root = target
+          page.set(cid, name, value, viewer: @viewer, refresh: false)
+          @mutex.synchronize { dirty!(root, values_only: true) }
         end
         nil
       rescue SchemaViolationError => error

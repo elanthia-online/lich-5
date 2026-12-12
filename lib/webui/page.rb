@@ -198,10 +198,12 @@ module Lich
       # @param property [Symbol] contract property name
       # @param value [Object] proposed value
       # @param viewer [String, nil] explicit viewer ID, or current callback context
+      # @param refresh [Boolean] schedule a refresh now; false when the caller has
+      #   already queued one that will include this write
       # @return [nil]
       # @see Runtime#write
-      def set(cid, property, value, viewer: nil)
-        bound_runtime.write(self, cid, property, value, viewer: viewer)
+      def set(cid, property, value, viewer: nil, refresh: true)
+        bound_runtime.write(self, cid, property, value, viewer: viewer, refresh: refresh)
       end
 
       # Reports host presentation capabilities, which may differ by platform.
