@@ -39,29 +39,48 @@ const changelog = shas => Buffer.from(
 ).toString('base64');
 
 let cases = 0;
-// reads: what each successive getContent call on the branch returns.
-async function run({ shas = SHAS, reads = [SHAS], pulls, fileType = 'file' } = {}) {
+const PENDING = [{ name: 'autorelease: pending' }];
+const BOT = { login: 'eo-release-bot[bot]' };
+// A release PR as the REST API returns it. Its head SHA is the pre-push one,
+// as pulls.list reported in run 48942508842.
+const releasePr = (over = {}) => ({ number: 2527, state: 'open', user: BOT, labels: PENDING,
+  base: { ref: 'main' }, head: { ref: BRANCH, sha: OLD_SHA }, ...over });
+// Release Please's `pr` output: its own PullRequest shape, labels as strings.
+const rpOutput = number => JSON.stringify({ headBranchName: BRANCH, baseBranchName: 'main', number,
+  title: 'chore(main): release 5.99.0', body: '', labels: ['autorelease: pending'], files: [] });
+
+// Each list is what successive calls return; the last entry repeats.
+//   reads: CHANGELOG commits per getContent call on the branch
+//   lists: open PRs per pulls.list call
+//   gets:  PR per pulls.get call
+async function run({ shas = SHAS, reads = [SHAS], lists = [[releasePr()]], gets = [releasePr()],
+  rpPr = '', fileType = 'file' } = {}) {
   const calls = [];
+  const listed = [];
+  const fetched = [];
   const delays = [];
-  const result = { failed: null, notice: null };
-  let n = 0;
-  const pr = { number: 2527, user: { login: 'eo-release-bot[bot]' },
-    labels: [{ name: 'autorelease: pending' }],
-    // pulls.list still reports the pre-push head, as observed in run 48942508842.
-    head: { ref: BRANCH, sha: OLD_SHA } };
+  const result = { failed: null, notice: null, warnings: [] };
+  const next = (seq, i) => seq[Math.min(i, seq.length - 1)];
   const github = {
     paginate: async (fn, args) => {
       assert.equal(fn, github.rest.pulls.list);
       assert.equal(args.base, 'main');
-      return pulls || [pr];
+      assert.equal(args.state, 'open');
+      listed.push(args);
+      return next(lists, listed.length - 1);
     },
     rest: {
-      pulls: { list: () => {} },
+      pulls: {
+        list: () => {},
+        get: async args => {
+          fetched.push(args.pull_number);
+          return { data: next(gets, fetched.length - 1) };
+        }
+      },
       repos: { getContent: async args => {
         calls.push(args.ref);
         if (args.ref === OLD_SHA) return { data: { type: 'file', content: changelog([]) } };
-        const body = reads[Math.min(n++, reads.length - 1)];
-        return { data: { type: fileType, content: changelog(body) } };
+        return { data: { type: fileType, content: changelog(next(reads, calls.length - 1)) } };
       } }
     }
   };
@@ -69,24 +88,33 @@ async function run({ shas = SHAS, reads = [SHAS], pulls, fileType = 'file' } = {
   await guard.runInNewContext({
     github, Buffer, Promise,
     context: { repo: { owner: 'elanthia-online', repo: 'lich-5' } },
-    process: { env: { RELEASEABLE_SHAS: shas.join(','), APP_BOT_LOGIN: 'eo-release-bot[bot]' } },
+    process: { env: { RELEASEABLE_SHAS: shas.join(','), APP_BOT_LOGIN: 'eo-release-bot[bot]', RP_PR: rpPr } },
     setTimeout: (fn, ms) => { delays.push(ms); fn(); },
     core: {
       info: () => {},
+      warning: msg => { result.warnings.push(msg); },
       notice: msg => { result.notice = msg; },
       setFailed: msg => { result.failed = msg; }
     }
   });
-  return { ...result, calls, delays };
+  return { ...result, calls, listed: listed.length, fetched, delays };
 }
 
+const NO_PR = /^Release Please produced no open pending release PR for the detected releaseable commits \(/;
+
 (async () => {
+  // The guard step is wired to Release Please's output.
+  assert.equal(step.env.RP_PR, '${{ steps.rp.outputs.pr }}');
+  assert.ok(workflow.jobs.stable.steps.some(s => s.id === 'rp' && /release-please-action/.test(s.uses)));
+
   // Stale PR head: the guard reads the branch, never the reported head SHA.
   let r = await run();
   assert.equal(r.failed, null);
   assert.match(r.notice, /#2527 includes all 3 releaseable commit\(s\)/);
   assert.deepEqual(r.calls, [`refs/heads/${BRANCH}`]);
   assert.deepEqual(r.delays, []);
+  assert.equal(r.listed, 1);
+  assert.deepEqual(r.fetched, []);
 
   // Branch read briefly stale: passes once a re-read sees every commit.
   r = await run({ reads: [[], SHAS.slice(0, 2), SHAS] });
@@ -103,22 +131,83 @@ async function run({ shas = SHAS, reads = [SHAS], pulls, fileType = 'file' } = {
   assert.ok(r.delays.every(ms => ms > 0));
 
   // A head SHA that moved on is never consulted, even when it is current.
-  r = await run({ pulls: [{ number: 9, user: { login: 'eo-release-bot[bot]' },
-    labels: [{ name: 'autorelease: pending' }], head: { ref: BRANCH, sha: NEW_SHA } }] });
+  r = await run({ lists: [[releasePr({ number: 9, head: { ref: BRANCH, sha: NEW_SHA } })]] });
   assert.equal(r.failed, null);
   assert.deepEqual(r.calls, [`refs/heads/${BRANCH}`]);
 
-  // Unchanged failure paths.
+  // Release Please just created the PR: the list does not show it yet, but
+  // the output names it, so the guard confirms it by number and never lists.
+  r = await run({ rpPr: rpOutput(2527), lists: [[]] });
+  assert.equal(r.failed, null);
+  assert.match(r.notice, /#2527 includes all 3/);
+  assert.deepEqual(r.fetched, [2527]);
+  assert.equal(r.listed, 0);
+  assert.deepEqual(r.delays, []);
+
+  // The output names the PR before its label lands: re-checked until it does.
+  r = await run({ rpPr: rpOutput(2527), gets: [releasePr({ labels: [] }), releasePr({ labels: [] }), releasePr()] });
+  assert.equal(r.failed, null);
+  assert.deepEqual(r.fetched, [2527, 2527, 2527]);
+  assert.equal(r.calls.length, 1);
+  assert.equal(r.delays.length, 2);
+
+  // The PR the output names never qualifies: fails after the bounded
+  // re-checks, saying why, without reading the CHANGELOG.
+  for (const [over, why] of [
+    [{ labels: [] }, 'no autorelease: pending label'],
+    [{ state: 'closed' }, 'state closed'],
+    [{ base: { ref: 'beta' } }, 'base beta'],
+    [{ user: { login: 'someone' } }, 'author someone'],
+  ]) {
+    r = await run({ rpPr: rpOutput(2527), gets: [releasePr(over)] });
+    assert.equal(r.failed, `Release Please produced no open pending release PR for the detected releaseable commits (Release Please PR #2527: ${why}).`);
+    assert.equal(r.fetched.length, 5);
+    assert.equal(r.delays.length, 4);
+    assert.deepEqual(r.calls, []);
+    assert.equal(r.listed, 0);
+  }
+
+  // "No code changes" placeholder (number 0), a missing or non-numeric
+  // number, and unreadable JSON all fall back to the list.
+  for (const rpPr of [rpOutput(0), JSON.stringify({ headBranchName: BRANCH }), rpOutput('abc'), 'null', '{oops']) {
+    r = await run({ rpPr });
+    assert.equal(r.failed, null, rpPr);
+    assert.deepEqual(r.fetched, [], rpPr);
+    assert.equal(r.listed, 1, rpPr);
+    assert.equal(r.warnings.length, rpPr === '{oops' ? 1 : 0, rpPr);
+  }
+
+  // No output and a list that is stale at first: re-listed until the PR, and
+  // then its label, appear.
+  r = await run({ lists: [[], [releasePr({ labels: [] })], [releasePr()]] });
+  assert.equal(r.failed, null);
+  assert.equal(r.listed, 3);
+  assert.equal(r.delays.length, 2);
+  assert.equal(r.calls.length, 1);
+
+  // The PR found on one attempt and its CHANGELOG catching up on the next.
+  r = await run({ lists: [[], [releasePr()]], reads: [[], SHAS] });
+  assert.equal(r.failed, null);
+  assert.equal(r.listed, 3);
+  assert.equal(r.calls.length, 2);
+
+  // Unchanged failure paths, now after the bounded re-checks.
   r = await run({ shas: [] });
   assert.equal(r.failed, 'Release Please canary received no releaseable commit SHAs.');
-  r = await run({ pulls: [] });
-  assert.match(r.failed, /produced no open pending release PR/);
-  r = await run({ pulls: [{ number: 3, user: { login: 'someone' },
-    labels: [{ name: 'autorelease: pending' }], head: { ref: BRANCH, sha: NEW_SHA } }] });
-  assert.match(r.failed, /produced no open pending release PR/);
+  assert.equal(r.listed, 0);
+  r = await run({ lists: [[]] });
+  assert.equal(r.failed, 'Release Please produced no open pending release PR for the detected releaseable commits (none in the open PR list).');
+  assert.equal(r.listed, 5);
+  assert.equal(r.delays.length, 4);
+  r = await run({ lists: [[releasePr({ number: 3, user: { login: 'someone' } })]] });
+  assert.match(r.failed, NO_PR);
+  r = await run({ lists: [[releasePr({ labels: [{ name: 'autorelease: tagged' }] })]] });
+  assert.match(r.failed, NO_PR);
   r = await run({ fileType: 'dir' });
   assert.equal(r.failed, 'Could not read CHANGELOG.md from candidate Release Please PR #2527.');
   assert.equal(r.calls.length, 1);
+  r = await run({ rpPr: rpOutput(2527), fileType: 'dir' });
+  assert.equal(r.failed, 'Could not read CHANGELOG.md from candidate Release Please PR #2527.');
 
   console.log(`PASS: release PR changelog guard; ${cases} inert cases`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
