@@ -174,6 +174,14 @@ describe DRCC do
     let(:sent) { [] }
     let(:stowed) { [] }
 
+    # An exit that escapes an example ends rspec early with status 0, which
+    # would hide every later failure. Turn it into a failure of the example.
+    around(:each) do |example|
+      example.run
+    rescue SystemExit
+      raise 'repair_own_tools stopped the script where the example expected it to continue'
+    end
+
     # Replies keyed by the repair command; any command not listed succeeds.
     # An Array value gives successive replies to the same command.
     # DRC.bput returns the matched text, so the stubs return the pattern constants.
@@ -187,9 +195,11 @@ describe DRCC do
 
     before(:each) do
       allow(DRCC).to receive(:check_consumables)
-      allow(DRCC).to receive(:get_crafting_item)
+      # get_crafting_item returns true when the item is in hand.
+      allow(DRCC).to receive(:get_crafting_item).and_return(true)
       allow(DRCC).to receive(:stow_crafting_item) { |name, *_rest| stowed << name }
       allow(DRC).to receive(:right_hand).and_return('hammer')
+      allow(DRC).to receive(:left_hand).and_return(nil)
     end
 
     context 'when the rub reply says the character is engaged' do
@@ -278,7 +288,7 @@ describe DRCC do
         result = DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
 
         expect(DRC).to have_received(:bput)
-          .with('pour my oil on my hammer', DRCC::REPAIR_SUCCESS, DRCC::REPAIR_ENGAGED)
+          .with('pour my oil on my hammer', DRCC::REPAIR_SUCCESS, DRCC::REPAIR_NOT_NEEDED, DRCC::REPAIR_ENGAGED, DRCC::REPAIR_CONFUSED)
         expect(Lich::Messaging.messages.map { |m| m[:message] }).to eq(['DRCC: Cannot repair in combat.'])
         expect(result).to eq(:engaged)
       end
@@ -356,7 +366,7 @@ describe DRCC do
         stub_repair_replies('pour my oil on my hammer' => DRCC::REPAIR_ENGAGED)
         # Stubbed rather than set: depending on load order Flags is the spec mock or the production class.
         allow(Flags).to receive(:[]).and_call_original
-        allow(Flags).to receive(:[]).with('proper-repair').and_return(true)
+        allow(Flags).to receive(:[]).with(DRCC::REPAIR_OWN_PROPER_FLAG).and_return(true)
         allow(Flags).to receive(:reset)
       end
 
@@ -364,7 +374,356 @@ describe DRCC do
         DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
 
         expect(UserVars.immune_list.keys).to eq(['hammer'])
+        expect(Flags).to have_received(:reset).with(DRCC::REPAIR_OWN_PROPER_FLAG).once
         expect(Flags).to have_received(:reset).with('proper-repair').once
+      end
+    end
+
+    # Flags as the game thread sets them: DRParser.check_events matches each
+    # line against every registered matcher (spec_helper stubs Flags.matchers
+    # to {}, so the matchers are captured from Flags.add here). Only the
+    # fragment 'Your excellent training in the ways of tool repair' is cited
+    # (dr-scripts workorders.lic:147, mining-buddy.lic:30); the speech line
+    # is unverified illustrative text.
+    context 'with the Proper Forging Tool Care line' do
+      let(:flags) { Lich::DragonRealms::Flags }
+      let(:matchers) { {} }
+      let(:proper_care_line) { 'Your excellent training in the ways of tool repair' }
+      let(:spoofed_line) { 'Bob says, "Your excellent training in the ways of tool repair is wasted."' }
+
+      def game_line(line)
+        matchers.each do |key, regexes|
+          match = regexes.lazy.map { |regex| line.match(regex) }.find(&:itself)
+          flags.record_match(key, regexes, match) if match
+        end
+      end
+
+      # +lines+ maps a repair command to the game line that arrives with it.
+      def stub_repair_lines(lines, replies = {})
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          sent << command
+          game_line(lines[command]) if lines[command]
+          replies.fetch(command, DRCC::REPAIR_SUCCESS)
+        end
+      end
+
+      before do
+        allow(flags).to receive(:add).and_wrap_original do |original, key, *patterns|
+          matchers[key] = original.call(key, *patterns)
+        end
+        allow(flags).to receive(:delete).and_wrap_original do |original, key|
+          matchers.delete(key)
+          original.call(key)
+        end
+      end
+
+      after do
+        flags.delete(DRCC::REPAIR_OWN_PROPER_FLAG)
+        flags.delete('proper-repair')
+      end
+
+      it 'records the immunity for a caller that never added a proper-repair flag (taskmaster, remedy)' do
+        stub_repair_lines('pour my oil on my hammer' => proper_care_line)
+
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(UserVars.immune_list.keys).to eq(['hammer'])
+      end
+
+      it 'does not record the immunity when someone says the phrase, even past an unanchored caller flag' do
+        flags.add('proper-repair', 'Your excellent training in the ways of tool repair') # as mining-buddy.lic:30 adds it
+        stub_repair_lines('pour my oil on my hammer' => spoofed_line)
+
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(UserVars.immune_list).to be_empty
+      end
+
+      it 'does not record the immunity from a caller flag that was already set before the call' do
+        flags.add('proper-repair', 'Your excellent training in the ways of tool repair')
+        flags['proper-repair'] = 'a match from before the call'
+        stub_repair_lines({}, 'rub my hammer with my wire brush' => DRCC::REPAIR_NOT_NEEDED)
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(UserVars.immune_list).to be_empty
+      end
+
+      it "leaves the caller's own proper-repair flag registered" do
+        flags.add('proper-repair', 'Your excellent training in the ways of tool repair')
+        stub_repair_lines({})
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(matchers.keys).to eq(['proper-repair'])
+      end
+
+      it 'removes its own flag when repairs stop on an engaged reply' do
+        stub_repair_lines({}, 'rub my hammer with my wire brush' => DRCC::REPAIR_ENGAGED)
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(flags).to have_received(:add).with(DRCC::REPAIR_OWN_PROPER_FLAG, DRCC::REPAIR_OWN_PROPER_CARE)
+        expect(matchers).to be_empty
+      end
+
+      it 'removes its own flag when a missing brush stops the script' do
+        stub_repair_lines({})
+        allow(DRCC).to receive(:get_crafting_item).with('wire brush', any_args).and_raise(SystemExit)
+
+        expect { DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt) }.to raise_error(SystemExit)
+        expect(matchers).to be_empty
+      end
+    end
+
+    context 'when the rub reply times out' do
+      before { stub_repair_replies('rub my hammer with my wire brush' => '') }
+
+      it 'puts the brush and the tool away, skips the oil and repairs the next tool' do
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(sent).to eq(['rub my hammer with my wire brush',
+                            'rub my tongs with my wire brush', 'pour my oil on my tongs'])
+        expect(stowed).to eq(['wire brush', 'hammer', 'wire brush', 'oil', 'tongs'])
+      end
+
+      it 'says which tool it left' do
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to eq(["DRCC: No reply to 'rub my hammer with my wire brush'. Leaving hammer for now."])
+      end
+    end
+
+    context 'when the pour reply times out' do
+      before { stub_repair_replies('pour my oil on my hammer' => '') }
+
+      it 'puts the oil and the tool away and repairs the next tool' do
+        result = DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(stowed).to eq(['wire brush', 'oil', 'hammer', 'wire brush', 'oil', 'tongs'])
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to eq(["DRCC: No reply to 'pour my oil on my hammer'. Leaving hammer for now."])
+        expect(result).to be_nil
+      end
+    end
+
+    context 'when the pour reply is Pour what and the retry says not damaged enough' do
+      before { stub_repair_replies('pour my oil on my hammer' => [DRCC::REPAIR_POUR_WHAT, DRCC::REPAIR_NOT_NEEDED]) }
+
+      it 'waits for not damaged enough on the retry, puts the oil away and repairs the next tool' do
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(DRC).to have_received(:bput)
+          .with('pour my oil on my hammer', DRCC::REPAIR_SUCCESS, DRCC::REPAIR_NOT_NEEDED, DRCC::REPAIR_ENGAGED, DRCC::REPAIR_CONFUSED)
+        expect(stowed).to eq(['wire brush', 'oil', 'hammer', 'wire brush', 'oil', 'tongs'])
+        expect(Lich::Messaging.messages).to be_empty
+      end
+    end
+
+    context 'when the pour reply is Pour what and the retry times out' do
+      before { stub_repair_replies('pour my oil on my hammer' => [DRCC::REPAIR_POUR_WHAT, '']) }
+
+      it 'puts the oil and the tool away, says so and repairs the next tool' do
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(stowed).to eq(['wire brush', 'oil', 'hammer', 'wire brush', 'oil', 'tongs'])
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to eq(["DRCC: No reply to 'pour my oil on my hammer'. Leaving hammer for now."])
+      end
+    end
+
+    context 'when the pour reply is Pour what and the oil re-GET times out' do
+      before do
+        stub_repair_replies('pour my oil on my hammer' => [DRCC::REPAIR_POUR_WHAT])
+        oil_gets = [true, false, true] # hammer's oil, its re-GET after Pour what (timed out), tongs' oil
+        allow(DRCC).to receive(:get_crafting_item).with('oil', any_args) { oil_gets.shift }
+      end
+
+      it 'sends no second pour, puts the oil and the tool away, says so and repairs the next tool' do
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(sent.count('pour my oil on my hammer')).to eq(1)
+        expect(stowed).to eq(['wire brush', 'oil', 'hammer', 'wire brush', 'oil', 'tongs'])
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to eq(['DRCC: Got no reply getting oil. Leaving hammer for now.'])
+        expect(sent).to include('pour my oil on my tongs')
+      end
+    end
+
+    context 'when the tool GET fails and the right hand holds something else' do
+      before do
+        stub_repair_replies
+        allow(DRCC).to receive(:get_crafting_item).with('hammer', any_args).and_return(false)
+        allow(DRC).to receive(:right_hand).and_return('tongs')
+      end
+
+      it 'does not work on the tool it does not hold' do
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(sent).to be_empty
+        expect(DRCC).not_to have_received(:get_crafting_item).with('wire brush', any_args)
+        expect(stowed).to be_empty
+      end
+    end
+
+    context 'when the tool GET times out but the tool is already in the right hand' do
+      before do
+        stub_repair_replies
+        allow(DRCC).to receive(:get_crafting_item).with('hammer', any_args).and_return(false)
+        allow(DRC).to receive(:right_hand).and_return('forging hammer')
+      end
+
+      it 'repairs the tool it holds' do
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(sent).to eq(['rub my hammer with my wire brush', 'pour my oil on my hammer'])
+        expect(stowed).to eq(['wire brush', 'oil', 'hammer'])
+      end
+    end
+
+    # get_crafting_item without skip_exit returns false only when its reply
+    # timed out (a final failure stops the script inside it).
+    context 'when the brush GET times out' do
+      before do
+        stub_repair_replies
+        allow(DRCC).to receive(:get_crafting_item).with('wire brush', any_args).and_return(false, true)
+      end
+
+      it 'does not rub, puts the tool away and repairs the next tool' do
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(sent).to eq(['rub my tongs with my wire brush', 'pour my oil on my tongs'])
+        expect(stowed).to eq(['hammer', 'wire brush', 'oil', 'tongs'])
+      end
+
+      it 'says which tool it left' do
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)
+
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to eq(['DRCC: Got no reply getting wire brush. Leaving hammer for now.'])
+      end
+    end
+
+    context 'when putting the brush away fails' do
+      before do
+        stub_repair_replies
+        allow(DRCC).to receive(:stow_crafting_item) do |name, *_rest|
+          stowed << name
+          name != 'wire brush'
+        end
+      end
+
+      it 'says what it could not put away' do
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to eq(['DRCC: Could not put away wire brush while repairing hammer.'])
+      end
+    end
+
+    describe 'the tools argument' do
+      before { stub_repair_replies }
+
+      it 'takes a single tool name as a String (mining-buddy passes one)' do
+        DRCC.repair_own_tools(info, 'pick', bag, bag_items, belt)
+
+        expect(sent).to eq(['rub my pick with my wire brush', 'pour my oil on my pick'])
+      end
+
+      it "drops immune tools from the caller's own Array (taskmaster reads it back)" do
+        UserVars.immune_list = { 'pestle' => Time.now + 600 }
+        tools = %w[pestle mortar]
+
+        DRCC.repair_own_tools(info, tools, bag, bag_items, belt)
+
+        expect(tools).to eq(['mortar'])
+      end
+    end
+
+    # The real get_crafting_item against a scripted game: each command gets
+    # the lines listed for it, matched like the real DRC.bput (String
+    # patterns as /p/i, the matched text returned, '' on a timeout). A line
+    # no pattern matches raises, as the real bput would sit out its timeout.
+    # Cited game text: 'You get' (GET_CRAFTING_SUCCESS), 'What were you
+    # referring to?' (GET_CRAFTING_NOT_FOUND_WERE), 'You need a free hand'
+    # (GET_CRAFTING_NO_FREE_HAND). The rest of each GET line and the
+    # 'Roundtime' line around REPAIR_SUCCESS are unverified illustrative text.
+    context 'with the real get_crafting_item and a missing brush or oil' do
+      let(:gameobj) { Lich::Common::GameObj }
+      let(:hammer) { ['9000001', 'hammer', 'forging hammer'] }
+      let(:brush) { ['9000003', 'brush', 'wire brush'] }
+      let(:replies) { Hash.new { |_h, command| raise "unexpected command #{command.inspect}" } }
+      let(:effects) { {} }
+      let(:failing_stows) { [] }
+
+      def hands(right: nil, left: nil)
+        gameobj.new_right_hand(*(right || [nil, nil, 'Empty']))
+        gameobj.new_left_hand(*(left || [nil, nil, 'Empty']))
+      end
+
+      def held
+        [gameobj.right_hand, gameobj.left_hand].map(&:name).reject { |name| name == 'Empty' }
+      end
+
+      def game(command, *lines, &effect)
+        replies[command] = lines
+        effects[command] = effect if effect
+      end
+
+      before do
+        hands
+        allow(DRCC).to receive(:get_crafting_item).and_call_original
+        allow(DRC).to receive(:right_hand).and_call_original
+        allow(DRC).to receive(:left_hand).and_call_original
+        allow(DRCC).to receive(:waitrt?)
+        allow(DRCC).to receive(:pause)
+        allow(DRC).to receive(:beep)
+        allow(DRC).to receive(:bput) do |command, *patterns|
+          sent << command
+          line = replies[command].shift.to_s
+          effects.delete(command)&.call
+          match = patterns.flatten.lazy.map { |p| line.match(p.is_a?(Regexp) ? p : /#{p}/i) }.find(&:itself)
+          raise "real bput would wait out its timeout: #{line.inspect}" if match.nil? && !line.empty?
+
+          match ? match.to_a.first : ''
+        end
+        # Puts the item away: it leaves whichever hand holds it. A name in
+        # failing_stows fails once and stays in hand.
+        allow(DRCC).to receive(:stow_crafting_item) do |name, *_rest|
+          stowed << name
+          next false if failing_stows.delete(name)
+
+          ref = name.delete_prefix('#')
+          if [gameobj.right_hand.id, gameobj.right_hand.name].any? { |v| v.to_s.include?(ref) } then hands(left: [gameobj.left_hand.id, gameobj.left_hand.noun, gameobj.left_hand.name])
+          elsif [gameobj.left_hand.id, gameobj.left_hand.name].any? { |v| v.to_s.include?(ref) } then hands(right: [gameobj.right_hand.id, gameobj.right_hand.noun, gameobj.right_hand.name])
+          end
+          true
+        end
+        game('get my hammer', 'You get a forging hammer from inside your backpack.') { hands(right: hammer) }
+      end
+
+      after { hands }
+
+      it 'still stops the script on a missing brush, but puts the tool away first' do
+        game('get my wire brush', 'What were you referring to?')
+
+        expect { DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt) }.to raise_error(SystemExit)
+        expect(stowed).to eq(['hammer'])
+        expect(held).to be_empty
+      end
+
+      it 'still stops the script when a brush left in hand blocks the oil GET, but puts the tool and the brush away first' do
+        game('get my wire brush', 'You get a wire brush from inside your backpack.') { hands(right: hammer, left: brush) }
+        game('rub my hammer with my wire brush', 'Roundtime: 5 sec.')
+        game('get my oil', 'You need a free hand to pick that up.')
+        failing_stows << 'wire brush' # the first put-away of the brush fails and leaves it in hand
+
+        expect { DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt) }.to raise_error(SystemExit)
+        expect(stowed).to eq(['wire brush', 'hammer', '#9000003'])
+        expect(held).to be_empty
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to include('DRCC: Could not put away wire brush while repairing hammer.')
       end
     end
 
