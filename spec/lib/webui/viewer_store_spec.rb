@@ -129,6 +129,26 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(second.input_requests).to be_empty
   end
 
+  it 'acknowledges accepted checkbox changes by request and keeps them through a redelivery' do
+    store = described_class.new
+    form = Lich::WebUI::Page.new(owner: owner, id: 'echo', title: 'Echo') do
+      checkbox(key: 'echo', label: 'Echo', checked: true)
+      text_input(key: 'token', value: '', sensitive: true)
+      button(key: 'close', label: 'Close')
+    end
+    viewer = store.attach(connection_id: 'one', address: 'echo', page: form)
+    render = form.render
+    store.deliver(viewer, render)
+    echo, token, close = render.tree.children
+    store.update(viewer, echo, :change, { value: false }, 4)
+    store.update(viewer, token, :change, { value: 'secret' }, 5)
+    store.update(viewer, close, :activate, {}, 6)
+    # The client keeps the sent state until a render names request 4.
+    expect(store.snapshot(viewer).input_requests).to eq(echo.cid => 4)
+    store.deliver(viewer, form.render)
+    expect(store.snapshot(viewer).input_requests).to eq(echo.cid => 4)
+  end
+
   it 'refuses radio selection before a render has been delivered without changing viewer state' do
     target = Lich::WebUI::Page.new(owner: owner, id: 'radio', title: 'Radio') do
       radio_option(group: 'choice', label: 'One', checked: true)
