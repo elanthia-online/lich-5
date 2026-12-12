@@ -317,6 +317,67 @@ RSpec.describe Lich::Common::SetupFiles do
     end
   end
 
+  describe '#get_shipped_data' do
+    let(:shipped_file) { File.join(data_dir, 'base-spells.yaml') }
+    let(:custom_file) { File.join(custom_data_dir, 'base-spells.yaml') }
+
+    before do
+      File.write(shipped_file, { spell_data: { 'Shield' => { 'mana' => 3 } } }.to_yaml)
+      FileUtils.mkdir_p(custom_data_dir)
+    end
+
+    it 'reads scripts/data past a scripts/data/custom copy that get_data returns' do
+      File.write(custom_file, { spell_data: { 'Shield' => { 'mana' => 99 } } }.to_yaml)
+
+      expect(setup_files.get_data('spells').spell_data).to eq({ 'Shield' => { 'mana' => 99 } })
+      expect(setup_files.get_shipped_data('spells').spell_data).to eq({ 'Shield' => { 'mana' => 3 } })
+    end
+
+    it 'leaves the cache alone: get_data still returns the custom copy afterwards' do
+      File.write(custom_file, { spell_data: { 'Shield' => { 'mana' => 99 } } }.to_yaml)
+      setup_files.get_data('spells')
+
+      setup_files.get_shipped_data('spells')
+
+      expect(setup_files.get_data('spells').spell_data).to eq({ 'Shield' => { 'mana' => 99 } })
+    end
+
+    it 'returns an OpenStruct with the same keys get_data gives the same file' do
+      expect(setup_files.get_shipped_data('spells')).to be_a(OpenStruct)
+      expect(setup_files.get_shipped_data('spells').to_h).to eq(setup_files.get_data('spells').to_h)
+    end
+
+    it 'reads the file afresh on every call' do
+      setup_files.get_shipped_data('spells')
+      File.write(shipped_file, { spell_data: { 'Shield' => { 'mana' => 4 } } }.to_yaml)
+
+      expect(setup_files.get_shipped_data('spells').spell_data).to eq({ 'Shield' => { 'mana' => 4 } })
+    end
+
+    it 'reads a tag only a permissive load takes (a Date), as get_data does' do
+      File.write(shipped_file, "added_on: 2026-11-21\n")
+
+      expect(setup_files.get_shipped_data('spells').added_on).to eq(Date.new(2026, 11, 21))
+    end
+
+    it 'returns an empty OpenStruct, with no report, when only a custom copy exists' do
+      File.delete(shipped_file)
+      File.write(custom_file, { spell_data: {} }.to_yaml)
+      allow(setup_files).to receive(:safe_message)
+
+      expect(setup_files.get_shipped_data('spells').to_h).to eq({})
+      expect(setup_files).not_to have_received(:safe_message)
+    end
+
+    it 'reports a shipped file that cannot be parsed, as get_data does, and returns an empty OpenStruct' do
+      File.write(shipped_file, "spell_data: [unclosed\n")
+      allow(setup_files).to receive(:safe_message)
+
+      expect(setup_files.get_shipped_data('spells').to_h).to eq({})
+      expect(setup_files).to have_received(:safe_message).with('bold', '*** ERROR PARSING YAML FILE ***')
+    end
+  end
+
   # Regression coverage for issue #1596: the cache must key freshness on file
   # content, not mtime. These specs pin File.mtime to a single frozen value so
   # every write shares an mtime -- the exact same-tick collision that occurs on

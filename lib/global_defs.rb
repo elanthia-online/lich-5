@@ -82,6 +82,17 @@ def get_data(type)
   $setupfiles.get_data(type)
 end
 
+# Returns data from the shipped scripts/data/base-{type}.yaml, read past any
+# scripts/data/custom copy that get_data returns in its place. Lazy-initializes
+# $setupfiles on first call.
+#
+# @param type [String] the data file type (e.g. 'crafting')
+# @return [OpenStruct] data from the shipped base-{type}.yaml
+def get_shipped_data(type)
+  $setupfiles ||= Lich::Common::SetupFiles.new
+  $setupfiles.get_shipped_data(type)
+end
+
 # Parses script arguments against definition patterns.
 # Delegates to Lich::Common::ArgParser.
 #

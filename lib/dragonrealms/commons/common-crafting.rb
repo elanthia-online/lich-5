@@ -351,6 +351,13 @@ module Lich
       # until_repaired. How many passes a worn tool needs is not known.
       REPAIR_OWN_MAX_PASSES = 10
 
+      # The repair_replies keys of data/base-crafting.yaml that the scripts
+      # leaving tools with a repairer read (dr-scripts workorders, taskmaster),
+      # and those of them that are lists of patterns; each other one is a
+      # single pattern. See {.repair_replies}.
+      REPAIR_REPLY_KEYS = %w[quote prompt offered declined ticket need_coin ready not_ready ticket_handed ticket_not_taken].freeze
+      REPAIR_REPLY_LISTS = %w[offered declined ticket_handed ticket_not_taken].freeze
+
       # Anchored so another player's speech can't start a trip to the shop.
       # The second form is the GET while invisible, from
       # DRCI::GET_ITEM_SUCCESS_PATTERNS ("You fade in for a moment as you ...").
@@ -1839,6 +1846,89 @@ module Lich
         stowed
       end
       private_class_method :repair_own_tool, :repair_own_tool_pass, :repair_own_apply, :repair_own_get_supply, :repair_own_stow
+
+      # What repairers answer when handed a tool: the repair_replies of
+      # get_data('crafting'), each of {REPAIR_REPLY_KEYS} present and usable.
+      #
+      # A copy of base-crafting.yaml in data/custom replaces the shipped file
+      # whole, so one from before repair_replies was added has none, and a
+      # hand-edited one may hold a list where a pattern belongs. Each key
+      # missing or unusable is taken from the shipped data/base-crafting.yaml
+      # (read past the copy, see SetupFiles#get_shipped_data), and one bold
+      # message says which. When the shipped file lacks some too, one bold
+      # message says so and the result is nil: the caller should leave no
+      # tool for repair rather than wait on replies that cannot match.
+      #
+      # A usable value is a non-empty list of patterns for a key in
+      # {REPAIR_REPLY_LISTS}, else one pattern; a pattern is a non-empty
+      # String that makes a valid regular expression. Nothing is memoized:
+      # the data is read on every call, so a caller memoizes once per run.
+      #
+      # @param label [String] put before each message, with ': '
+      #   (e.g. 'WorkOrders')
+      # @return [Hash{String => String, Array<String>}, nil] the replies, or
+      #   nil when even the shipped file has not every one
+      # @example
+      #   replies = DRCC.repair_replies(label: 'WorkOrders')
+      #   return unless replies
+      #
+      #   DRC.bput("give #{repairer}", *replies['offered'])
+      def repair_replies(label: 'DRCC')
+        found = get_data('crafting')['repair_replies']
+        found = {} unless found.is_a?(Hash)
+        stale = REPAIR_REPLY_KEYS.reject { |key| repair_reply_usable?(key, found[key]) }
+        return found if stale.empty?
+
+        shipped = shipped_repair_replies
+        unusable = stale.reject { |key| repair_reply_usable?(key, shipped[key]) }
+        if unusable.empty?
+          Lich::Messaging.msg('bold', "#{label}: data/custom/base-crafting.yaml has no usable repair_replies #{stale.join(', ')} (a copy from before they were added?); using the shipped data/base-crafting.yaml's. Update that copy.")
+          return found.merge(shipped.slice(*stale))
+        end
+
+        Lich::Messaging.msg('bold', "#{label}: base-crafting.yaml has no usable repair_replies #{stale.join(', ')}, and the shipped data/base-crafting.yaml has none for #{unusable.join(', ')}; tools are not left for repair or collected. Update dr-scripts.")
+        nil
+      end
+
+      # The repair_replies of the shipped data/base-crafting.yaml, read past
+      # any copy in data/custom; empty when the file is missing or holds none.
+      #
+      # @return [Hash]
+      # @api private
+      def shipped_repair_replies
+        replies = get_shipped_data('crafting')['repair_replies']
+        replies.is_a?(Hash) ? replies : {}
+      end
+
+      # Whether a repair_replies value is of the kind its key needs: a
+      # non-empty list of patterns for {REPAIR_REPLY_LISTS}, else one pattern.
+      #
+      # @param key [String]
+      # @param value [Object]
+      # @return [Boolean]
+      # @api private
+      def repair_reply_usable?(key, value)
+        return repair_pattern?(value) unless REPAIR_REPLY_LISTS.include?(key)
+
+        value.is_a?(Array) && !value.empty? && value.all? { |pattern| repair_pattern?(pattern) }
+      end
+
+      # Whether a value is a pattern DRC.bput can take: a non-empty String
+      # that makes a valid regular expression.
+      #
+      # @param value [Object]
+      # @return [Boolean]
+      # @api private
+      def repair_pattern?(value)
+        return false unless value.is_a?(String) && !value.empty?
+
+        Regexp.new(value)
+        true
+      rescue RegexpError
+        false
+      end
+
+      private_class_method :shipped_repair_replies, :repair_reply_usable?, :repair_pattern?
 
       # Makes sure +bag+ holds a consumable with at least +count+ uses. Gets
       # it from +bag+ and counts it; one with too few uses is disposed of and
