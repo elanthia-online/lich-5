@@ -160,7 +160,7 @@ RSpec.describe 'bounded Combatical drawing and successor controls' do
     _window, page = show(box)
     connection = Struct.new(:viewer_id, :messages).new('release', [])
     def connection.alive? = true
-    def connection.send_text(text) = messages << JSON.parse(text)
+    def connection.send_text(text, **) = messages << JSON.parse(text)
     service.runtime.handle(connection, type: 'attach', page: service.registry.address_for(page))
     deliver = lambda do
       render = connection.messages.reverse.find { |message| message['type'] == 'render' }

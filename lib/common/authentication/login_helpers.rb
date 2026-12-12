@@ -56,7 +56,7 @@ module Lich
         NON_INSTANCE_FLAGS = %w[
           keep-fe-string
           login gui no-gui without-frontend headless reconnect reconnected save
-          genie frostbite wrayth saga suks sentinel pipe no-wine no-gtk debug
+          genie frostbite wrayth saga suks sentinel pipe no-wine no-gtk debug bypass-gemcheck
         ].freeze
 
         # CLI options (key portion before '=') that are non-instance modifiers.

@@ -344,6 +344,50 @@ RSpec.describe Lich::DragonRealms::DRC do
       end
     end
 
+    # #leather and the leather: keyword are deprecated in YARD only: they must
+    # keep working unchanged until dr-scripts stops reading them.
+    describe '#leather (deprecated, still working)' do
+      # Built the way EquipmentManager#items builds them (equipmanager.rb:58),
+      # from the gear entries of dr-scripts profiles/Samples/SampleMoonMage-setup.yaml.
+      let(:gear) do
+        [
+          { adjective: 'rugged', name: 'gloves', is_leather: true, hinders_lockpicking: true, is_worn: true },
+          { adjective: 'target', name: 'shield', is_leather: false, hinders_lockpicking: true, is_worn: true },
+          { adjective: 'pine-handled', name: 'sledgehammer', hinders_lockpicking: false, is_worn: false }
+        ]
+      end
+      let(:items) do
+        gear.map do |entry|
+          described_class.new(name: entry[:name], adjective: entry[:adjective], leather: entry[:is_leather],
+                              hinders_locks: entry[:hinders_lockpicking], worn: entry[:is_worn])
+        end
+      end
+
+      it 'still takes leather: as a keyword of Item.new' do
+        expect(described_class.instance_method(:initialize).parameters).to include(%i[key leather])
+      end
+
+      it('returns true when built with leather: true') { expect(described_class.new(name: 'gloves', leather: true).leather).to be true }
+      it('returns false when built with leather: false') { expect(described_class.new(name: 'shield', leather: false).leather).to be false }
+      it('returns nil when leather: is left out') { expect(described_class.new(name: 'sledgehammer').leather).to be_nil }
+      it('returns nil for an item parsed from held-item text') { expect(described_class.from_text('rugged gloves').leather).to be_nil }
+
+      it 'still splits gear into leather and non-leather piles the way older crossing-repair copies do' do
+        expect(items.select(&:leather).map(&:short_name)).to eq(['rugged.gloves'])
+        expect(items.reject(&:leather).map(&:short_name)).to eq(['target.shield', 'pine-handled.sledgehammer'])
+      end
+
+      it 'leaves every other attribute of the gear entry as it was' do
+        gloves = items.first
+        expect([gloves.name, gloves.adjective, gloves.worn, gloves.hinders_lockpicking]).to eq(['gloves', 'rugged', true, true])
+      end
+
+      it 'prints nothing to the player when built with leather: or read back' do
+        described_class.new(name: 'gloves', leather: true).leather
+        expect(Lich::Messaging.messages).to be_empty
+      end
+    end
+
     describe '#short_name' do
       it('returns adjective.name when adjective is present') { expect(described_class.new(name: 'sword', adjective: 'steel').short_name).to eq('steel.sword') }
       it('returns name alone when no adjective') { expect(described_class.new(name: 'sword').short_name).to eq('sword') }
@@ -906,6 +950,40 @@ RSpec.describe Lich::DragonRealms::DRC do
           raise ArgumentError, 'time interval must not be negative' if seconds.to_f.negative?
 
           sleep(0.001)
+        end
+      end
+
+      # no_resend: a command that pays (MARK NOTICE) must go out once. Each
+      # refusal bput would answer with a resend may belong to another command.
+      context 'with no_resend' do
+        [
+          '...wait 1 seconds.',
+          'Sorry, you may only type ahead 1 command.',
+          "You can't do that while you are asleep.",
+          'You must be standing to do that.',
+          'For some strange reason you are unable to do that.  The world somehow seems frozen in place.',
+          'You are still stunned.',
+          "You can't do that while entangled in a web.",
+          'That would give away your hiding place.',
+          'You are a bit too busy performing to do that.'
+        ].each do |refusal|
+          it "sends once and reads past #{refusal.inspect}" do
+            game([refusal, 'You get a gem from inside your pouch.'])
+            expect(described_class.bput('get my gem from my pouch', { 'no_resend' => true }, 'You get')).to eq('You get')
+            expect(sent).to eq(['get my gem from my pouch'])
+          end
+        end
+
+        it 'still waits out roundtime before the one send' do
+          game(['You get a gem from inside your pouch.'])
+          described_class.bput('get my gem from my pouch', { 'no_resend' => true }, 'You get')
+          expect(described_class).to have_received(:waitrt?)
+        end
+
+        it 'times out, sent once, when the command itself was refused' do
+          game(['Sorry, you may only type ahead 1 command.'])
+          expect(described_class.bput('get my gem from my pouch', { 'no_resend' => true, 'timeout' => 0 }, 'You get')).to eq('')
+          expect(sent).to eq(['get my gem from my pouch'])
         end
       end
 

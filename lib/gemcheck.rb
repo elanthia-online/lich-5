@@ -27,6 +27,12 @@ module Lich
     CONSENT_TIMEOUT_SECONDS = 120
     BUNDLER_RECOVERY_TIMEOUT_SECONDS = 120
     ALERT_TIMEOUT_SECONDS = 120
+    # Developer escape hatch: skip the startup gem check and the gem repairs
+    # init.rb offers, for example while changing the Gemfile before the
+    # Ruby4Lich5 manifest follows. See bypass_requested?.
+    BYPASS_FLAG = '--bypass-gemcheck'
+    BYPASS_ENV  = 'LICH_BYPASS_GEMCHECK'
+    BYPASS_ENV_OFF = %w[0 false no off].freeze
 
     # Records why a recovery did not run without treating that decision as a
     # manifest or Bundler failure.
@@ -45,6 +51,8 @@ module Lich
     # @param groups [Array<Symbol>] Bundler groups to verify
     # @return [void]
     def verify!(*groups)
+      return note_bypass if bypass_requested?
+
       groups = [:default] if groups.empty?
       configure_gemfile!
 
@@ -111,13 +119,62 @@ module Lich
         recovery.save_accepted_manifest(check.plan)
         return true
       end
-      exit 1 unless recovery_units_approved?(check.plan.units, groups)
+      exit 1 unless recovery_units_approved?(check.plan.units, groups, needed: check.needed)
 
-      write_recovery_log(missing: check.needed, groups: groups, units: check.plan.units)
+      write_recovery_log(missing: check.needed, groups: groups, units: check.plan.units, version_repairs: installed_names(check.needed))
       result = recovery.recover(check.needed, force: true, plan: check.plan, restart: true, preserve_newer: true)
       raise recovery_error(result) unless result.success?
       raise DependencyRecovery::Error, 'accepted-version repair did not schedule its required restart' unless result.restart_required
       exit_after_scheduled_repair!
+    end
+
+    # Whether this start skips the gem check: the --bypass-gemcheck argument
+    # (any case), or LICH_BYPASS_GEMCHECK set to anything but empty, 0,
+    # false, no or off. Then GemCheck and init.rb's sqlite3 and gtk3 load
+    # repairs neither check, pin nor repair gems: normal RubyGems version
+    # resolution applies, and a missing gem raises its LoadError where
+    # it is required. (Lich::Util.install_gem_requirements, which a few
+    # built-in loaders use for ffi, os and kramdown, still installs a missing
+    # gem.)
+    # @param argv [Array<String>]
+    # @param env [#[]]
+    # @return [Boolean]
+    def bypass_requested?(argv = ARGV, env = ENV)
+      return true if bypass_flag_given?(argv)
+
+      value = env[BYPASS_ENV].to_s.strip.downcase
+      !value.empty? && !BYPASS_ENV_OFF.include?(value)
+    end
+
+    # @param argv [Array<String>]
+    # @return [Boolean] whether +argv+ holds the --bypass-gemcheck argument
+    def bypass_flag_given?(argv = ARGV)
+      Array(argv).any? { |arg| bypass_flag?(arg) }
+    end
+
+    # @param arg [String] one command-line argument
+    # @return [Boolean] whether +arg+ is --bypass-gemcheck, in any case
+    def bypass_flag?(arg)
+      arg.to_s.casecmp?(BYPASS_FLAG)
+    end
+
+    # The startup arguments that choose what Lich does. --bypass-gemcheck is
+    # only a modifier, so a launch with nothing else still opens the default
+    # GUI launcher (see main.rb).
+    # @param argv [Array<String>]
+    # @return [Array<String>] +argv+ without --bypass-gemcheck
+    def launch_args(argv = ARGV)
+      Array(argv).reject { |arg| bypass_flag?(arg) }
+    end
+
+    # Records, for the debug log and the console, that the check was skipped.
+    # @return [void]
+    def note_bypass
+      source = bypass_flag_given? ? BYPASS_FLAG : BYPASS_ENV
+      message = "Gem check bypassed (#{source}): GemCheck does not check, pin or repair gems."
+      note(message)
+      safe_call { $stderr.puts("warning: #{message}") }
+      nil
     end
 
     # The one place that decides whether a gem repair that finishes after this
@@ -160,7 +217,8 @@ module Lich
     end
 
     # The accepted manifest publishes no target for this Windows Ruby (for
-    # example native ARM64 RubyInstaller, while Ruby4Lich5 ships only x64), so
+    # example an x86 RubyInstaller: Ruby4Lich5 publishes x64 and ARM64
+    # manifests, and other runtimes read the x64 one), so
     # there are no accepted versions to enforce and nothing to repair from.
     # Apply the plain missing-gem check instead of refusing to start; a
     # malformed manifest still fails closed in verify_windows!; an unreachable
@@ -317,12 +375,17 @@ module Lich
     # @param units [Array<Hash>] validated manifest units
     # @param groups [Array<Symbol>] dependency groups being recovered
     # @return [Boolean]
-    def recovery_units_approved?(units, groups)
+    # @param needed [Array<String>, nil] the accepted-version check's +needed+:
+    #   the packages that triggered the repair. Approving it installs each
+    #   selected unit's whole +install_order+, which can include more. Only
+    #   verify_windows! passes it; nil means a repair of every unit member
+    #   (a missing gem, or init.rb's forced reinstall after a load failure).
+    def recovery_units_approved?(units, groups, needed: nil)
       decision = confirm_recovery_units(units)
       return true if decision == :approved
 
       reason = consent_failure_reason(decision)
-      report_consent_failure(units, groups, reason)
+      report_consent_failure(units, groups, reason, needed: needed)
       false
     end
 
@@ -404,12 +467,66 @@ module Lich
     # @param units [Array<Hash>] recovery units the user did not approve
     # @param groups [Array<Symbol>] dependency groups being recovered
     # @param reason [String] user-decision or UI-availability reason
+    # @param needed [Array<String>, nil] see #recovery_units_approved?
     # @return [void]
-    def report_consent_failure(units, groups, reason)
+    def report_consent_failure(units, groups, reason, needed: nil)
       error = ConsentError.new(reason)
-      missing = units.flat_map { |unit| Array(unit['members']) }.uniq
-      write_log(missing: missing, groups: groups, error: error)
-      show_notice("Required gem#{'s' if missing.length != 1} #{missing.join(', ')} not installed. Exiting.")
+      names = (needed || units.flat_map { |unit| Array(unit['members']) }).uniq
+      # Only the accepted-version check knows an installed gem needs another
+      # version. Elsewhere an installed gem is being reinstalled, for example
+      # after its native library failed to load.
+      version_repairs = needed ? installed_names(needed) : []
+      write_log(missing: names, groups: groups, error: error, version_repairs: version_repairs)
+      show_notice(consent_failure_notice(reason, names, version_repairs: version_repairs, timeout: CONSENT_TIMEOUT_SECONDS))
+    end
+
+    # The notice after a repair prompt was not approved. It says why nothing
+    # was installed, then lists gems that are not installed apart from
+    # installed ones: as needing a version repair when the accepted-version
+    # check said so (+version_repairs+), else as needing a repair.
+    # @param reason [String] from #consent_failure_reason
+    # @param names [Array<String>] the gems the repair was for
+    # @param version_repairs [Array<String>] installed gems needing another version
+    # @param timeout [Integer] the prompt's timeout in seconds
+    # @return [String]
+    def consent_failure_notice(reason, names, version_repairs: [], timeout: CONSENT_TIMEOUT_SECONDS)
+      missing, installed = names.partition { |name| installed_versions(name).empty? }
+      versioned, other = installed.partition { |name| version_repairs.include?(name) }
+      lines = [consent_notice_opening(reason, timeout)]
+      lines << "Not installed: #{missing.join(', ')}" unless missing.empty?
+      lines << "Installed, but need a version repair: #{versioned.join(', ')}" unless versioned.empty?
+      lines << "Installed, but need a repair: #{other.join(', ')}" unless other.empty?
+      lines << 'Lich cannot start without them. Start Lich again to be asked again.'
+      lines << "Details: #{File.join(TEMP_DIR, LOG_FILENAME)}"
+      lines.join("\n")
+    end
+
+    # @param reason [String] from #consent_failure_reason
+    # @param timeout [Integer] the prompt's timeout in seconds
+    # @return [String]
+    def consent_notice_opening(reason, timeout)
+      case reason
+      when 'user consent timed out'
+        minutes = (timeout % 60).zero? ? "#{timeout / 60} minute#{'s' unless timeout == 60}" : "#{timeout} seconds"
+        "The gem repair prompt was not answered within #{minutes}, so nothing was installed."
+      when 'user declined installation' then 'The gem repair was declined, so nothing was installed.'
+      when 'user consent not available' then 'Lich could not show the gem repair prompt, so nothing was installed.'
+      else 'The gem repair was not approved, so nothing was installed.'
+      end
+    end
+
+    # @param names [Array<String>]
+    # @return [Array<String>] those with at least one version installed
+    def installed_names(names)
+      Array(names).reject { |name| installed_versions(name).empty? }
+    end
+
+    # @param name [String]
+    # @return [Array<Gem::Version>] every installed version of +name+
+    def installed_versions(name)
+      Gem::Specification.find_all_by_name(name).map(&:version).sort
+    rescue StandardError
+      []
     end
 
     # @param missing [Array<String>]
@@ -418,7 +535,7 @@ module Lich
     # @return [void]
     def report_bundler_consent_failure(missing, groups, reason)
       write_log(missing: missing, groups: groups, error: ConsentError.new(reason))
-      show_notice("Required gem#{'s' if missing.length != 1} #{missing.join(', ')} not installed. Exiting.")
+      show_notice(consent_failure_notice(reason, missing, timeout: BUNDLER_RECOVERY_TIMEOUT_SECONDS))
     end
 
     # Reads required declarations without evaluating Windows Gemfile plugins.
@@ -527,6 +644,8 @@ module Lich
         "This Ruby installation has a missing gem dependency.\nRepair or reinstall Ruby4Lich5, then retry."
       when AcceptedGemPolicy::PolicyError
         "Installed gems cannot satisfy the accepted runtime policy and declared dependencies.\nAsk the release maintainer to check compatibility for this Lich version."
+      when ConsentError
+        "No gem repair ran: #{error.message}.\nThe gems listed below were not changed; start Lich again to be asked again."
       when DeclarationError
         "Lich could not read its required gem declarations.\nRestore the Gemfile or correct its permissions, then retry."
       else message
@@ -539,8 +658,9 @@ module Lich
     # @param groups [Array<Symbol>]
     # @param units [Array<Hash>]
     # @return [void]
-    def write_recovery_log(missing:, groups:, units:)
-      write_log(missing: missing, groups: groups, event: 'recovery', recovery_units: units)
+    # @param version_repairs [Array<String>] see #write_log
+    def write_recovery_log(missing:, groups:, units:, version_repairs: [])
+      write_log(missing: missing, groups: groups, event: 'recovery', recovery_units: units, version_repairs: version_repairs)
     end
 
     # Installed gems at or above a package's minimum but below its accepted
@@ -659,7 +779,10 @@ module Lich
     # @param recovery_units [Array<Hash>, nil] approved manifest units
     # @param recovery_note [String, nil] additional approved recovery detail
     # @return [void]
-    def write_log(missing: [], groups: [:default], error: nil, event: 'failure', recovery_units: nil, recovery_note: nil)
+    # @param version_repairs [Array<String>] installed gems the accepted-version
+    #   check needs at another version. Only verify_windows! knows this, so
+    #   every other caller leaves it empty and its gems stay under "Missing".
+    def write_log(missing: [], groups: [:default], error: nil, event: 'failure', recovery_units: nil, recovery_note: nil, version_repairs: [])
       log_path = File.join(TEMP_DIR, LOG_FILENAME)
       # verify! can run before init.rb creates TEMP_DIR (fresh install), so
       # ensure the directory exists or the alert would cite a log we never wrote.
@@ -709,8 +832,17 @@ module Lich
         f.puts
 
         if missing.any?
-          f.puts '  Missing gems (detected):'
-          missing.each { |name| f.puts "    - #{name}" }
+          # An accepted-version repair also covers installed gems at a version
+          # this start does not accept; those are listed on their own.
+          repair, absent = missing.partition { |name| version_repairs.include?(name) }
+          unless absent.empty?
+            f.puts '  Missing gems (detected):'
+            absent.each { |name| f.puts "    - #{name}" }
+          end
+          unless repair.empty?
+            f.puts '  Installed gems needing a version repair:'
+            repair.each { |name| f.puts "    - #{name} (installed: #{installed_versions(name).join(', ')})" }
+          end
         else
           f.puts '  Missing gems (detected): none identified by GemCheck'
         end
@@ -724,7 +856,7 @@ module Lich
         end
 
         f.puts '  Declared dependencies in requested groups:'
-        safe_call { dependency_report(groups, floors: error.is_a?(AcceptedGemPolicy::RubyInventoryFloorError) ? error.gems : []) }.to_s.each_line do |line|
+        safe_call { dependency_report(groups, floors: error.is_a?(AcceptedGemPolicy::RubyInventoryFloorError) ? error.gems : [], repairs: version_repairs) }.to_s.each_line do |line|
           f.puts "    #{line.chomp}"
         end
         f.puts
@@ -764,7 +896,9 @@ module Lich
     # @param groups [Array<Symbol>]
     # @param floors [Array<Hash>] RubyInventoryFloorError#gems entries
     # @return [String]
-    def dependency_report(groups, floors: [])
+    # @param repairs [Array<String>] installed gems the accepted-version check
+    #   needs at another version; shown as needing a version repair, not as OK
+    def dependency_report(groups, floors: [], repairs: [])
       deps = required_dependencies(groups)
       return '(none)' if deps.empty?
 
@@ -772,6 +906,7 @@ module Lich
       deps.sort_by(&:name).map do |dep|
         installed = Gem::Specification.find_all_by_name(dep.name, dep.requirement)
         status = installed.any? ? "OK (#{installed.map(&:version).join(', ')})" : 'MISSING'
+        status = "NEEDS VERSION REPAIR (#{installed.map(&:version).join(', ')} installed)" if installed.any? && Array(repairs).include?(dep.name)
         status = "BELOW FLOOR #{below[dep.name].fetch(:floor)} (#{installed.any? ? installed.map(&:version).join(', ') : 'none installed'})" if below.key?(dep.name)
         "#{dep.name.ljust(24)} #{dep.requirement.to_s.ljust(20)} #{status}"
       end.join("\n")

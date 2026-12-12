@@ -90,7 +90,8 @@ const MACOS_FILES = [
   'lib/webui/native/macos/Info.plist', 'lib/webui/native/macos/build.sh', 'lib/webui/native/macos/window.js',
   'spec/lib/webui/native_host_presentation_spec.rb', 'spec/webui/native_presentation.swift',
   'spec/spec_helper.rb', 'spec/support/data_dir.rb', 'spec/support/frontend_mock.rb',
-  'spec/support/real_keychain_fence.rb', 'spec/support/terminal_fence.rb', '.rspec',
+  'spec/support/real_keychain_fence.rb', 'spec/support/terminal_fence.rb', 'spec/support/gemcheck_bypass_fence.rb',
+  '.rspec',
 ];
 
 // Startup and gem recovery, which only the Windows job runs end to end.

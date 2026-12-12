@@ -80,6 +80,15 @@ module Lich
       # ORDER refusal when the character has no free hand for the item
       ORDER_HANDS_FULL_PATTERN = /^You realize your hands are full, and stop\./ unless defined?(ORDER_HANDS_FULL_PATTERN)
 
+      # Replies to ORDER <n> FROM <npc>, used by {.order_from_npc_result}.
+      # The sale and "that much" are the Shard theurgist's (2026-12-04 log);
+      # "enough" is the reply theurgy.lic waits for from the monk.
+      ORDER_FROM_NPC_SUCCESS_PATTERN = /^You decide to purchase/ unless defined?(ORDER_FROM_NPC_SUCCESS_PATTERN)
+      ORDER_FROM_NPC_NO_COINS_PATTERN = /^You realize you don't have (?:that much|enough)/ unless defined?(ORDER_FROM_NPC_NO_COINS_PATTERN)
+
+      # The towns find.lic takes as its first argument, in its own spelling.
+      FIND_NPC_TOWNS = %w[crossing dirge shard boar riverhaven].freeze unless defined?(FIND_NPC_TOWNS)
+
       # Visit a merchant and sell an item.
       # Usually to sell junk at pawn shops.
       #
@@ -222,6 +231,94 @@ module Lich
         when /takes some coins from you/i then :bought
         else :timeout
         end
+      end
+
+      # Find an NPC that wanders around town and order from its menu, e.g.
+      # the Shard theurgist's primers. The fixed-shop counterpart is
+      # {.order_item_result}; this differs in two ways:
+      # - the NPC is found with find.lic (the routes are +wandering_npcs+ in
+      #   base-town), not walked to by room id;
+      # - ORDER names the NPC (+order 103 from theurgist+) and is sent once:
+      #   the NPC sells at once, with no quote to confirm.
+      #
+      # Each call sends at most one ORDER, and each ORDER pays. It goes
+      # through bput's +no_resend+ option, so a type-ahead, +...wait+ or stun
+      # line (which may answer another script's command) is only read, never
+      # answered with a second ORDER. Only the replies below decide the
+      # result. Anything else, including silence, is +:timeout+: the ORDER
+      # may or may not have bought the item (a late reply, wording these
+      # patterns don't know, a refusal, or an NPC that walked off before the
+      # ORDER landed). The method never orders again on an unknown outcome,
+      # so a caller that wants to retry checks first whether it got the item.
+      #
+      # Like {.order_item_result} it returns +:hands_full+ without searching
+      # when both hands hold something, and matches
+      # {ORDER_HANDS_FULL_PATTERN} on the ORDER.
+      #
+      # @param npc [String] the NPC's noun, as find.lic and ORDER take it
+      #   (e.g. 'theurgist'); matched as a whole word against DRRoom.npcs
+      # @param item_number [Integer, String] the menu number to ORDER
+      # @param town [String, nil] the town to search, e.g. 'Shard' or
+      #   'Boar Clan'. Passed to find only when find knows it
+      #   ({FIND_NPC_TOWNS}); otherwise, and when nil, find picks the town
+      #   itself (the NPC's town for the NPCs it knows, such as theurgist ->
+      #   Shard; Crossing for the rest).
+      # @return [Symbol]
+      #   +:bought+ the sale ({ORDER_FROM_NPC_SUCCESS_PATTERN});
+      #   +:no_coins+ {ORDER_FROM_NPC_NO_COINS_PATTERN};
+      #   +:hands_full+ both hands held something (nothing searched or sent),
+      #   or {ORDER_HANDS_FULL_PATTERN} on the ORDER;
+      #   +:not_found+ find did not leave the NPC in the room (no ORDER sent);
+      #   +:timeout+ the ORDER was sent and got none of those replies; the
+      #   outcome is unknown
+      #
+      # @example A wolf primer from the Shard theurgist
+      #   DRCM.ensure_copper_on_hand(250, settings, 'Shard')
+      #   DRCT.order_from_npc_result('theurgist', 103, 'Shard') #=> :bought
+      #
+      # @see .order_item_result
+      def order_from_npc_result(npc, item_number, town = nil)
+        if DRCI.held_ids.size >= 2
+          Lich::Messaging.msg('bold', "DRCT: Both hands are full, so not ordering #{item_number} from #{npc}.")
+          return :hands_full
+        end
+
+        DRC.wait_for_script_to_complete('find', find_npc_args(npc, town))
+        unless npc_in_room?(npc)
+          Lich::Messaging.msg('bold', "DRCT: Could not find #{npc}, so not ordering #{item_number}.")
+          return :not_found
+        end
+
+        case DRC.bput("order #{item_number} from #{npc}", { 'no_resend' => true }, ORDER_FROM_NPC_SUCCESS_PATTERN, ORDER_FROM_NPC_NO_COINS_PATTERN, ORDER_HANDS_FULL_PATTERN).to_s
+        when ORDER_FROM_NPC_SUCCESS_PATTERN then :bought
+        when ORDER_FROM_NPC_NO_COINS_PATTERN then :no_coins
+        when ORDER_HANDS_FULL_PATTERN then :hands_full
+        else
+          Lich::Messaging.msg('bold', "DRCT: No known reply from #{npc} to order #{item_number}; not ordering again.")
+          :timeout
+        end
+      end
+
+      # Internal to {.order_from_npc_result}: find.lic's arguments, the town
+      # in find's spelling ('Boar Clan' -> 'boar') when find knows it.
+      #
+      # @param npc [String] the NPC's noun
+      # @param town [String, nil] the town to search, or nil
+      # @return [Array<String>] [town, npc] when find knows the town, else [npc]
+      # @api private
+      def find_npc_args(npc, town)
+        find_town = town.to_s.split.first.to_s.downcase
+        FIND_NPC_TOWNS.include?(find_town) ? [find_town, npc] : [npc]
+      end
+
+      # Internal to {.order_from_npc_result}: whether an NPC whose name has
+      # +npc+ as a whole word is in the room.
+      #
+      # @param npc [String] the NPC's noun
+      # @return [Boolean] true when DRRoom.npcs lists a matching NPC
+      # @api private
+      def npc_in_room?(npc)
+        DRRoom.npcs.to_a.any? { |room_npc| room_npc =~ /\b#{Regexp.escape(npc)}\b/i }
       end
 
       # Internal to the merchant helpers above; not meant for scripts.
@@ -666,6 +763,130 @@ module Lich
         Lich::Messaging.msg('plain', "DRCT: target_id = #{target_id}") if $common_travel_debug
         target_id
       end
+
+      # Every repairer in a town, from base-town.yaml, the town's default
+      # first.
+      #
+      # dr-scripts base-town.yaml is moving to a +repairers:+ list of
+      # +{id, name}+ entries per town, whose first entry is the town's default
+      # (Kamze first in Langenfirth). Until then, and for any
+      # data/custom/base-town.yaml (which replaces the shipped file whole),
+      # a town with no +repairers:+ list falls back to its older
+      # +metal_repair:+ then +leather_repair:+ keys. So an old custom copy
+      # keeps the metal NPC first in Langenfirth (Dagul), while the shipped
+      # list puts Kamze first. A repairer anchored under both old keys is
+      # listed once. A +repairers:+ written as one entry rather than a list
+      # is taken as that one entry. Entries without an id and a String name
+      # are skipped.
+      #
+      # @param town [String, nil] town name exactly as base-town.yaml keys it;
+      #   pass {DRC.get_town_name} output, as no case or short-name matching is
+      #   done here
+      # @return [Array<Hash{String => Object}>] new hashes, +'id'+ (Integer
+      #   room id) and +'name'+ (String NPC name); empty for an unknown or nil
+      #   town or a town with no repairer
+      #
+      # @example
+      #   DRCT.town_repairers('Therenborough')
+      #   #=> [{'id'=>12218, 'name'=>'Dagul'}, {'id'=>12209, 'name'=>'Kamze'}]
+      #
+      # @see .town_repairer
+      def town_repairers(town)
+        towns = get_data('town')
+        repairers_in(towns && town && towns[town])
+      end
+
+      # The repairer to use in a town: the first +preferred+ name that is a
+      # repairer there, else the town's default (the first of
+      # {.town_repairers}, where the base-town.yaml data shapes are described).
+      #
+      # +preferred+ is a +town_repairer+ setting: one name or a list of names,
+      # matched ignoring case and surrounding spaces. Names of repairers in
+      # other towns are passed over silently, so one list can serve several
+      # towns. A name that is no repairer in any town is reported on every
+      # call, even when a later name matched. Anything other than a name or a
+      # list of names (a per-town Hash, a number) is reported once per call
+      # and the default used. No message for an unknown or nil town, or a town
+      # with no repairer: the caller decides what to do instead.
+      #
+      # @param town [String, nil] town name exactly as base-town.yaml keys it;
+      #   pass {DRC.get_town_name} output
+      # @param preferred [String, Array<String>, nil] the +town_repairer+
+      #   setting; nil, blank or an empty list uses the town's default
+      # @return [Hash{String => Object}, nil] a new hash, +'id'+ (Integer room
+      #   id) and +'name'+ (String NPC name); nil when the town has no repairer
+      #   or is unknown
+      #
+      # @example
+      #   DRCT.town_repairer('Crossing')                           #=> {'id'=>19093, 'name'=>'Catrox'}
+      #   DRCT.town_repairer('Therenborough', preferred: 'kamze')  #=> {'id'=>12209, 'name'=>'Kamze'}
+      #   DRCT.town_repairer(@town, preferred: @settings.town_repairer)
+      #
+      # @see .town_repairers
+      def town_repairer(town, preferred: nil)
+        candidates = town_repairers(town)
+        return nil if candidates.empty?
+
+        default = candidates.first
+        names = repairer_names(preferred)
+        unless names
+          Lich::Messaging.msg('bold', "DRCT: town_repairer takes a name or a list of names; using #{default['name']} in #{town}.")
+          return default
+        end
+        return default if names.empty?
+
+        chosen = names.lazy.filter_map { |name| candidates.find { |entry| entry['name'].casecmp?(name) } }.first || default
+        unknown = unknown_repairer_names(names)
+        unless unknown.empty?
+          listed = unknown.size == 1 ? unknown.first : "#{unknown[0..-2].join(', ')} and #{unknown.last}"
+          verb = unknown.size == 1 ? 'is no repairer' : 'are no repairers'
+          Lich::Messaging.msg('bold', "DRCT: town_repairer #{listed} #{verb} in base-town.yaml; using #{chosen['name']} in #{town}.")
+        end
+        chosen
+      end
+
+      # A town's repairers from its base-town.yaml entry, as described at
+      # {.town_repairers}.
+      #
+      # @param data [Hash, nil] one town's base-town.yaml entry
+      # @return [Array<Hash{String => Object}>] new +'id'+ / +'name'+ hashes
+      # @api private
+      def repairers_in(data)
+        return [] unless data.is_a?(Hash)
+
+        list = data['repairers']
+        list = [list] if list.is_a?(Hash)
+        list = [data['metal_repair'], data['leather_repair']] unless list.is_a?(Array) && !list.empty?
+        list.select { |entry| entry.is_a?(Hash) && entry['id'] && entry['name'].is_a?(String) }
+            .uniq { |entry| [entry['id'], entry['name']] }
+            .map { |entry| entry.slice('id', 'name') }
+      end
+
+      # The names in a +town_repairer+ setting, stripped, blanks dropped,
+      # each once (ignoring case).
+      #
+      # @param preferred [Object] the setting as given
+      # @return [Array<String>, nil] nil when the setting is not nil, a String
+      #   or a list of Strings
+      # @api private
+      def repairer_names(preferred)
+        list = preferred.is_a?(Array) ? preferred.flatten : [preferred]
+        return nil unless list.all? { |name| name.nil? || name.is_a?(String) }
+
+        list.compact.map(&:strip).reject(&:empty?).uniq(&:downcase)
+      end
+
+      # The names that match no repairer in any town of base-town.yaml.
+      #
+      # @param names [Array<String>] names from {.repairer_names}
+      # @return [Array<String>] the unmatched names, in the order given
+      # @api private
+      def unknown_repairer_names(names)
+        known = get_data('town').to_h.each_value.flat_map { |data| repairers_in(data) }.map { |entry| entry['name'].downcase }
+        names.reject { |name| known.include?(name.downcase) }
+      end
+
+      private_class_method :repairers_in, :repairer_names, :unknown_repairer_names
     end
   end
 end

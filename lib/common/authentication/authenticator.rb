@@ -39,9 +39,20 @@ module Lich
       # like any other transient error: an ECONNRESET or "SSL_read:
       # unexpected eof" mid-exchange is not proof the endpoint is down, and
       # there is nothing to fail fast *to*.
+      #
+      # IO::TimeoutError is here as well as Errno::ETIMEDOUT because
+      # Socket.tcp(host, port, connect_timeout:) raises either one, depending
+      # on DNS. When the hostname resolves to more than one address (or its
+      # AAAA lookup is still pending when the IPv4 attempt starts), Ruby's
+      # fast-fallback connector waits on non-blocking connects and raises
+      # IO::TimeoutError, an IOError and not an Errno class. Only a blocking
+      # connect to the last candidate address raises Errno::ETIMEDOUT.
+      # eaccess.play.net resolves to two A records, so a black-holed 7910
+      # raises IO::TimeoutError. GameTransport's DIRECT_CONNECTIVITY_ERRORS
+      # lists it for the same reason.
       UNREACHABLE_ERROR_CLASSES = [
         SocketError, Errno::ECONNREFUSED, Errno::ECONNRESET, Errno::ETIMEDOUT,
-        Errno::EHOSTUNREACH, Errno::ENETUNREACH, OpenSSL::SSL::SSLError
+        Errno::EHOSTUNREACH, Errno::ENETUNREACH, OpenSSL::SSL::SSLError, IO::TimeoutError
       ].freeze
 
       # @api private

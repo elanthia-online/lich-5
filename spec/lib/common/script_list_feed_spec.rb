@@ -244,7 +244,11 @@ RSpec.describe Lich::Common::ScriptListFeed do
         scripts << fake_script.new("s#{n}", false)
         described_class.changed!
       end
-      sleep 0.6
+      # Wait for the send rather than a fixed 0.6 s (a feed thread waking late
+      # left none), then one more settle so a second send would show.
+      deadline = Time.now + 2
+      sleep 0.01 until subscriber.written.any? || Time.now > deadline
+      sleep 0.3
       expect(subscriber.written.size).to eq(1)
       expect(subscriber.written.last).to end_with('s0:0,s1:0,s2:0"/>')
     end

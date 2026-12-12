@@ -16,6 +16,7 @@ require 'tmpdir'
 require 'uri'
 require 'zlib'
 require_relative 'recovery_unit_policy'
+require_relative 'runtime_gem_contract'
 
 module Lich
   # Restores approved runtime gems from the Ruby4Lich5 manifest when an
@@ -28,8 +29,11 @@ module Lich
   # corruption and mismatched assets; they are not a substitute for signing,
   # because the manifest and assets currently share a publisher.
   class DependencyRecovery
-    DEFAULT_MANIFEST_URL = 'https://github.com/elanthia-online/Ruby4Lich5/releases/download/' \
-                           'R4L5-gem-bundle-x64-mingw-ucrt/R4L5-gem-manifest.json'
+    # Ruby4Lich5 publishes one manifest per Windows platform, under the
+    # release tag R4L5-gem-bundle-<platform>.
+    MANIFEST_URL_FORMAT = 'https://github.com/elanthia-online/Ruby4Lich5/releases/download/' \
+                          'R4L5-gem-bundle-%s/R4L5-gem-manifest.json'
+    DEFAULT_MANIFEST_URL = format(MANIFEST_URL_FORMAT, RuntimeGemContract::PLATFORM)
     LOCK_FILENAME = '.lich-dependency-recovery.lock'
     HTTP_OPEN_TIMEOUT_SECONDS = 10
     HTTP_READ_TIMEOUT_SECONDS = 60
@@ -164,7 +168,21 @@ module Lich
       end
     end
 
-    # @param manifest_url [String] HTTPS manifest location
+    # The manifest this runtime reads unless LICH_GEM_MANIFEST_URL is set:
+    # its own platform's when Ruby4Lich5 publishes one
+    # (RuntimeGemContract::PLATFORMS), otherwise the x64 one. A runtime without
+    # its own manifest (x86, a Ruby Ruby4Lich5 does not target) therefore
+    # still reads a real manifest, finds no target for itself and takes the
+    # unsupported-runtime fallback instead of failing on a missing URL. The
+    # list of published platforms lives only in RuntimeGemContract.
+    # @param platform [Gem::Platform, String] the running Ruby's platform
+    # @return [String] HTTPS manifest location
+    def self.default_manifest_url(platform = Gem::Platform.local)
+      format(MANIFEST_URL_FORMAT, RuntimeGemContract.runtime_platform(platform))
+    end
+
+    # @param manifest_url [String] HTTPS manifest location; LICH_GEM_MANIFEST_URL
+    #   when set, else this platform's (#default_manifest_url)
     # @param gem_home [String] runtime-owned installation directory
     # @param temp_dir [String] Lich-owned directory for transient recovery files
     # @param http_get [#call, nil] test seam returning binary response content
@@ -181,7 +199,7 @@ module Lich
     #   GemCheck's startup check passes a path.
     # @param sleeper [#call] called with the retry pause in seconds (Numeric)
     #   before the second manifest fetch; a test seam
-    def initialize(manifest_url: ENV.fetch('LICH_GEM_MANIFEST_URL', DEFAULT_MANIFEST_URL),
+    def initialize(manifest_url: ENV.fetch('LICH_GEM_MANIFEST_URL') { self.class.default_manifest_url },
                    gem_home: Gem.dir, temp_dir: (defined?(TEMP_DIR) ? TEMP_DIR : Dir.tmpdir),
                    http_get: nil, install_gem: nil, extract_zip: nil,
                    helper_launcher: nil, lich_version: (defined?(LICH_VERSION) ? LICH_VERSION : nil),
@@ -894,7 +912,9 @@ module Lich
         rollback_dir = Dir.mktmpdir('.lich-previous-runtime-', @gem_home)
         moved = []
         replacements = []
+        plugin_stubs = {}
         begin
+          plugin_stubs = plugin_stub_snapshot(payload.fetch('packages'))
           backup_existing_packages(payload.fetch('packages'), rollback_dir, moved, preserve_newer: payload['preserve_newer'] == true)
           refresh_rubygems!
           payload.fetch('packages').each do |package|
@@ -910,7 +930,8 @@ module Lich
           verify_replacement!(payload.fetch('packages'))
         rescue StandardError => error
           failures = []
-          [-> { remove_replacement_packages(replacements) }, -> { restore_backup(moved) }].each do |rollback|
+          [-> { remove_replacement_packages(replacements) }, -> { restore_backup(moved) },
+           -> { restore_plugin_stubs(plugin_stubs) }].each do |rollback|
             rollback.call
           rescue StandardError => rollback_error
             failures << rollback_error.message
@@ -1067,8 +1088,9 @@ module Lich
     end
 
     # Tracks gem directories, gemspecs and native extension directories before
-    # installation, which may fail before writing a spec. RubyGems cache files
-    # and executable/plugin artifacts are outside this rollback contract;
+    # installation, which may fail before writing a spec. RubyGems plugin stubs
+    # are rolled back separately (#plugin_stub_snapshot, #restore_plugin_stubs).
+    # RubyGems cache files and executables are outside this rollback contract;
     # a leftover cached .gem does not register an installed package.
     # @param package [Hash] verified local artifact
     # @return [Array<String>] replacement-owned runtime paths
@@ -1076,6 +1098,57 @@ module Lich
       installer = Gem::Installer.at(package.fetch('path'), install_dir: @gem_home)
       installer.spec.loaded_from = installer.spec_file
       [installer.gem_dir, installer.spec_file, installer.spec.extension_dir].uniq
+    end
+
+    # The RubyGems plugin stubs (+plugins/<name>_plugin.rb+ in the gem home)
+    # that installing +packages+ can write or remove, with their current bytes,
+    # or nil where none exists yet. Gem::Installer writes a stub for each gem with a
+    # rubygems_plugin.rb (the GTK family's gobject-introspection, glib2 and
+    # others), outside the gem's own folder, so rolling back the gem folders
+    # alone leaves a stub pointing at a removed gem and every later RubyGems
+    # command reports a plugin load error. The stubs are recorded, not moved,
+    # so a successful install that RubyGems leaves a newer gem's stub alone
+    # for (Gem::Installer#generate_plugins) loses nothing.
+    # @param packages [Array<Hash>] with 'path' to each verified .gem
+    # @return [Hash{String=>String, nil}] stub path => prior bytes or nil
+    # @api private
+    def plugin_stub_snapshot(packages)
+      plugins = Gem.plugindir(@gem_home)
+      packages.each_with_object({}) do |package, stubs|
+        spec = Gem::Installer.at(package.fetch('path'), install_dir: @gem_home).spec
+        # Spec#plugins globs the installed files, which do not exist yet, so
+        # match the package's file list the way that glob would.
+        sources = spec.files.select do |file|
+          spec.require_paths.include?(File.dirname(file)) && File.basename(file).match?(/\Arubygems#{Gem.plugin_suffix_regexp}/)
+        end
+        targets = sources.map { |plugin| File.join(plugins, "#{spec.name}_plugin#{File.extname(plugin)}") }
+        # A replacement without a plugin makes Gem::Installer#remove_plugins_for
+        # delete this gem's existing stubs, so record those too, with the same
+        # pattern it uses (it cannot match another gem's stub).
+        targets |= Gem::Util.glob_files_in_dir("#{spec.name}#{Gem.plugin_suffix_pattern}", plugins)
+        targets.each { |path| stubs[path] = File.file?(path) ? File.binread(path) : nil }
+      end
+    end
+
+    # Puts the plugin stubs back exactly as #plugin_stub_snapshot found them:
+    # removes a stub the failed install created, and rewrites one it changed.
+    # @param stubs [Hash{String=>String, nil}]
+    # @return [void]
+    # @api private
+    def restore_plugin_stubs(stubs)
+      failures = []
+      stubs.each do |path, bytes|
+        next unless path_within?(path, @gem_home)
+
+        if bytes.nil?
+          FileUtils.rm_f(path)
+        elsif !File.file?(path) || File.binread(path) != bytes
+          File.binwrite(path, bytes)
+        end
+      rescue StandardError => error
+        failures << error.message
+      end
+      raise Error, failures.join('; ') unless failures.empty?
     end
 
     # Restores every available backup even if another path cannot be restored.
@@ -1152,21 +1225,33 @@ module Lich
     # @return [void]
     def verify_native_load!(packages, entrypoints)
       label = entrypoints.include?('gtk3') ? 'GTK runtime' : 'sqlite3 runtime'
+      # The replacement gems must come from the gem home, but their runtime
+      # dependencies may be gems the Ruby installation itself ships (rake,
+      # for the GTK family), which live in its default gem directory. That is
+      # a different directory when RubyInstaller is installed for all users:
+      # its operating_system.rb then sets GEM_HOME to the per-user gem
+      # directory. So the check searches both, and confirms that every
+      # replacement it activated came from the gem home.
       script = <<~RUBY
         require 'rubygems'
-        Gem.use_paths(ARGV.shift)
-        ARGV.each_slice(2) { |name, version| gem(name, "= \#{version}") }
+        home = ARGV.shift
+        Gem.use_paths(home, [home, ARGV.shift].uniq)
+        ARGV.each_slice(2) do |name, version|
+          gem(name, "= \#{version}")
+          loaded = Gem.loaded_specs.fetch(name)
+          raise "\#{name} \#{version} was activated from \#{loaded.base_dir}, not the replacement gem home" unless File.identical?(loaded.base_dir, home)
+        end
         #{entrypoints.inspect}.each { |name| require name }
       RUBY
       versions = packages.flat_map { |package| [package.fetch('name'), package.fetch('version')] }
       # RubyGems can activate a parent bundle before this script starts, even
       # without RUBYOPT. Verify the manifest's gems in the replacement home.
       environment = {
-        'GEM_HOME' => @gem_home, 'GEM_PATH' => @gem_home, 'RUBYOPT' => nil, 'RUBYLIB' => nil,
+        'GEM_HOME' => @gem_home, 'GEM_PATH' => [@gem_home, Gem.default_dir].uniq.join(File::PATH_SEPARATOR), 'RUBYOPT' => nil, 'RUBYLIB' => nil,
         'BUNDLER_SETUP' => nil, 'RUBYGEMS_GEMDEPS' => nil
       }
       Tempfile.create(['lich-native-load-', '.log'], @temp_dir) do |log|
-        pid = Process.spawn(environment, rubyw_binary, '-e', script, @gem_home, *versions, out: log, err: log)
+        pid = Process.spawn(environment, rubyw_binary, '-e', script, @gem_home, Gem.default_dir, *versions, out: log, err: log)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + NATIVE_LOAD_TIMEOUT_SECONDS
         loop do
           if (finished = Process.waitpid2(pid, Process::WNOHANG))

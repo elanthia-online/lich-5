@@ -685,6 +685,8 @@ module Lich
 
       extend PSMS::Technique
       techniques @@combat_mans, type: "CMan", verb: "cman"
+      # Shadow Dance (rogue feat) also makes Silent Strike free: see Feat.
+      free_under "Shadow Dance", only: %w[cutthroat subdue], affects: :cost
 
       # Whether a target is low enough for Coup de Grace at the character's
       # trained rank, from the creature's tracked HP and statuses.

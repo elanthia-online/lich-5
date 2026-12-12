@@ -10,12 +10,18 @@ WebUIRuntimeSpecConnection = Class.new do
   def initialize(viewer_id)
     @viewer_id = viewer_id
     @sent = []
+    @keys = []
+    @orders = []
     @closed = false
     @mutex = Mutex.new
   end
 
-  def send_text(payload)
-    @mutex.synchronize { @sent << JSON.parse(payload) }
+  def send_text(payload, supersedes: nil, order: nil)
+    @mutex.synchronize do
+      @sent << JSON.parse(payload)
+      @keys << supersedes
+      @orders << order
+    end
     true
   end
 
@@ -24,6 +30,8 @@ WebUIRuntimeSpecConnection = Class.new do
   end
 
   def sent = @mutex.synchronize { @sent.dup }
+  def keys = @mutex.synchronize { @keys.dup }
+  def orders = @mutex.synchronize { @orders.dup }
   def closed? = @mutex.synchronize { @closed }
   def alive? = !closed?
 end
@@ -230,6 +238,33 @@ RSpec.describe Lich::WebUI::Runtime do
                           cid: input['cid'], event: 'change', payload: { value: 123 }, request: 8)).to eq(:refused)
     runtime.refresh(page)
     expect(first_connection.sent.last['input_requests']).to eq(input['cid'] => 7)
+  end
+
+  it 'keys every render by its viewer attachment so a queued older render is superseded, and nothing else' do
+    # A text change keeps the strict generation check, so the stale event below
+    # is refused (and, for an older browser, answered with the page again).
+    page = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'keyed', title: 'Keyed') do
+      text_input(key: 'query', value: '', change_mode: :input, on: { change: proc {} })
+    end)
+    address, frame = attach(first_connection, page)
+    attach(second_connection, page)
+    runtime.refresh(page)
+    input = frame['tree']['children'].first
+    runtime.handle(first_connection, type: 'event', page: address, generation: frame['generation'],
+                                     cid: input['cid'], event: 'change', payload: { value: 'x' }, request: 3)
+
+    first = viewers.fetch(connection_id: 'connection-one', address: address)
+    second = viewers.fetch(connection_id: 'connection-two', address: address)
+    first_connection.sent.zip(first_connection.keys, first_connection.orders).each do |message, key, order|
+      if message['type'] == 'render'
+        expect(key).to equal(first)
+        expect(order).to eq(message['generation'])
+      else
+        expect(key).to be_nil
+      end
+    end
+    expect(first_connection.sent.map { |message| message['type'] }).to include('refusal')
+    expect(second_connection.keys.compact).to all(equal(second))
   end
 
   %i[text_input textarea].each do |kind|
@@ -824,6 +859,918 @@ RSpec.describe Lich::WebUI::Runtime do
     expect(fabricated).to eq(:refused)
     expect(callbacks).to be_empty
     expect(first_connection.sent.map { |message| message['reason'] }).to include('stale_generation', 'component_id')
+  end
+
+  describe 'viewer values when an unkeyed sibling moves a control to another ID' do
+    let(:state) { { status: false, boxes: %w[A B], field: true } }
+    let(:page) do
+      shown = state
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: 'values', title: 'Values') do
+        text(content: 'Saved') if shown[:status]
+        shown[:boxes].each { |label| checkbox(label: label, checked: false, on: { change: ->(_event) {} }) }
+        text_input(label: 'Name', value: '', on: { change: ->(_event) {} }) if shown[:field]
+      end)
+    end
+
+    def drain
+      finished = Queue.new
+      runtime.dispatch(owner: owner) { finished << true }
+      expect(finished.pop(timeout: 2)).to be(true)
+    end
+
+    def change(address, render, cid, value, request)
+      result = runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: cid,
+                                                event: 'change', payload: { value: value }, request: request)
+      expect(result).to eq(:queued)
+      drain
+    end
+
+    # The newest delivered tree's components by label, with their delivered props.
+    def shown
+      tree = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+      tree.fetch('children').to_h { |child| [child.dig('props', 'label') || child.dig('props', 'content'), child] }
+    end
+
+    it "keeps a viewer's tick on its checkbox, not on the one that took its ID" do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(true)
+    end
+
+    it 'keeps typed text in its field when the field moves to another ID' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('Name')['cid'], 'Mahtra', 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      expect(shown.fetch('Name').dig('props', 'value')).to eq('Mahtra')
+    end
+
+    it 'keeps typed text in a keyed field whose label changes, and in a field whose placeholder changes' do
+      count = { n: 4 }
+      fields = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'search', title: 'Search') do
+        text_input(key: 'search', label: "Search #{count[:n]} items", value: '', on: { change: ->(_event) {} })
+        text_input(placeholder: "#{count[:n]} left", value: '', on: { change: ->(_event) {} })
+      end)
+      address, render = attach(first_connection, fields)
+      keyed, plain = render.fetch('tree').fetch('children').map { |child| child['cid'] }
+      change(address, render, keyed, 'Mahtra', 5)
+      change(address, first_connection.sent.reverse.find { |message| message['tree'] }, plain, 'Kvofe', 6)
+      count[:n] = 5
+      runtime.refresh(fields)
+
+      values = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'value') }
+      expect(values).to eq(%w[Mahtra Kvofe])
+    end
+
+    it 'keeps typed text in a nested form when a status line above it changes' do
+      tick = { n: 1 }
+      form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'nested', title: 'Nested') do
+        text(content: "Updated #{tick[:n]}")
+        stack do
+          %w[Arrows Bolts].each { |name| stack { text(content: name); text_input(label: 'Count', value: '', on: { change: ->(_event) {} }) } }
+        end
+      end)
+      address, render = attach(first_connection, form)
+      field = form.render.tree.each.find { |node| node.type == :text_input }.cid
+      change(address, render, field, '20', 5)
+      tick[:n] = 2
+      runtime.refresh(form)
+
+      tree = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+      found = []
+      walk = ->(component) { found << component.dig('props', 'value') if component['type'] == 'text_input'; (component['children'] || []).each(&walk) }
+      walk.call(tree)
+      expect(found).to eq(['20', ''])
+    end
+
+    it 'never gives a vanished row its tick back on a different row that appears later' do
+      rows = { names: %w[X] }
+      list = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'later', title: 'Later') do
+        rows[:names].each { |name| stack { text(content: name); checkbox(label: 'On', checked: false, on: { change: ->(_event) {} }) } }
+      end)
+      address, render = attach(first_connection, list)
+      change(address, render, list.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      rows[:names] = []
+      runtime.refresh(list)
+      rows[:names] = %w[Y]
+      runtime.refresh(list)
+
+      box = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').first.fetch('children').last
+      expect(box.dig('props', 'checked')).to be(false)
+    end
+
+    it 'gives a vanished control its value back when it reappears, and never to the control that took its ID' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      state[:status] = true
+      runtime.refresh(page)
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+
+      # B comes back where it was, after A and with nothing new above them.
+      state[:boxes] = %w[A B]
+      state[:status] = false
+      runtime.refresh(page)
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(true)
+    end
+
+    it 'seeds the declared value when a vanished control comes back somewhere else' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      runtime.refresh(page)
+      # Back with a status line above it: not the place it left, so not its tick.
+      state[:boxes] = %w[A B]
+      state[:status] = true
+      runtime.refresh(page)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(false)
+    end
+
+    it 'never lets a value set aside at a place overwrite the control that followed into it' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      runtime.refresh(page)
+      # B comes back below a status line, so unticked, and then moves up into
+      # the place its tick was set aside at: the tick it shows now stays.
+      state[:boxes] = %w[A B]
+      state[:status] = true
+      runtime.refresh(page)
+      state[:status] = false
+      runtime.refresh(page)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(false)
+    end
+
+    it 'gives a hidden field its typed text back when a line after it in its section changed meanwhile' do
+      state = { shown: true, synced: '10:01' }
+      form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'synced', title: 'Synced') do
+        stack do
+          text(content: 'Notes')
+          text_input(label: 'Note', value: '', on: { change: ->(_event) {} }) if state[:shown]
+          text(content: "Last synced #{state[:synced]}")
+        end
+      end)
+      address, render = attach(first_connection, form)
+      change(address, render, form.render.tree.each.find { |node| node.type == :text_input }.cid, 'half done', 5)
+      state[:shown] = false
+      runtime.refresh(form)
+      state[:synced] = '10:02'
+      state[:shown] = true
+      runtime.refresh(form)
+
+      field = form.render.tree.each.find { |node| node.type == :text_input }
+      expect(viewers.property(viewers.attachments_for(form).first, field, :value)).to eq('half done')
+    end
+
+    it 'never gives an editor opened for another item the text typed for the first' do
+      state = { editing: 'A' }
+      notes = { 'A' => 'note for A', 'B' => 'note for B' }
+      editor = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'editor', title: 'Editor') do
+        text(content: 'Items')
+        text_input(label: 'Note', value: notes[state[:editing]], on: { change: ->(_event) {} }) if state[:editing]
+      end)
+      address, render = attach(first_connection, editor)
+      change(address, render, editor.render.tree.each.find { |node| node.type == :text_input }.cid, 'half-typed for A', 5)
+      state[:editing] = nil
+      runtime.refresh(editor)
+      state[:editing] = 'B'
+      runtime.refresh(editor)
+
+      field = editor.render.tree.each.find { |node| node.type == :text_input }
+      expect(viewers.property(viewers.attachments_for(editor).first, field, :value)).to eq('note for B')
+    end
+
+    # The second review of this layer: keyed rows keep their values when the
+    # list reorders, a moved unkeyed row's value never goes to the row that
+    # took its place, and a parked value never crosses into another key.
+    def picks_page(id, state, keyed:)
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: id, title: id) do
+        state[:names].each { |name| stack(key: (name if keyed)) { text(content: name); checkbox(label: 'Pick', checked: false, on: { change: ->(_event) {} }) } }
+      end)
+    end
+
+    def pick_of(page, name) = page.render.tree.children.find { |row| row.children.first.props[:content] == name }.children.last
+    def ticked?(page, name) = viewers.property(viewers.attachments_for(page).first, pick_of(page, name), :checked)
+
+    { 'swap' => [%w[a b], %w[b a]], 'rotation' => [%w[a b c], %w[b c a]] }.each do |change, (from, to)|
+      it "keeps an unsent tick on a keyed row across a #{change} of the list" do
+        state = { names: from }
+        picks = picks_page("picks-#{change}", state, keyed: true)
+        address, render = attach(first_connection, picks)
+        change(address, render, pick_of(picks, 'a').cid, true, 5)
+        state[:names] = to
+        runtime.refresh(picks)
+        expect(ticked?(picks, 'a')).to be(true)
+        expect(to.reject { |name| name == 'a' }.map { |name| ticked?(picks, name) }).to all(be(false))
+      end
+    end
+
+    it "never gives a moved unkeyed row's tick to the row that took its old place" do
+      state = { names: %w[A B C] }
+      picks = picks_page('picks-moved', state, keyed: false)
+      address, render = attach(first_connection, picks)
+      change(address, render, pick_of(picks, 'A').cid, true, 5)
+      state[:names] = %w[X B C A]
+      runtime.refresh(picks)
+      expect(ticked?(picks, 'X')).to be(false)
+    end
+
+    it "never gives a keyed panel's parked tick to a panel with another key" do
+      state = { current: 'A' }
+      panel = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'panel', title: 'Panel') do
+        text(content: 'Details')
+        stack(key: state[:current]) { checkbox(label: 'Confirm', checked: false, on: { change: ->(_event) {} }) } if state[:current]
+      end)
+      address, render = attach(first_connection, panel)
+      change(address, render, panel.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      state[:current] = nil
+      runtime.refresh(panel)
+      state[:current] = 'B'
+      runtime.refresh(panel)
+      box = panel.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(panel).first, box, :checked)).to be(false)
+      # Panel A back with its own key: its own tick returns.
+      state[:current] = nil
+      runtime.refresh(panel)
+      state[:current] = 'A'
+      runtime.refresh(panel)
+      box = panel.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(panel).first, box, :checked)).to be(true)
+    end
+
+    it 'keeps typed text when a banner appears above its form while a line in the form changes' do
+      state = { banner: false, count: 1 }
+      form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'banner', title: 'Banner') do
+        text(content: 'Banner') if state[:banner]
+        stack do
+          text(content: "Updated #{state[:count]}")
+          text_input(label: 'Name', value: '', on: { change: ->(_event) {} })
+        end
+      end)
+      address, render = attach(first_connection, form)
+      change(address, render, form.render.tree.each.find { |node| node.type == :text_input }.cid, 'typed', 5)
+      state[:banner] = true
+      state[:count] = 2
+      runtime.refresh(form)
+      field = form.render.tree.each.find { |node| node.type == :text_input }
+      expect(viewers.property(viewers.attachments_for(form).first, field, :value)).to eq('typed')
+    end
+
+    it 'keeps a collapsed row collapsed when a hidden table is shown again' do
+      state = { shown: true }
+      tree = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'rows', title: 'Rows') do
+        text(content: 'Inventory')
+        if state[:shown]
+          table(columns: [{ key: 'name', label: 'Name' }], expanded: ['a'], on: { row_toggle: ->(_event) {} },
+                rows: [{ key: 'a', cells: { name: 'A' } }, { key: 'a1', parent: 'a', cells: { name: 'A1' } }, { key: 'b', cells: { name: 'B' } }])
+        end
+      end)
+      address, render = attach(first_connection, tree)
+      table = tree.render.tree.each.find { |node| node.type == :table }
+      runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: table.cid,
+                                       event: 'row_toggle', payload: { row: 'a', expanded: false }, request: 5)
+      drain
+      state[:shown] = false
+      runtime.refresh(tree)
+      state[:shown] = true
+      runtime.refresh(tree)
+      table = tree.render.tree.each.find { |node| node.type == :table }
+      expect(viewers.property(viewers.attachments_for(tree).first, table, :expanded)).to eq([])
+    end
+
+    it "parks every property of a vanished table, not only the last, and gives them back when it is shown again" do
+      shown_table = { on: true }
+      inventory = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'inventory', title: 'Inventory') do
+        text(content: 'Inventory')
+        if shown_table[:on]
+          table(columns: [{ key: 'name', label: 'Name' }], rows: [{ key: 'a', cells: { name: 'A' } }, { key: 'b', cells: { name: 'B' } }],
+                selection: :single, on: { selection_change: ->(_event) {}, cursor_change: ->(_event) {} })
+        end
+      end)
+      address, render = attach(first_connection, inventory)
+      table = render.fetch('tree').fetch('children').last['cid']
+      runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: table,
+                                       event: 'selection_change', payload: { rows: ['b'] }, request: 5)
+      drain
+      latest = first_connection.sent.reverse.find { |message| message['tree'] }
+      runtime.handle(first_connection, type: 'event', page: address, generation: latest['generation'], cid: table,
+                                       event: 'cursor_change', payload: { row: 'b' }, request: 6)
+      drain
+      shown_table[:on] = false
+      runtime.refresh(inventory)
+      shown_table[:on] = true
+      runtime.refresh(inventory)
+
+      props = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').last['props']
+      expect(props['selected']).to eq(['b'])
+      expect(props['cursor']).to include('row' => 'b')
+    end
+
+    it 'keeps a tick on one of two checkboxes that look the same while nothing around them changes' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      change(address, render, render.fetch('tree').fetch('children').last['cid'], true, 5)
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false, true])
+    end
+
+    it 'keeps a tick on the second of two checkboxes that look the same when a status line appears above both' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      boxes = render.fetch('tree').fetch('children')
+      change(address, render, boxes.last['cid'], true, 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children')
+                                .select { |child| child['type'] == 'checkbox' }.map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false, true])
+    end
+
+    it 'drops a tick on one of two checkboxes that look the same once one of them is gone, since it could land on the other' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      boxes = render.fetch('tree').fetch('children')
+      change(address, render, boxes.first['cid'], true, 5)
+      state[:boxes] = %w[On]
+      runtime.refresh(page)
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false])
+    end
+
+    # The second review's cases: values follow their control only where the
+    # trees align, so a tick never moves to another row's control.
+    {
+      'flat'     => ->(name, box) { text(content: name); box&.call },
+      'in a row' => ->(name, box) { stack { text(content: name); box&.call } }
+    }.each do |layout, row|
+      it "keeps an unsent tick off the next row's checkbox when the selection moves (#{layout})" do
+        selection = { names: %w[A B], selected: 'A' }
+        rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'favourites', title: 'Favourites') do
+          selection[:names].each do |name|
+            box = -> { checkbox(label: 'Favourite', checked: false, on: { change: ->(_event) {} }) } if selection[:selected] == name
+            instance_exec(name, box, &row)
+          end
+        end)
+        address, render = attach(first_connection, rows)
+        change(address, render, rows.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+        selection[:selected] = 'B'
+        runtime.refresh(rows)
+        runtime.refresh(rows)
+
+        expect(rows.render.tree.each.find { |node| node.type == :checkbox }.then { |box| viewers.property(viewers.attachments_for(rows).first, box, :checked) }).to be(false)
+        latest = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+        found = []
+        walk = ->(component) { found << component.dig('props', 'checked') if component['type'] == 'checkbox'; (component['children'] || []).each(&walk) }
+        walk.call(latest)
+        expect(found).to eq([false])
+      end
+    end
+
+    it 'never gives a vanished nested row its tick back on a different row that appears later' do
+      rows = { names: %w[X], status: false }
+      list = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'deeper', title: 'Deeper') do
+        text(content: 'Status') if rows[:status]
+        rows[:names].each { |name| stack { text(content: name); stack { checkbox(label: 'On', checked: false, on: { change: ->(_event) {} }) } } }
+      end)
+      address, render = attach(first_connection, list)
+      change(address, render, list.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      rows[:names] = []
+      runtime.refresh(list)
+      rows[:names] = %w[Y]
+      rows[:status] = true
+      runtime.refresh(list)
+
+      box = list.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(list).first, box, :checked)).to be(false)
+    end
+  end
+
+  describe 'stale toggles and plain button presses' do
+    let(:seen) { Queue.new }
+    let(:page) do
+      events = seen
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: 'order', title: 'Order') do
+        checkbox(key: 'echo', label: 'Echo', checked: true, on: { change: ->(event) { events << [:echo, event.payload[:value]] } })
+        button(key: 'close', label: 'Close', on: { activate: ->(_event) { events << [:close] } })
+        input = text_input(key: 'name', value: '')
+        button(key: 'save', label: 'Save', submit: [input], on: { activate: ->(_event) { events << [:save] } })
+      end)
+    end
+
+    def drain
+      finished = Queue.new
+      runtime.dispatch(owner: owner) { finished << true }
+      expect(finished.pop(timeout: 2)).to be(true)
+    end
+
+    def taken
+      events = []
+      events << seen.pop until seen.empty?
+      events
+    end
+
+    # Attaches, then advances the page a generation, as a render that crossed
+    # the browser's event in flight does. Returns the address, the generation the
+    # browser still shows, and the components by key.
+    def attach_and_advance
+      address, render = attach(first_connection, page)
+      runtime.refresh(page)
+      echo, close, _name, save = render.fetch('tree').fetch('children')
+      [address, render['generation'], { echo: echo['cid'], close: close['cid'], save: save['cid'] }]
+    end
+
+    def event(address, generation, cid, name, payload, request)
+      runtime.handle(first_connection, type: 'event', page: address, generation: generation, cid: cid,
+                                       event: name, payload: payload, request: request)
+    end
+
+    it 'applies a stale checkbox change to the current page and keeps it ahead of the next action' do
+      address, old, cids = attach_and_advance
+      current = first_connection.sent.last['generation']
+
+      # The go2 case: the change went out against the old tree, Close against the new one.
+      expect(event(address, old, cids[:echo], 'change', { value: false }, 5)).to eq(:queued)
+      expect(event(address, current, cids[:close], 'activate', {}, 6)).to eq(:queued)
+      drain
+
+      expect(taken).to eq([[:echo, false], [:close]])
+      expect(first_connection.sent.map { |message| message['type'] }).not_to include('refusal')
+    end
+
+    it 'applies a stale press of a button that submits nothing' do
+      address, old, cids = attach_and_advance
+      expect(event(address, old, cids[:close], 'activate', {}, 5)).to eq(:queued)
+      drain
+      expect(taken).to eq([[:close]])
+    end
+
+    it 'still refuses a stale press of a button whose submission depends on the tree it was sent against' do
+      address, old, cids = attach_and_advance
+      runtime.handle(first_connection, type: 'event', page: address, generation: old, cid: cids[:save],
+                                       event: 'activate', payload: {}, submission: [''], request: 5)
+      drain
+      expect(taken).to be_empty
+      expect(first_connection.sent.reverse.find { |message| message['type'] == 'refusal' }).to include('reason' => 'stale_generation')
+    end
+
+    it 'still refuses a stale change to a control the current page no longer has' do
+      address, old, = attach_and_advance
+      expect(event(address, old, 'page:order/checkbox:gone', 'change', { value: false }, 5)).to eq(:refused)
+      expect(first_connection.sent.reverse.find { |message| message['type'] == 'refusal' }).to include('reason' => 'stale_generation')
+    end
+
+    it 'still refuses a generation the page has not delivered' do
+      address, _old, cids = attach_and_advance
+      current = first_connection.sent.last['generation']
+      expect(event(address, current + 1, cids[:echo], 'change', { value: false }, 5)).to eq(:refused)
+      drain
+      expect(taken).to be_empty
+    end
+
+    context 'when the stale ID may now name a different control' do
+      # Unkeyed components take positional IDs. A status line that appears above
+      # two buttons moves the second button's old ID to the first.
+      let(:shown) { { status: false, labels: %w[Delete Save] } }
+      let(:page) do
+        events = seen
+        state = shown
+        registry.register(Lich::WebUI::Page.new(owner: owner, id: 'shift', title: 'Shift') do
+          text(content: 'Saved') if state[:status]
+          state[:labels].each_with_index do |label, index|
+            button(label: label, on: { activate: ->(_event) { events << [label, index] } })
+          end
+        end)
+      end
+
+      # Attaches, then refreshes with or without the status line. Returns the
+      # address, the generation the browser still shows, and the second button's ID.
+      def attach_and_shift(status:)
+        address, render = attach(first_connection, page)
+        second = render.fetch('tree').fetch('children').last
+        shown[:status] = status
+        runtime.refresh(page)
+        [address, render['generation'], second['cid']]
+      end
+
+      # Registers a page of rows built by +row+ for each name in +names+, whose
+      # Remove buttons record the row they belong to.
+      def rows_page(id, names, &row)
+        events = seen
+        registry.register(Lich::WebUI::Page.new(owner: owner, id: id, title: id) do
+          names.each { |name| instance_exec(name, ->(_event) { events << [:remove, name] }, &row) }
+        end)
+      end
+
+      it 'applies a stale press to the button the user pressed, not the one that took its ID' do
+        address, old, save = attach_and_shift(status: true)
+        expect(page.render.tree.find(save).props[:label]).to eq('Delete')
+
+        expect(event(address, old, save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([['Save', 1]])
+      end
+
+      it 'follows the second of two look-alike buttons past a status line inserted above both' do
+        shown[:labels] = %w[Remove Remove]
+        address, old, second = attach_and_shift(status: true)
+        expect(event(address, old, second, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([['Remove', 1]])
+      end
+
+      it 'refuses a stale press on one of two look-alike buttons once one of them is gone' do
+        shown[:labels] = %w[Remove Remove]
+        address, old, second = attach_and_shift(status: false)
+        shown[:labels] = %w[Remove]
+        runtime.refresh(page)
+        expect(event(address, old, second, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+        expect(first_connection.sent.reverse.find { |message| message['type'] == 'refusal' }).to include('reason' => 'stale_generation')
+      end
+
+      it 'still applies a stale press when the unkeyed button kept its place' do
+        address, old, save = attach_and_shift(status: false)
+        expect(event(address, old, save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([['Save', 1]])
+      end
+
+      it 'applies a stale press when only an earlier button was relabelled' do
+        address, old, save = attach_and_shift(status: false)
+        shown[:labels] = %w[Undo Save]
+        runtime.refresh(page)
+        expect(event(address, old, save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([['Save', 1]])
+      end
+
+      it 'refuses a stale press on a keyed button relabelled since, as Start becoming Stop' do
+        pressed = seen
+        state = { running: false }
+        toggled = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'run', title: 'Run') do
+          button(key: 'run', label: state[:running] ? 'Stop' : 'Start', on: { activate: ->(_event) { pressed << [:run, state[:running]] } })
+        end)
+        address, render = attach(first_connection, toggled)
+        state[:running] = true
+        runtime.refresh(toggled)
+
+        cid = render.fetch('tree').fetch('children').first['cid']
+        expect(event(address, render['generation'], cid, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
+      it 'refuses a stale press older than the generations it keeps identities for' do
+        address, render = attach(first_connection, page)
+        save = render.fetch('tree').fetch('children').last
+        Lich::WebUI::ViewerStore::REPLAY_IDENTITY_GENERATIONS.times { runtime.refresh(page) }
+        expect(event(address, render['generation'], save['cid'], 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
+      # The review's case: removing the clicked row itself slid the next row's
+      # identical Remove into its ID. A double press does it: the first press
+      # removes the row, the second goes out against the old tree.
+      {
+        'a text and a Remove per row'       => lambda { |name, remove|
+          text(content: name)
+          button(label: 'Remove', on: { activate: remove })
+        },
+        'a bare Remove per row'             => ->(_name, remove) { button(label: 'Remove', on: { activate: remove }) },
+        'a row holding a text and a Remove' => ->(name, remove) { stack { text(content: name); button(label: 'Remove', on: { activate: remove }) } }
+      }.each do |layout, row|
+        it "refuses a stale press on a removed row instead of pressing the next row's Remove (#{layout})" do
+          names = %w[A B]
+          shown_rows = rows_page('rows', names, &row)
+          address, render = attach(first_connection, shown_rows)
+          tree = shown_rows.render.tree
+          a_remove = tree.each.find { |node| node.type == :button }.cid
+          names.shift
+          runtime.refresh(shown_rows)
+          expect(shown_rows.render.tree.find(a_remove)&.props&.fetch(:label)).to eq('Remove')
+
+          expect(event(address, render['generation'], a_remove, 'activate', {}, 5)).to eq(:refused)
+          drain
+          expect(taken).to be_empty
+        end
+      end
+
+      it 'follows a stale press into its row when rows with different text keep their order' do
+        names = %w[A B]
+        shown_rows = rows_page('rows', names) { |name, remove| stack { text(content: name); button(label: 'Remove', on: { activate: remove }) } }
+        address, render = attach(first_connection, shown_rows)
+        b_remove = shown_rows.render.tree.each.select { |node| node.type == :button }.last.cid
+        names.unshift('Z')
+        runtime.refresh(shown_rows)
+
+        expect(event(address, render['generation'], b_remove, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:remove, 'B']])
+      end
+
+      it 'applies a stale press in rows that look the same when nothing around it changed' do
+        pressed = seen
+        rows = { count: 2 }
+        shown_rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'ropes', title: 'Ropes') do
+          rows[:count].times { |index| stack { text(content: 'rope'); button(label: 'Remove', on: { activate: ->(_event) { pressed << [:remove, index] } }) } }
+        end)
+        address, render = attach(first_connection, shown_rows)
+        first = shown_rows.render.tree.each.find { |node| node.type == :button }.cid
+        runtime.refresh(shown_rows)
+
+        expect(event(address, render['generation'], first, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:remove, 0]])
+      end
+
+      it 'refuses a stale press on the first of two bare Remove buttons once the first is gone' do
+        pressed = seen
+        rows = { names: %w[A B] }
+        shown_rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'bare', title: 'Bare') do
+          rows[:names].each { |name| button(label: 'Remove', on: { activate: ->(_event) { pressed << [:remove, name] } }) }
+        end)
+        address, render = attach(first_connection, shown_rows)
+        first = render.fetch('tree').fetch('children').first['cid']
+        rows[:names] = %w[B]
+        runtime.refresh(shown_rows)
+
+        expect(event(address, render['generation'], first, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
+      # The second review's case: a Delete shown only on the selected row is
+      # the only Delete on the page in every render, so it says nothing about
+      # its row. Neither a moved selection nor a double press may run it on
+      # another row.
+      {
+        'flat'     => ->(name, delete) { text(content: name); delete&.call },
+        'in a row' => ->(name, delete) { stack { text(content: name); delete&.call } }
+      }.each do |layout, row|
+        {
+          'the selection moves to the next row'                 => [%w[A B C], 'B'],
+          'a double press deletes the row and selects the next' => [%w[B C], 'B']
+        }.each do |change, (later_names, later_selected)|
+          it "refuses a stale press on a Delete shown on the selected row only when #{change} (#{layout})" do
+            pressed = seen
+            state = { names: %w[A B C], selected: 'A' }
+            rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'selected', title: 'Selected') do
+              state[:names].each do |name|
+                delete = -> { button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } if state[:selected] == name
+                instance_exec(name, delete, &row)
+              end
+            end)
+            address, render = attach(first_connection, rows)
+            delete = rows.render.tree.each.find { |node| node.type == :button }.cid
+            state[:names], state[:selected] = later_names, later_selected
+            runtime.refresh(rows)
+
+            expect(event(address, render['generation'], delete, 'activate', {}, 5)).to eq(:refused)
+            drain
+            expect(taken).to be_empty
+          end
+        end
+      end
+
+      # The quick second press: Delete on A, then on B before the redraw that
+      # removed A arrives. B's row tells itself apart, keyed or not.
+      [false, true].each do |keyed|
+        it "applies a quick second press in a list after the first press removed the row before it (#{keyed ? 'keyed' : 'unkeyed'} rows)" do
+          pressed = seen
+          state = { names: %w[A B C] }
+          rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'quick', title: 'Quick') do
+            state[:names].each do |name|
+              stack(key: (name if keyed)) do
+                text(content: name)
+                button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name]; state[:names] -= [name] } })
+              end
+            end
+          end)
+          address, render = attach(first_connection, rows)
+          a_delete, b_delete = rows.render.tree.each.select { |node| node.type == :button }.map(&:cid)
+          expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:queued)
+          drain
+          runtime.refresh(rows)
+
+          expect(event(address, render['generation'], b_delete, 'activate', {}, 6)).to eq(:queued)
+          drain
+          expect(taken).to eq([[:delete, 'A'], [:delete, 'B']])
+        end
+      end
+
+      # The third review's cases. A keyed list that reorders keeps its stale
+      # clicks on their own row; an unkeyed row that moved is refused rather
+      # than run on the row that took its old place.
+      { 'swap' => [%w[a b], %w[b a]], 'rotation' => [%w[a b c], %w[b c a]] }.each do |change, (from, to)|
+        it "applies a stale press on a keyed row after a #{change} of the list" do
+          pressed = seen
+          state = { names: from }
+          rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: "keyed-#{change}", title: 'Keyed') do
+            state[:names].each { |name| stack(key: name) { text(content: name); button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } }
+          end)
+          address, render = attach(first_connection, rows)
+          a_delete = rows.render.tree.children.first.children.last.cid
+          state[:names] = to
+          runtime.refresh(rows)
+
+          expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:queued)
+          drain
+          expect(taken).to eq([[:delete, 'a']])
+        end
+      end
+
+      it 'refuses a stale press on an unkeyed row that moved, instead of running it on the row that took its place' do
+        pressed = seen
+        state = { names: %w[A B C] }
+        rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'moved', title: 'Moved') do
+          state[:names].each { |name| stack { text(content: name); button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } }
+        end)
+        address, render = attach(first_connection, rows)
+        a_delete = rows.render.tree.children.first.children.last.cid
+        state[:names] = %w[X B C A]
+        runtime.refresh(rows)
+
+        expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+
+      # The fourth review's case: a row's content changing in the same render
+      # that inserts a status line looks like a row replaced, so a stale click
+      # is refused rather than run on the replacement.
+      { 'a row of two' => [%w[A B], %w[X B]], 'a single panel' => [%w[A], %w[X]] }.each do |shape, (from, to)|
+        it "refuses a stale press when #{shape} is replaced while a status line appears" do
+          pressed = seen
+          state = { names: from, saved: false }
+          rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: "replaced-#{from.length}", title: 'Replaced') do
+            text(content: 'Saved') if state[:saved]
+            state[:names].each { |name| stack { text(content: name); button(label: 'Delete', on: { activate: ->(_event) { pressed << [:delete, name] } }) } }
+          end)
+          address, render = attach(first_connection, rows)
+          a_delete = rows.render.tree.children.first.children.last.cid
+          state[:names] = to
+          state[:saved] = true
+          runtime.refresh(rows)
+
+          expect(event(address, render['generation'], a_delete, 'activate', {}, 5)).to eq(:refused)
+          drain
+          expect(taken).to be_empty
+        end
+      end
+
+      it 'applies a stale press when a status line after the button is removed' do
+        pressed = seen
+        state = { saved: true }
+        form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'saved', title: 'Saved') do
+          button(label: 'Save', on: { activate: ->(_event) { pressed << [:save] } })
+          text(content: 'Saved.') if state[:saved]
+        end)
+        address, render = attach(first_connection, form)
+        save = render.fetch('tree').fetch('children').first['cid']
+        state[:saved] = false
+        runtime.refresh(form)
+
+        expect(event(address, render['generation'], save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:save]])
+      end
+
+      it 'applies a stale press when a disabled look-alike is appended after the button' do
+        pressed = seen
+        state = { second: false }
+        profile = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'profile', title: 'Profile') do
+          text(content: 'Profile')
+          button(label: 'Save', on: { activate: ->(_event) { pressed << [:save, 1] } })
+          button(label: 'Save', disabled: true, on: { activate: ->(_event) { pressed << [:save, 2] } }) if state[:second]
+        end)
+        address, render = attach(first_connection, profile)
+        save = render.fetch('tree').fetch('children').last['cid']
+        state[:second] = true
+        runtime.refresh(profile)
+
+        expect(event(address, render['generation'], save, 'activate', {}, 5)).to eq(:queued)
+        drain
+        expect(taken).to eq([[:save, 1]])
+      end
+
+      it 'refuses a stale press when a checkbox-then-label list loses its first row and gains another' do
+        pressed = seen
+        rows = { names: %w[A B] }
+        shown_rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'after', title: 'After') do
+          rows[:names].each do |name|
+            button(label: 'Remove', on: { activate: ->(_event) { pressed << [:remove, name] } })
+            text(content: name)
+          end
+        end)
+        address, render = attach(first_connection, shown_rows)
+        first = render.fetch('tree').fetch('children').first['cid']
+        rows[:names] = %w[B C]
+        runtime.refresh(shown_rows)
+
+        expect(event(address, render['generation'], first, 'activate', {}, 5)).to eq(:refused)
+        drain
+        expect(taken).to be_empty
+      end
+    end
+
+    it 'checks a stale change against the current page, so a control disabled since is refused' do
+      address, render = attach(first_connection, page)
+      echo = render.fetch('tree').fetch('children').first
+      page.set(echo['cid'], :disabled, true)
+      drain
+      runtime.refresh(page)
+      expect(event(address, render['generation'], echo['cid'], 'change', { value: false }, 5)).to eq(:refused)
+      drain
+      expect(taken).to be_empty
+    end
+  end
+
+  describe 'stale-generation refusals' do
+    let(:page) do
+      # A text change keeps the strict generation check (a toggle or plain
+      # button press would be applied against the current tree instead).
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: 'stale', title: 'Stale') do
+        text_input(key: 'query', value: '', change_mode: :input, on: { change: proc {} })
+      end)
+    end
+
+    def attach_as(connection, version)
+      address = registry.address_for(page)
+      runtime.handle(connection, type: 'attach', page: address, version: version)
+      [address, connection.sent.last]
+    end
+
+    def refuse_stale(connection, address, render)
+      runtime.handle(connection, type: 'event', page: address, cid: render.dig('tree', 'children', 0, 'cid'),
+                                 event: 'change', generation: render['generation'] - 1, payload: { value: 'x' }, request: 9)
+    end
+
+    it 'names the delivered generation and sends no second copy of the page to a 2.54 browser' do
+      address, = attach_as(first_connection, '2.54.0')
+      runtime.refresh(page)
+      render = first_connection.sent.last
+      before = first_connection.sent.size
+
+      expect(refuse_stale(first_connection, address, render)).to eq(:refused)
+      refusal = { 'type' => 'refusal', 'reason' => 'stale_generation', 'message' => 'Message refused', 'page' => address,
+                  'cid' => render.dig('tree', 'children', 0, 'cid'), 'event' => 'change', 'request' => 9,
+                  'generation' => render['generation'] }
+      expect(first_connection.sent.drop(before)).to eq([refusal])
+    end
+
+    it 'still sends the page after the refusal to a browser older than 2.54' do
+      address, = attach_as(second_connection, '2.53.0')
+      runtime.refresh(page)
+      render = second_connection.sent.last
+      before = second_connection.sent.size
+
+      refuse_stale(second_connection, address, render)
+      refusal, resent = second_connection.sent.drop(before)
+      expect(refusal).to include('type' => 'refusal', 'generation' => render['generation'])
+      expect(resent).to include('type' => 'render', 'generation' => render['generation'])
+    end
+
+    it 'decides per connection, so one old browser does not cost a current one the saving' do
+      current_address, = attach_as(first_connection, '2.54.0')
+      attach_as(second_connection, '2.53.0')
+      runtime.refresh(page)
+
+      refuse_stale(first_connection, current_address, first_connection.sent.last)
+      refuse_stale(second_connection, current_address, second_connection.sent.last)
+      expect(first_connection.sent.last['type']).to eq('refusal')
+      expect(second_connection.sent.last['type']).to eq('render')
+    end
+
+    it 'forgets a browser version when its connection goes away' do
+      attach_as(first_connection, '2.54.0')
+      expect(runtime.instance_variable_get(:@refusal_replays)).to eq('connection-one' => true)
+      runtime.disconnect(first_connection)
+      expect(runtime.instance_variable_get(:@refusal_replays)).to be_empty
+    end
+
+    it 'gives other refusals no generation' do
+      address, render = attach_as(first_connection, '2.54.0')
+      runtime.handle(first_connection, type: 'event', page: address, cid: 'page:stale/button:forged', event: 'activate',
+                                       generation: render['generation'], payload: {})
+      expect(first_connection.sent.last).to include('reason' => 'component_id')
+      expect(first_connection.sent.last).not_to have_key('generation')
+    end
   end
 
   it 'captures a targeted one-shot sensitive submission without bulk disclosure' do

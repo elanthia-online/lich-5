@@ -1,9 +1,21 @@
 # Ruby4Lich5 gem recovery manifest
 
 `Lich::GemCheck` reads `R4L5-gem-manifest.json` on every Windows startup,
-before application dependency activation. The default location is the released
-`R4L5-gem-bundle-x64-mingw-ucrt` asset; development may override it with
-`LICH_GEM_MANIFEST_URL`.
+before application dependency activation. Ruby4Lich5 publishes one manifest per
+Windows platform, and the default location follows the running Ruby's platform
+(`DependencyRecovery.default_manifest_url`):
+
+| Platform | Release asset |
+|---|---|
+| `aarch64-mingw-ucrt` (native Windows ARM64 Ruby) | `R4L5-gem-bundle-aarch64-mingw-ucrt` |
+| every other platform (x64, x86, and any runtime without its own manifest) | `R4L5-gem-bundle-x64-mingw-ucrt` |
+
+A runtime without its own manifest still reads the x64 one, finds no target for
+itself and takes the unsupported-runtime fallback (a plain missing-gem check),
+rather than failing on a missing URL. `LICH_GEM_MANIFEST_URL` overrides the
+default on every platform, for development and testing. The saved copy used
+when the manifest can't be fetched is tied to the URL it came from, so a
+different URL never reuses it.
 
 The manifest is an allow-list, not a dependency resolver. Every recoverable
 gem must be mapped to a specific package or ordered bundle unit. Lich accepts
@@ -236,6 +248,23 @@ reported separately from unreachable policy, missing server coverage and
 incompatible accepted versions. Lich does not download an unlisted dependency
 to conceal a damaged installation. Genuine requirement conflicts remain policy
 compatibility failures and retain maintainer guidance.
+
+### Developer bypass
+
+`--bypass-gemcheck`, or `LICH_BYPASS_GEMCHECK` set to anything but empty, `0`,
+`false`, `no` or `off`, skips the startup gem check on every platform. It also
+skips the sqlite3 and gtk3 load repairs in `lib/init.rb`. Neither checks, pins
+or repairs gems: normal RubyGems version resolution applies, and a missing gem
+raises its `LoadError` where it is required. The few built-in
+loaders that use `Lich::Util.install_gem_requirements` (for `ffi`, `os` and
+`kramdown`) still install a missing gem. A launch with only the flag still opens
+the GUI launcher. The flag carries over only to sessions Lich starts directly,
+such as those the GTK and WebUI launchers start through `SessionLauncher`; the
+variable reaches them through the environment. A session Saga starts gets
+neither from Lich's command line: Saga builds its own. Set the variable instead,
+which works only if Saga passes its environment to the Lich it starts. Startup prints a warning and records it in
+the debug log. Use it while changing dependencies before the Gemfile and this
+manifest agree, not for normal play.
 
 ### Package minimum
 

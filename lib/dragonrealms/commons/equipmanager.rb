@@ -55,6 +55,8 @@ module Lich
         @gear_sets = {}
         settings.gear_sets.each { |set_name, gear_list| @gear_sets[set_name] = gear_list.flatten.uniq }
         @sort_head = settings.sort_auto_head
+        # is_leather -> leather: is deprecated (see DRC::Item#leather) but still
+        # mapped so scripts that read Item#leather keep getting the gear value.
         @items = settings.gear.map { |item| DRC::Item.new(name: item[:name], leather: item[:is_leather], hinders_locks: item[:hinders_lockpicking], worn: item[:is_worn], swappable: item[:swappable], tie_to: item[:tie_to], adjective: item[:adjective], bound: item[:bound], wield: item[:wield], transforms_to: item[:transforms_to], transform_verb: item[:transform_verb], transform_text: item[:transform_text], lodges: item[:lodges], ranged: item[:ranged], needs_unloading: item[:needs_unloading], skip_repair: item[:skip_repair], container: item[:container]) }
       end
 
@@ -350,7 +352,7 @@ module Lich
           return false
         end
 
-        result = DRC.bput("remove my #{item.short_name}", *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, *DRCI::REMOVE_ITEM_FAILURE_PATTERNS, "then constricts tighter around your")
+        result = DRCI.item_bput("remove my #{item.short_name}", *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, *DRCI::REMOVE_ITEM_FAILURE_PATTERNS, "then constricts tighter around your")
         waitrt?
         case result
         when /then constricts tighter around your/
@@ -389,7 +391,7 @@ module Lich
               Lich::Messaging.msg("bold", "EquipmentManager: Unable to restore hand order after removing #{item.short_name}")
             end
           end
-        when *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS
+        when *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, DRCI::PlayerSuccess
           # If removing item transforms it (e.g. exoskeletal armor => orb) then continue with the transformed item.
           if item.transforms_to && DRCI.in_hands?(item.transforms_to)
             transform_desc = item.transforms_to
@@ -558,8 +560,16 @@ module Lich
       # For items in the specified gear set, wears them. For other known items,
       # ties, sheathes, or stows them based on their configuration.
       #
+      # Both hands are always attempted, left first: a failure on the left
+      # hand does not stop the right hand's item going back to its place.
+      #
       # @param gear_set [String] gear set name to check for wear-back items
-      # @return [Boolean, nil] true if all held items were stowed, nil if hands are empty
+      # @return [Boolean, nil] nil when both hands are empty (nothing is sent);
+      #   true when every held item went back where the gear settings keep it
+      #   (worn, tied, sheathed, put in its container or stowed); false when
+      #   any held item is not in the gear list or its command failed. On
+      #   false, the items that could be returned still were and the rest
+      #   stay in hand.
       def return_held_gear(gear_set = 'standard')
         return unless DRC.right_hand || DRC.left_hand
 
@@ -567,7 +577,9 @@ module Lich
 
         gear_set_items = desc_to_items(@gear_sets[gear_set] || [])
 
-        todo.all? do |held_item|
+        # map, not all?: all? stops at the first false and would leave the
+        # other hand's item for the stow_hands fallback in {#empty_hands}.
+        results = todo.map do |held_item|
           if (info = gear_set_items.find { |item| item.short_regex =~ held_item })
             unload_weapon(info.short_name) if info.needs_unloading
             stow_helper("wear my #{info.short_name}", info.short_name, *DRCI::WEAR_ITEM_SUCCESS_PATTERNS, failure_patterns: DRCI::WEAR_ITEM_FAILURE_PATTERNS)
@@ -578,6 +590,7 @@ module Lich
             false
           end
         end
+        results.all?
       end
 
       # Empties both hands by returning held gear or falling back to DRCI.stow_hands.
@@ -730,7 +743,7 @@ module Lich
         data = verb_data(item)[type]
         snapshot = [DRC.left_hand, DRC.right_hand]
         waitrt?
-        response = DRC.bput("#{data[:verb]} my #{item.short_name}", *data[:matches])
+        response = DRCI.item_bput("#{data[:verb]} my #{item.short_name}", *data[:matches])
         waitrt?
 
         # Handle empty/nil response (bput timeout) as failure
@@ -1150,7 +1163,7 @@ module Lich
           return false
         end
 
-        result = DRC.bput(action, *accept_strings, *failure_patterns, *STOW_RECOVERY_PATTERNS)
+        result = DRCI.item_bput(action, *accept_strings, *failure_patterns, *STOW_RECOVERY_PATTERNS)
         if result.nil? || result.empty?
           Lich::Messaging.msg("bold", "EquipmentManager: stow_helper got no response for '#{action}'")
           return false

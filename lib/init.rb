@@ -368,6 +368,9 @@ end
 begin
   require 'sqlite3'
 rescue LoadError => sqlite_load_error
+  # --bypass-gemcheck: report the load failure as it is, without a repair.
+  raise if Lich::GemCheck.bypass_requested?
+
   # sqlite3 is a required dependency. It is restored only from an approved,
   # hash-verified Ruby4Lich5 manifest unit; this never falls back to `gem
   # install` or a user GEM_HOME.
@@ -401,6 +404,9 @@ unless ARGV.any? { |arg| arg.match?(/^--no-(?:gtk|gui)$/i) }
     require 'gtk3'
     HAVE_GTK = true
   rescue LoadError => gtk_load_error
+    # --bypass-gemcheck: report the load failure as it is, without a repair.
+    raise if Lich::GemCheck.bypass_requested?
+
     # gtk3 stands for the whole GTK runtime unit in the manifest. A missing
     # native dependency therefore restores the complete, ordered closure.
     if Lich::GemCheck.self_healing_supported?

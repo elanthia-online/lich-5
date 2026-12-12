@@ -12,7 +12,14 @@ let selected;
 const wire = [];
 const interactions = [];
 const wireStart = Date.now();
+// When the last websocket frame went either way, and whether the page has
+// sent a frame since it last received one; settle() waits on both.
+let lastFrameAt = Date.now();
+let awaitingFrame = false;
 function record(direction, data) {
+  if (direction === '->' || direction === '<-') lastFrameAt = Date.now();
+  if (direction === '->') awaitingFrame = true;
+  if (direction === '<-') awaitingFrame = false;
   const raw = String(data).slice(0, 200);
   let summary = raw;
   // Only websocket frames are condensed; console text is kept as written.
@@ -43,6 +50,36 @@ test.afterEach(async ({ page }, testInfo) => {
   await testInfo.attach('webui-wire.log', { body, contentType: 'text/plain' });
   await testInfo.attach('webui-interactions.log', { body: interactions.join('\n'), contentType: 'text/plain' });
 });
+
+/**
+ * Waits for the server's first frame after the last frame the page sent, then
+ * until the page has stopped exchanging frames for quietMs, then for two
+ * animation frames, so a scenario acts on the final render of a response
+ * rather than on the page before it or on an intermediate render that a
+ * trailing one will replace (a replaced row loses a drag; a reverted box fails
+ * check()). The server does not answer every event, so the wait for that first
+ * frame ends after replyMs. Scenarios whose server renders periodically never
+ * go quiet and keep explicit end markers. Each call works around a race that
+ * #2609 tracks, and goes when that race is fixed.
+ * @param {import('@playwright/test').Page} page Scenario page.
+ * @param {{quietMs?: number, replyMs?: number, timeoutMs?: number}} options
+ *   Quiet window, longest wait for the server's first frame, and overall limit.
+ * @returns {Promise<void>} Resolves once quiet; rejects past timeoutMs.
+ */
+async function settle(page, { quietMs = 150, replyMs = 2000, timeoutMs = 5000 } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  const tick = () => new Promise(resolve => setTimeout(resolve, 25));
+  // A round trip to the page first gives the frame the action just sent time
+  // to be recorded before awaitingFrame is read.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  const replyBy = Date.now() + replyMs;
+  while (awaitingFrame && Date.now() < replyBy) await tick();
+  while (Date.now() - lastFrameAt < quietMs) {
+    if (Date.now() > deadline) throw new Error(`WebUI renders did not settle within ${timeoutMs}ms`);
+    await tick();
+  }
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
 
 test(`WebUI ${scenario || 'missing fixture'}`, async ({ page, context }) => {
   page.on('websocket', socket => {
@@ -79,6 +116,6 @@ test(`WebUI ${scenario || 'missing fixture'}`, async ({ page, context }) => {
   ]));
   expect(new URL(page.url()).searchParams.has('token')).toBe(false);
 
-  await selected.run({ page, context, expect, scenario, wire, __dirname });
+  await selected.run({ page, context, expect, scenario, wire, __dirname, settle: options => settle(page, options) });
   expect(errors).toEqual([]);
 });

@@ -328,7 +328,6 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, "enhancive patterns" do
       Lich::Gemstone::Infomon.set("enhancive.skill.ambush.bonus", 52)
 
       Lich::Gemstone::Infomon::Parser.parse("No enhancive item bonuses found.")
-      sleep 0.1
 
       expect(Lich::Gemstone::Enhancive.strength.value).to eq(0)
       expect(Lich::Gemstone::Enhancive.ambush.bonus).to eq(0)

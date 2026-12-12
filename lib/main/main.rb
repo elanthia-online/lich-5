@@ -197,7 +197,7 @@ reconnect_if_wanted = proc {
 
   ## GUI starts here
 
-  elsif defined?(Gtk) and (ARGV.empty? or @argv_options[:gui])
+  elsif defined?(Gtk) and (Lich::GemCheck.launch_args.empty? or @argv_options[:gui])
     require File.join(LIB_DIR, 'common', 'gui_login.rb')
     gui_login
   end

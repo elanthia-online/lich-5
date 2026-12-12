@@ -11,6 +11,8 @@ module Lich
     # Measurements are hints; the host retains authority over window placement.
     class MonitorGeometry
       UNAVAILABLE = { source: 'unavailable', screens: [] }.freeze
+      # Seconds a display discovery helper may run before it is terminated.
+      DISCOVERY_TIMEOUT = 3
       WINDOWS_QUERY = <<~'POWERSHELL'.freeze
         Add-Type -AssemblyName System.Windows.Forms
         Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class LichMonitorWindow { [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); }'
@@ -99,7 +101,7 @@ module Lich
         Open3.popen3(*argv) do |input, output, errors, process|
           input.close
           begin
-            Timeout.timeout(3) do
+            Timeout.timeout(DISCOVERY_TIMEOUT) do
               result = read_output(output, errors)
               raise Error, 'monitor discovery failed' unless process.value.success?
 

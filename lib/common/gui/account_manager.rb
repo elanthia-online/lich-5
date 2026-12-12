@@ -312,6 +312,47 @@ module Lich
           end
         end
 
+        # Removes several characters in one load and one save, matching each by
+        # char_name + game_code under any frontend and custom launch, as
+        # {.remove_character} does with its defaults. One save means the entry.yaml
+        # backup holds the file as it was before the whole batch, and a failed save
+        # removes nothing.
+        #
+        # @param data_dir [String] Directory containing entry data
+        # @param username [String] Account username
+        # @param characters [Array<Array(String, String)>] [char_name, game_code] pairs
+        # @return [Array<Array(String, String)>, false] the pairs that matched at least one
+        #   record (nothing is written when none did), or false when the account is
+        #   missing or the save fails
+        def self.remove_characters(data_dir, username, characters)
+          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
+          return false unless File.exist?(yaml_file)
+
+          begin
+            yaml_data = YAML.load_file(yaml_file)
+            account = yaml_data.dig('accounts', username.to_s.upcase)
+            return false unless account && account['characters']
+
+            wanted = characters.map do |char_name, game_code|
+              [Lich::Common::Authentication::EntryStore.normalize_character_name(char_name), game_code]
+            end
+            removed = []
+            account['characters'].reject! do |char|
+              key = [Lich::Common::Authentication::EntryStore.normalize_character_name(char['char_name']), char['game_code']]
+              next false unless wanted.include?(key)
+
+              removed << characters[wanted.index(key)]
+              true
+            end
+            return [] if removed.empty?
+
+            write_yaml_with_headers(yaml_file, yaml_data) && removed.uniq
+          rescue StandardError => e
+            Lich.log "error: Error removing characters: #{e.class}"
+            false
+          end
+        end
+
         # Updates a character's properties
         #
         # @param data_dir [String] Directory containing entry data

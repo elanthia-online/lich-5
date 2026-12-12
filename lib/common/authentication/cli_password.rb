@@ -144,11 +144,6 @@ module Lich
         end
         private_class_method :strip_byte_order_mark
 
-        # Release in which a master-password prompt stops reading piped input it
-        # was not told to read with --password-stdin. Named in the warning, and
-        # kept equal to CLIOrchestration::POSITIONAL_PASSWORD_REMOVAL.
-        UNFLAGGED_PIPE_REMOVAL = '5.26.0'
-
         # @api private
         # Reads one line for a master-password prompt.
         #
@@ -156,40 +151,51 @@ module Lich
         # line ending with MasterPasswordManager.normalize_entry, so what was
         # typed is otherwise used as typed.
         #
-        # RETIRE in 5.26.0 (UNFLAGGED_PIPE_REMOVAL): without a terminal the line
-        # is still read from +input+, as these prompts always have, and a
-        # deprecation warning is printed. Scripts that pipe a master password in
-        # keep working for one release while they move to --password-stdin.
-        # From 5.26.0 this branch returns nil, and with it a pipe is read only
-        # when the command asked for that.
+        # Without a terminal nothing is read: a pipe is read only when the
+        # command was given --password-stdin, and those commands read it with
+        # read_secret instead. Until 5.26.0 these prompts read the pipe anyway,
+        # with a deprecation warning.
         #
         # @param prompt [String] prompt shown before reading
         # @param input [IO] where to read from (defaults to $stdin)
-        # @param output [IO] where the prompt and warning go (defaults to $stdout)
-        # @return [String, nil] the line as entered, or nil at end-of-input
+        # @param output [IO] where the prompt and refusal go (defaults to $stdout)
+        # @return [String, nil] the line as entered, or nil at end-of-input or
+        #   when there is no terminal
         def self.read_master_password_line(prompt, input: $stdin, output: $stdout)
           return read_hidden_line(prompt, input, output) if input.tty?
 
-          warn_unflagged_pipe(output)
-          output.print prompt
-          strip_byte_order_mark(input.gets)
+          output.puts 'error: No terminal to prompt for the master password on. ' \
+                      'To read it from a pipe, add --password-stdin (see: lich --help accounts).'
+          nil
         end
 
         # @api private
-        # Prints the piped-input deprecation warning once per process, so a
-        # prompt and its confirmation do not repeat it.
+        # Whether a master-password prompt can be shown: false without a
+        # terminal, where read_master_password_line refuses to read.
         #
-        # @param output [IO] where the warning goes
-        # @return [void]
-        def self.warn_unflagged_pipe(output)
-          return if @unflagged_pipe_warned
-
-          @unflagged_pipe_warned = true
-          output.puts 'warning: Reading a master password from piped input without --password-stdin is deprecated.'
-          output.puts "warning: It will be an error starting with Lich #{UNFLAGGED_PIPE_REMOVAL}. " \
-                      'Pipe it in with --password-stdin instead (see: lich --help accounts).'
+        # @param input [IO] where the prompt would read from (defaults to $stdin)
+        # @return [Boolean]
+        def self.master_password_prompt_available?(input = $stdin)
+          input.tty?
         end
-        private_class_method :warn_unflagged_pipe
+
+        # @api private
+        # Reports a master-password prompt that returned nil, once. Without a
+        # terminal, read_master_password_line has already said why and pointed
+        # at --password-stdin, so nothing more is printed. On a terminal the
+        # input ended (Ctrl-D, or Ctrl-Z then Enter on Windows).
+        #
+        # @param context [String] what failed, for the debug log
+        # @param input [IO] where the prompt read from (defaults to $stdin)
+        # @return [void]
+        def self.report_unread_master_password(context, input: $stdin)
+          if master_password_prompt_available?(input)
+            puts 'error: Unable to read password from STDIN / terminal'
+            Lich.log "error: #{context} - input ended"
+          else
+            Lich.log "error: #{context} - no terminal and no --password-stdin"
+          end
+        end
 
         # Changes account password in entry.yaml
         # Handles all encryption modes (plaintext, standard, enhanced)
@@ -382,10 +388,24 @@ module Lich
         # the account's already-stored password (decrypted here) instead of a
         # CLI-supplied one, so the password never appears in shell history or `ps`.
         #
+        # With game_codes, only characters on those instances are considered, so a
+        # refresh can skip instances such as Prime Test (DRT, GST), whose characters
+        # are snapshots that can belong to another account by now.
+        #
+        # With prune, stored characters the server no longer lists are removed too,
+        # every record of each (any frontend or custom launch), so the account can be
+        # synced after a character moves to another account. Only instances the server
+        # listed are pruned (narrowed to game_codes when given): a stored character on
+        # an instance the account is not subscribed to is left alone, because the
+        # server never says what is there.
+        #
         # @param account [String] Account username
         # @param frontend [String, nil] Frontend (wizard, stormfront, avalon, or nil)
+        # @param game_codes [Array<String>, nil] Only add (and prune) characters on these
+        #   game instances (e.g. ["DR", "DRF"]); nil considers every instance
+        # @param prune [Boolean] Also remove stored characters the server no longer lists
         # @return [Integer] Exit code (0=success, 1=save error, 2=account not found, 3=auth failed, 4=decrypt failed)
-        def self.refresh_characters(account, frontend = nil)
+        def self.refresh_characters(account, frontend = nil, game_codes: nil, prune: false)
           account = account.upcase
 
           data_dir = DATA_DIR
@@ -430,13 +450,30 @@ module Lich
               legacy: true
             )
 
-            unless auth_data && auth_data.is_a?(Array) && !auth_data.empty?
+            # An instance with no characters adds no entries, so the instances --prune may
+            # clear come from what the server listed, not from the characters returned.
+            prune_codes = prune ? prunable_game_codes(auth_data, game_codes) : []
+            skipped_codes = prune ? incomplete_prune_codes(auth_data, game_codes) : []
+
+            unless auth_data.is_a?(Array) && (!auth_data.empty? || !prune_codes.empty?)
               puts "error: Authentication failed or no characters found"
               Lich.log "error: CLI refresh characters failed - game server authentication failed for '#{account}'"
               return 3
             end
 
             Lich.log "info: Authentication successful - found #{auth_data.length} character(s)"
+
+            if game_codes
+              instances = game_codes.join(', ')
+              auth_data = auth_data.select { |char_data| char_data.is_a?(Hash) && game_codes.include?(char_data[:game_code]) }
+              if auth_data.empty? && prune_codes.empty?
+                puts "error: No characters found on #{instances}"
+                Lich.log "error: CLI refresh characters failed - no characters on #{instances} for '#{account}'"
+                return 3
+              end
+              Lich.log "info: Keeping #{auth_data.length} character(s) on #{instances}"
+            end
+            found = game_codes ? "found on #{game_codes.join(', ')}" : 'found'
 
             # Determine frontend
             selected_frontend = if frontend
@@ -459,12 +496,14 @@ module Lich
               selected_frontend || 'stormfront'
             )
 
-            # Defensive guard: auth_data was already confirmed non-empty above, and on the
-            # only production path here (EAccess.auth's legacy branch) every entry carries
-            # char_name/game_name/game_code, so this can't currently happen. Guards against
-            # convert_auth_data_to_characters's filter (or the auth path) changing later and
-            # silently reporting "success (0 found)".
-            if character_list.empty?
+            # Defensive guard: on the only production path here (EAccess.auth's legacy
+            # branch) every entry carries char_name/game_name/game_code, so this can't
+            # currently happen. Guards against convert_auth_data_to_characters's filter (or
+            # the auth path) changing later and silently reporting "success (0 found)" -
+            # or, with prune, removing every stored character because none were converted.
+            # An empty auth_data only gets here with prune, when a listed instance really
+            # has no characters.
+            if character_list.empty? && !auth_data.empty?
               puts "error: No valid characters found after conversion"
               Lich.log "error: CLI refresh characters failed - conversion produced no characters for '#{account}'"
               return 3
@@ -477,31 +516,51 @@ module Lich
             # every record built here carries the one selected frontend and a nil custom
             # launch, so handing it a stored character under any other frontend or launch
             # config would append a second entry rather than match the existing one.
-            new_characters = reject_stored_characters(
-              character_list,
-              yaml_data['accounts'][account]['characters']
-            )
-
-            if new_characters.empty?
-              puts "success: Characters refreshed for account '#{account}' (no new characters, #{character_list.length} found)"
-              Lich.log "info: Characters refreshed for account '#{account}' - no new characters (#{character_list.length} found)"
-              return 0
-            end
+            stored_characters = yaml_data['accounts'][account]['characters']
+            new_characters = reject_stored_characters(character_list, stored_characters)
+            # Listed means what the server returned, not what conversion kept, so a
+            # conversion that drops some entries can't turn them into removals.
+            unlisted = prune ? unlisted_characters(stored_characters, auth_data.grep(Hash), prune_codes) : []
 
             # Merge into existing account using AccountManager (preserves other data)
-            if Lich::Common::GUI::AccountManager.add_or_update_account(data_dir, account, password, new_characters)
-              puts "success: Characters refreshed for account '#{account}' (#{new_characters.length} added, #{character_list.length} found)"
-              Lich.log "info: Characters refreshed successfully for account '#{account}' (#{new_characters.length} added, #{character_list.length} found)"
-              if selected_frontend.nil? || selected_frontend.empty?
-                puts "note: No frontend selected - defaulted to stormfront, rerun with --frontend to change it"
-                Lich.log "warning: No frontend selected for account '#{account}' - characters stored with frontend defaulted to stormfront"
-              end
-              0
-            else
+            unless new_characters.empty? ||
+                   Lich::Common::GUI::AccountManager.add_or_update_account(data_dir, account, password, new_characters)
               puts "error: Failed to save characters"
               Lich.log "error: CLI refresh characters failed - could not save account '#{account}'"
-              1
+              return 1
             end
+
+            # One batch, so entry.yaml.bak keeps every pruned record and a failed save
+            # removes nothing.
+            removed = []
+            unless unlisted.empty?
+              removed = Lich::Common::GUI::AccountManager.remove_characters(data_dir, account, unlisted)
+              unless removed
+                names = unlisted.map { |char_name, game_code| "#{char_name} (#{game_code})" }.join(', ')
+                puts "error: Failed to remove #{names}"
+                Lich.log "error: CLI refresh characters failed - could not remove #{names} from '#{account}'"
+                return 1
+              end
+            end
+            removed.each do |char_name, game_code|
+              puts "removed: #{char_name} (#{game_code}) - the server no longer lists it"
+              Lich.log "info: Pruned #{char_name} (#{game_code}) from account '#{account}' - the server no longer lists it"
+            end
+            skipped_codes.each do |game_code|
+              puts "note: Nothing pruned on #{game_code} - its character list did not match its count, rerun to retry"
+              Lich.log "warning: Skipped pruning #{game_code} for '#{account}' - its C reply did not match its character count"
+            end
+
+            summary = [new_characters.empty? ? 'no new characters' : "#{new_characters.length} added"]
+            summary << "#{removed.length} removed" if prune
+            summary << "#{character_list.length} #{found}"
+            puts "success: Characters refreshed for account '#{account}' (#{summary.join(', ')})"
+            Lich.log "info: Characters refreshed for account '#{account}' (#{summary.join(', ')})"
+            if !new_characters.empty? && (selected_frontend.nil? || selected_frontend.empty?)
+              puts "note: No frontend selected - defaulted to stormfront, rerun with --frontend to change it"
+              Lich.log "warning: No frontend selected for account '#{account}' - characters stored with frontend defaulted to stormfront"
+            end
+            0
           rescue StandardError => e
             # CRITICAL: Only log e.message, NEVER log password values
             puts "error: #{e.message}"
@@ -611,18 +670,14 @@ module Lich
             if new_password.nil?
               input = read_master_password_line("Enter new master password: ")
               if input.nil?
-                puts 'error: Unable to read password from STDIN / terminal'
-                puts 'Please run this command interactively (not in a pipe or automated script without input)'
-                Lich.log 'error: CLI change master password failed - stdin unavailable'
+                report_unread_master_password('CLI change master password failed')
                 return 1
               end
               new_password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
 
               input = read_master_password_line("Confirm new master password: ")
               if input.nil?
-                puts 'error: Unable to read password from STDIN / terminal'
-                puts 'Please run this command interactively (not in a pipe or automated script without input)'
-                Lich.log 'error: CLI change master password failed - stdin unavailable'
+                report_unread_master_password('CLI change master password failed')
                 return 1
               end
               confirm_password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
@@ -686,6 +741,68 @@ module Lich
             Lich.log "error: CLI change master password failed: #{e.message}"
             1
           end
+        end
+
+        # @api private
+        # The instances whose stored characters a prune may remove: those the legacy
+        # enumeration listed, narrowed to game_codes when given. A result without
+        # that list (anything but an EAccess::LegacyCharacterList) prunes nothing.
+        #
+        # @param auth_data [Object] the legacy authentication result
+        # @param game_codes [Array<String>, nil] the --game-code filter, if any
+        # @return [Array<String>] game codes that may be pruned
+        def self.prunable_game_codes(auth_data, game_codes)
+          return [] unless auth_data.respond_to?(:enumerated_game_codes)
+
+          listed = auth_data.enumerated_game_codes
+          game_codes ? listed & game_codes : listed.dup
+        end
+
+        # @api private
+        # The instances a prune skips because their character list came back
+        # incomplete (see EAccess.character_count_matches?), narrowed to game_codes
+        # when given.
+        #
+        # @param auth_data [Object] the legacy authentication result
+        # @param game_codes [Array<String>, nil] the --game-code filter, if any
+        # @return [Array<String>] game codes read in part
+        def self.incomplete_prune_codes(auth_data, game_codes)
+          return [] unless auth_data.respond_to?(:incomplete_game_codes)
+
+          incomplete = auth_data.incomplete_game_codes
+          game_codes ? incomplete & game_codes : incomplete.dup
+        end
+
+        # @api private
+        # The stored characters a prune removes: those on a prunable instance that the
+        # server's list no longer includes. Identity is char_name + game_code, as in
+        # reject_stored_characters, so each character appears once however many
+        # records (frontends, custom launches) it has.
+        #
+        # A stored name is kept when a name listed on the same instance is a strict,
+        # case-insensitive prefix of it. A C reply cut inside its last name still
+        # has as many pairs as its header says (see EAccess.character_count_matches?),
+        # so "Idavoll" cut to "Ida" would otherwise read as Idavoll gone. The cost
+        # is that a real "Ida" keeps a moved "Idavoll" from being pruned.
+        #
+        # @param stored [Array<Hash>, nil] the account's entry.yaml characters (string keys)
+        # @param fetched [Array<Hash>] the character hashes the server returned (symbol keys)
+        # @param game_codes [Array<String>] instances that may be pruned
+        # @return [Array<Array(String, String)>] [char_name, game_code] pairs to remove
+        def self.unlisted_characters(stored, fetched, game_codes)
+          listed = fetched.map do |char|
+            [Lich::Common::Authentication::EntryStore.normalize_character_name(char[:char_name]), char[:game_code]]
+          end
+
+          (stored || []).filter_map { |char|
+            next unless game_codes.include?(char['game_code'])
+
+            key = [Lich::Common::Authentication::EntryStore.normalize_character_name(char['char_name']), char['game_code']]
+            next if listed.include?(key)
+            next if listed.any? { |name, code| code == key[1] && name.size < key[0].size && key[0].downcase.start_with?(name.downcase) }
+
+            key
+          }.uniq
         end
 
         # @api private
@@ -858,9 +975,7 @@ module Lich
             if master_password.nil?
               input = read_master_password_line("Enter master password: ")
               if input.nil?
-                puts 'error: Unable to read password from STDIN / terminal'
-                puts 'Please run this command interactively (not in a pipe or automated script without input)'
-                Lich.log 'error: CLI recover master password failed - stdin unavailable'
+                report_unread_master_password('CLI recover master password failed')
                 return 1
               end
               master_password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
@@ -904,18 +1019,14 @@ module Lich
         def self.prompt_and_confirm_password(prompt = "Enter password")
           input = read_master_password_line("#{prompt}: ")
           if input.nil?
-            puts 'error: Unable to read password from STDIN / terminal'
-            puts 'Please run this command interactively (not in a pipe or automated script without input)'
-            Lich.log 'error: Password prompt failed - stdin unavailable'
+            report_unread_master_password('Password prompt failed')
             return nil
           end
           password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
 
           input = read_master_password_line("Confirm #{prompt.downcase}: ")
           if input.nil?
-            puts 'error: Unable to read password from STDIN / terminal'
-            puts 'Please run this command interactively (not in a pipe or automated script without input)'
-            Lich.log 'error: Password confirmation failed - stdin unavailable'
+            report_unread_master_password('Password confirmation failed')
             return nil
           end
           confirm_password = Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)
@@ -962,8 +1073,7 @@ module Lich
         def self.prompt_for_master_password
           input = read_master_password_line("Enter master password: ")
           if input.nil?
-            puts 'error: Unable to read password from STDIN / terminal'
-            Lich.log 'error: Master password prompt failed - stdin unavailable'
+            report_unread_master_password('Master password prompt failed')
             return nil
           end
           Lich::Common::GUI::MasterPasswordManager.normalize_entry(input)

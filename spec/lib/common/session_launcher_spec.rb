@@ -1,5 +1,6 @@
 require_relative '../../login_spec_helper'
 require_relative '../../../lib/common/session_launcher'
+require_relative '../../../lib/gemcheck'
 
 # Contract-first spec for persistent launcher child-process spawning.
 # Validates CLI-style argv handoff and detached process behavior.
@@ -19,6 +20,30 @@ RSpec.describe Lich::Common::SessionLauncher do
     allow(described_class).to receive(:optional_spawn_flags).and_return([])
     allow(Process).to receive(:detach)
     allow(described_class).to receive(:spawn).and_return(1234)
+  end
+
+  describe 'with --bypass-gemcheck on this launcher' do
+    let(:context) { { char_name: 'Tsetem', game_code: 'GST', frontend: 'avalon' } }
+
+    def child_args
+      described_class.send(:build_spawn_args, '/lich/lich.rbw', {}, context)
+    end
+
+    it 'starts each session with the flag too, after its other arguments' do
+      stub_const('ARGV', ['--Bypass-GemCheck', '--gui'])
+      expect(child_args).to eq(['/lich/lich.rbw', '--login', 'Tsetem', '--GST', '--avalon', '--bypass-gemcheck'])
+    end
+
+    it 'adds nothing without the flag, even when the variable is set (the child inherits it)' do
+      stub_const('ARGV', ['--gui'])
+      stub_const('ENV', { 'LICH_BYPASS_GEMCHECK' => '1' })
+      expect(child_args).not_to include('--bypass-gemcheck')
+    end
+
+    it 'leaves the session to resolve its instance from its own game flag' do
+      stub_const('ARGV', ['--bypass-gemcheck'])
+      expect(Lich::Common::Authentication::LoginHelpers.resolve_instance(child_args.drop(1))).to eq('GST')
+    end
   end
 
   it 'defines a SessionLauncher constant' do

@@ -588,6 +588,17 @@ module Lich
     return @@hosts_file
   end
 
+  # Use +path+ as the hosts file instead of looking for the system one
+  # (--hosts-file=PATH or --hosts-dir=DIR). modify_hosts and restore_hosts
+  # then edit that file; a path that does not exist means neither changes
+  # anything, so the game host is not redirected through a hosts file.
+  #
+  # @param path [String] the hosts file to use
+  # @return [String] +path+
+  def Lich.hosts_file=(path)
+    @@hosts_file = path
+  end
+
   def Lich.find_hosts_file
     if defined?(Win32)
       begin

@@ -312,3 +312,17 @@ error from an unrelated script, and everything else is as captured.
 
 Used by `spec/lib/main/client_string_log_spec.rb`, which replays each
 front-end line through its login path.
+
+## base-town-repairers.yaml
+
+An excerpt of dr-scripts `data/base-town.yaml` at main `6aeea48d`: ten towns,
+each with its currency and its `metal_repair` / `leather_repair` keys copied
+verbatim, YAML anchors included (Langenfirth reuses Therenborough's Kamze and
+Dagul, Rossman's Landing reuses Riverhaven's Unspiek). Arthe Dale has no
+repairer. Every other key and town is left out. This is the shipped data
+before the `repairers:` list; refresh the excerpt from
+<https://github.com/elanthia-online/dr-scripts/blob/main/data/base-town.yaml>
+when the shipped file moves to the list.
+
+Used by `spec/lib/dragonrealms/commons/common_travel_town_repairer_spec.rb`,
+which loads it through `SetupFiles#get_data` as `DRCT.get_data('town')` does.

@@ -55,6 +55,9 @@ RSpec.describe 'owned WebUI shutdown' do
 
   [:page, :reset].each do |closure|
     it "retains a failed late PID after #{closure} closes during startup" do
+      # The closure waits START_SETTLE_SECONDS for the parked opener before
+      # going ahead; 0.2 s keeps that sequence without spending 2 s in it.
+      stub_const('Lich::WebUI::BrowserWindow::START_SETTLE_SECONDS', 0.2)
       allow(OS).to receive(:windows?).and_return(true)
       entered, release = Queue.new, Queue.new
       failing = true
@@ -65,7 +68,7 @@ RSpec.describe 'owned WebUI shutdown' do
         browser_open: lambda { |_url, **callbacks|
           Thread.current.report_on_exception = false
           entered << true
-          # Closure first awaits BrowserWindow::START_SETTLE_SECONDS (2s), so park longer.
+          # Closure first awaits BrowserWindow::START_SETTLE_SECONDS, so park longer.
           Timeout.timeout(5) { release.pop }
           callbacks[:on_start].call(123)
           monitored = true

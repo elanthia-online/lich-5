@@ -144,7 +144,7 @@ module Lich
 
           Commands:
             --add-account ACCOUNT [--password-stdin] [--frontend FRONTEND]
-            --refresh-characters ACCOUNT [--frontend FRONTEND]
+            --refresh-characters ACCOUNT [--frontend FRONTEND] [--game-code CODE[,CODE...]] [--prune]
             --add-character ACCOUNT CHAR_NAME --game-code CODE [--frontend FRONTEND]
             --change-account-password ACCOUNT [--password-stdin]
             --change-master-password [--password-stdin]
@@ -160,8 +160,8 @@ module Lich
             mode also reads a line after the password; it must be "yes".
             Leading and trailing spaces are part of an account password. A new
             master password cannot begin or end with a space.
-            A password on the command line still works but is deprecated: it
-            is saved in shell history and shown in the process list.
+            A password on the command line is refused: it would be saved in
+            shell history and shown in the process list.
             On Windows, pipe a password from PowerShell 7 (pwsh) or cmd.
             Windows PowerShell 5.1 changes non-ASCII characters in a pipe, and
             the changed text becomes the password.
@@ -172,6 +172,17 @@ module Lich
             Leading and trailing spaces are part of the password.
             On Windows, pipe it from PowerShell 7 (pwsh) or cmd.
             Windows PowerShell 5.1 changes non-ASCII characters in a pipe.
+
+          Refreshing characters (--refresh-characters):
+            Adds the characters the game servers list that are not saved yet.
+            --game-code DR,DRF only looks at those instances, e.g. to skip
+            Prime Test (DRT, GST), whose characters are old copies.
+            --prune also removes saved characters the servers no longer list,
+            such as one moved to another account. Only instances the account
+            is subscribed to are checked; characters saved on other instances
+            are left alone. An instance whose list arrives incomplete is not
+            pruned, and a note says so. A saved name that starts with a listed
+            name (Idavoll when Ida is listed) is kept.
 
           Modes:
             plaintext
@@ -191,6 +202,8 @@ module Lich
             # PowerShell 7:
             $env:PASSWORD | lich --add-account MYACCOUNT --password-stdin
             lich --refresh-characters MYACCOUNT
+            lich --refresh-characters MYACCOUNT --game-code DR,DRF
+            lich --refresh-characters MYACCOUNT --prune
             lich --add-character MYACCOUNT NewCharName --game-code DR
             lich --change-account-password MYACCOUNT
             lich --change-master-password
@@ -257,6 +270,11 @@ module Lich
             lich --script-dir=/my/scripts
             lich --data-dir=/my/data --temp-dir=/tmp/lich
             lich --temp-dir=/tmp/lich-Mychar --active-session-dir=/tmp/lich-sessions
+            lich --genie --dragonrealms --hosts-file=/tmp/lich/hosts
+
+          --hosts-file is the hosts file Lich edits while it waits for a front
+          end on the game port (no --login); --hosts-dir=DIR means DIR/hosts.
+          If the file does not exist, Lich changes no hosts file.
         TEXT
       end
 
@@ -278,8 +296,18 @@ module Lich
             --keep-fe-string
             --game=HOST:PORT
             --bind-address=HOST
+            --bypass-gemcheck   Developer option: skip the startup gem check (also
+                                LICH_BYPASS_GEMCHECK=1)
 
           Notes:
+            --bypass-gemcheck (or LICH_BYPASS_GEMCHECK=1) skips the startup gem check
+            and its repairs, for example while the Gemfile and the Ruby4Lich5 manifest
+            disagree during development. A missing or incompatible gem then fails
+            where it is loaded, though Lich's built-in loaders still install a missing
+            ffi, os or kramdown. The flag carries over only to sessions Lich starts
+            directly; for a session Saga starts, set LICH_BYPASS_GEMCHECK instead,
+            which works only if Saga passes its environment to that Lich.
+            Do not use it for normal play.
             The GTK GUI starts by default. To suppress it, pass --no-gui or --no-gtk,
             including when using --headless.
             Prefer --headless PORT or --headless auto for new headless launches.

@@ -261,6 +261,183 @@ RSpec.describe Lich::Common::Authentication::EAccess do
         }.to raise_error(described_class::AuthenticationError, /CHARACTER_NOT_FOUND/)
       end
     end
+
+    context 'when the instance has no characters (reply ends after the counts)' do
+      # Before #2556 the header was left in place and read as pairs:
+      # "C\t0\t1\t1\t1" gave "C" -> "0" and "1" -> "1", so asking for "0" or
+      # "1" resolved to a code made from the header.
+      %w[0 1].each do |name|
+        it "raises CHARACTER_NOT_FOUND for #{name.inspect}" do
+          expect {
+            described_class.resolve_char_code("C\t0\t1\t1\t1", name)
+          }.to raise_error(described_class::AuthenticationError, /CHARACTER_NOT_FOUND/)
+        end
+      end
+    end
+  end
+
+  describe '.parse_character_entries' do
+    # Empty-instance shapes recorded live against eaccess.play.net (#2556):
+    # no trailing tab, no newline.
+    ["C\t0\t1\t0\t1", "C\t0\t1\t1\t1", "C\t0\t100\t0\t1", "C\t0\t16\t1\t1"].each do |reply|
+      it "returns no entries for the empty reply #{reply.inspect}" do
+        expect(described_class.parse_character_entries(reply)).to eq([])
+      end
+    end
+
+    it 'returns no entries for an empty reply that ends with a newline' do
+      expect(described_class.parse_character_entries("C\t0\t0\t0\t0\n")).to eq([])
+    end
+
+    it 'returns the pair from a one-character reply with no trailing newline' do
+      expect(described_class.parse_character_entries("C\t1\t100\t0\t1\tW_ACCT_W002\tGrimaldo"))
+        .to eq([%w[W_ACCT_W002 Grimaldo]])
+    end
+
+    it 'returns every pair, in server order, from a reply that ends with a newline' do
+      expect(described_class.parse_character_entries("C\t2\t16\t1\t1\tW_ACCT_W002\tGrimaldo\tW_ACCT_W003\tIdavoll\n"))
+        .to eq([%w[W_ACCT_W002 Grimaldo], %w[W_ACCT_W003 Idavoll]])
+    end
+
+    # A read cut off inside the header holds no characters; its counts must not
+    # be read as code/name pairs ("C\t2\t16" used to give [["C", "2"]]).
+    it 'returns no entries for a reply cut off anywhere inside its header' do
+      header = "C\t2\t16\t1\t1"
+      (1..header.size).each do |cut|
+        expect(described_class.parse_character_entries(header[0, cut])).to eq([]), "cut at #{cut}: #{header[0, cut].inspect}"
+      end
+    end
+  end
+
+  describe '.auth legacy enumeration' do
+    let(:conn) { instance_double('SSLSocket') }
+
+    before do
+      allow(described_class).to receive(:socket).and_return(conn)
+      allow(described_class).to receive(:verify_pem)
+      allow(conn).to receive(:puts)
+      allow(conn).to receive(:close)
+      allow(conn).to receive(:closed?).and_return(false)
+    end
+
+    # The account from the live run in #2556: subscribed to DR, DRT and GST with
+    # no characters there, one character on GSF, and not subscribed to GS3.
+    it 'returns only real characters when some subscribed instances have none' do
+      instance = ->(code, c_reply) { ["N\t#{code}\tSTORM\n", "F\tNORMAL\n", "G\t#{code}\tNORMAL\t0\t\n", "P\t#{code}\t1495\n", c_reply] }
+      allow(described_class).to receive(:read).and_return(
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345',
+        "A\tACCT\tKEY\tSESSIONKEY\tHolder\n",
+        "M\tDR\tDragonRealms\tDRT\tDragonRealms Prime Test\tGS3\tGemStone IV\tGSF\tGemStone IV Shattered\tGST\tGemStone IV Prime Test\n",
+        *instance.call('DR', "C\t0\t1\t0\t1"),
+        *instance.call('DRT', "C\t0\t1\t1\t1"),
+        "N\tGS3\tSTORM\n", "F\tNEW_TO_GAME\n",
+        *instance.call('GSF', "C\t1\t100\t0\t1\tW_ACCT_W002\tGrimaldo"),
+        *instance.call('GST', "C\t0\t100\t0\t1")
+      )
+
+      result = described_class.auth(account: 'ACCT', password: 'pass', legacy: true)
+
+      expect(result).to eq([
+                             { game_code: 'GSF', game_name: 'GemStone IV Shattered', char_code: 'W_ACCT_W002', char_name: 'Grimaldo' }
+                           ])
+      # Instances with no characters are still listed, so --prune can clear them;
+      # GS3 (not subscribed) was never asked.
+      expect(result).to be_a(described_class::LegacyCharacterList)
+      expect(result.enumerated_game_codes).to eq(%w[DR DRT GSF GST])
+    end
+
+    it 'does not count an instance as listed when its C reply is not a character list' do
+      allow(described_class).to receive(:read).and_return(
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345',
+        "A\tACCT\tKEY\tSESSIONKEY\tHolder\n",
+        "M\tDR\tDragonRealms\tDRF\tDragonRealms Fallen\n",
+        "N\tDR\tSTORM\n", "F\tNORMAL\n", "G\tDR\tNORMAL\t0\t\n", "P\tDR\t1495\n", "PROBLEM\n",
+        "N\tDRF\tSTORM\n", "F\tNORMAL\n", "G\tDRF\tNORMAL\t0\t\n", "P\tDRF\t1495\n", "C\t1\t1\t0\t0\tW_ACCT_W009\tFallen"
+      )
+
+      result = described_class.auth(account: 'ACCT', password: 'pass', legacy: true)
+
+      expect(result.enumerated_game_codes).to eq(%w[DRF])
+      expect(result.map { |char| char[:char_name] }).to eq(%w[Fallen])
+    end
+
+    # EAccess.read takes one sysread, so a C reply split across reads arrives with
+    # its header but without its last pairs.
+    it 'does not count an instance as listed when its C reply has fewer pairs than its count' do
+      allow(described_class).to receive(:read).and_return(
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345',
+        "A\tACCT\tKEY\tSESSIONKEY\tHolder\n",
+        "M\tDR\tDragonRealms\tDRF\tDragonRealms Fallen\n",
+        "N\tDR\tSTORM\n", "F\tNORMAL\n", "G\tDR\tNORMAL\t0\t\n", "P\tDR\t1495\n", "C\t2\t16\t1\t1\tW_ACCT_W010\tAlpha",
+        "N\tDRF\tSTORM\n", "F\tNORMAL\n", "G\tDRF\tNORMAL\t0\t\n", "P\tDRF\t1495\n",
+        "C\t2\t1\t0\t0\tW_ACCT_W011\tFallen\tW_ACCT_W012\tRisen\n"
+      )
+
+      result = described_class.auth(account: 'ACCT', password: 'pass', legacy: true)
+
+      expect(result.enumerated_game_codes).to eq(%w[DRF])
+      expect(result.incomplete_game_codes).to eq(%w[DR])
+      # The characters that did arrive are still returned, so they can be added.
+      expect(result.map { |char| char[:char_name] }).to eq(%w[Alpha Fallen Risen])
+    end
+
+    it 'returns no characters and counts the instance as incomplete when its C reply ends inside the header' do
+      allow(described_class).to receive(:read).and_return(
+        'ABCDEFGHIJKLMNOPQRSTUVWXYZ012345',
+        "A\tACCT\tKEY\tSESSIONKEY\tHolder\n",
+        "M\tDR\tDragonRealms\n",
+        "N\tDR\tSTORM\n", "F\tNORMAL\n", "G\tDR\tNORMAL\t0\t\n", "P\tDR\t1495\n", "C\t2\t16"
+      )
+
+      result = described_class.auth(account: 'ACCT', password: 'pass', legacy: true)
+
+      expect(result).to eq([])
+      expect(result.enumerated_game_codes).to eq([])
+      expect(result.incomplete_game_codes).to eq(%w[DR])
+    end
+  end
+
+  describe '.character_count_matches?' do
+    def matches?(reply)
+      described_class.character_count_matches?(reply, described_class.parse_character_entries(reply))
+    end
+
+    it 'is true when the pairs match the count, including an empty instance' do
+      expect(matches?("C\t0\t1\t0\t1")).to be(true)
+      expect(matches?("C\t1\t100\t0\t1\tW_ACCT_W002\tGrimaldo")).to be(true)
+      expect(matches?("C\t2\t16\t1\t1\tW_ACCT_W010\tAlpha\tW_ACCT_W013\tBeta\n")).to be(true)
+    end
+
+    it 'is false when the pairs and the count differ' do
+      expect(matches?("C\t2\t16\t1\t1\tW_ACCT_W010\tAlpha")).to be(false)
+      expect(matches?("C\t0\t16\t1\t1\tW_ACCT_W010\tAlpha")).to be(false)
+    end
+
+    it 'is false when the reply ends inside its header' do
+      expect(matches?("C")).to be(false)
+      expect(matches?("C\t2\t16")).to be(false)
+      expect(matches?("C\t2\t16\t1\t")).to be(false)
+    end
+
+    it 'is nil when the reply has no C header' do
+      expect(matches?("PROBLEM\n")).to be_nil
+    end
+  end
+
+  describe 'LegacyCharacterList' do
+    it 'behaves as an Array of character hashes for existing callers' do
+      list = described_class::LegacyCharacterList.new(%w[DR])
+      list.push({ char_name: 'Grimaldo' })
+
+      expect(list).to be_a(Array)
+      expect(list).to eq([{ char_name: 'Grimaldo' }])
+      expect(list.enumerated_game_codes).to eq(%w[DR])
+    end
+
+    it 'starts with no enumerated or incomplete instances by default' do
+      expect(described_class::LegacyCharacterList.new.enumerated_game_codes).to eq([])
+      expect(described_class::LegacyCharacterList.new.incomplete_game_codes).to eq([])
+    end
   end
 
   describe '.auth protocol guards' do

@@ -39,7 +39,7 @@ RSpec.describe 'bounded model, tree and combo compatibility' do
   def connect(page, id, resume: nil)
     connection = Struct.new(:viewer_id, :messages).new(id, [])
     def connection.alive? = true
-    def connection.send_text(text) = messages << JSON.parse(text)
+    def connection.send_text(text, **) = messages << JSON.parse(text)
     service.runtime.handle(connection, type: 'attach', page: service.registry.address_for(page), resume: resume)
     connection
   end

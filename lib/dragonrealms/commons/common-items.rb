@@ -29,6 +29,7 @@
 # @see EquipmentManager Higher-level gear management
 
 require_relative '../custom_substitutions'
+require_relative '../gear_messages'
 
 module Lich
   module DragonRealms
@@ -75,6 +76,82 @@ module Lich
         CustomSubstitutions.resolve(:custom_trash_storage, TRASH_STORAGE, type: :names)
       end
 
+      # A {item_bput} reply that one of the player's own replies matched and no
+      # built-in pattern of that call did. Callers count it as success: +when
+      # PlayerSuccess+ in a +case+, or +PlayerSuccess === result+. It is
+      # otherwise the reply String itself.
+      class PlayerSuccess < String; end
+
+      # {DRC.bput} for an item command, with the replies the player listed in
+      # their gear for the command's verb (its first word) tried after every
+      # pattern the caller passes. Only the verbs in {GearMessages::VERBS} have
+      # player replies; any other command, an item's own +transform_verb+
+      # included, goes to bput unchanged.
+      #
+      # bput tries its patterns in order on each line, so on any one line a
+      # built-in pattern -- success or failure -- wins over a player's reply.
+      # bput reads every line that arrives while it waits, not only the reply
+      # to this command, and a player's reply applies to every command with
+      # its verb, not only its own item's. Each is matched as written, at the
+      # start of a line ({GearMessages.reply_pattern}), so it only ends the wait
+      # on a line that begins with that exact text.
+      #
+      # When a player's reply ended the wait, the result comes back as a
+      # {PlayerSuccess}: one of the player's patterns matches the returned text
+      # and none of the caller's patterns does ({player_match?}).
+      #
+      # @param command [String] the command to send; its first word selects
+      #   the player's replies
+      # @param patterns [Array<Hash, Regexp, String, Array>] bput's own
+      #   arguments: an optional options Hash first, then patterns or lists of
+      #   patterns, in bput's order
+      # @return [String, PlayerSuccess] bput's reply
+      # @example
+      #   case DRCI.item_bput("remove my cloak", DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, DRCI::REMOVE_ITEM_FAILURE_PATTERNS)
+      #   when *DRCI::REMOVE_ITEM_SUCCESS_PATTERNS, DRCI::PlayerSuccess then true
+      #   else false
+      #   end
+      def item_bput(command, *patterns)
+        verb = command.to_s[/\A\s*(\w+)/, 1]&.downcase
+        player = GearMessages::VERBS.include?(verb) ? GearMessages.patterns(verb) : []
+        return DRC.bput(command, *patterns) if player.empty?
+
+        result = DRC.bput(command, *patterns, *player)
+        player_match?(result, patterns, player) ? PlayerSuccess.new(result).freeze : result
+      end
+
+      # Whether +result+, a reply from a bput that was given the +player+
+      # patterns after the caller's +patterns+, came from a player's reply: a
+      # player pattern matches it (so it is not the empty no-match reply), and
+      # none of the caller's patterns does.
+      #
+      # A player pattern runs to the end of the line
+      # ({GearMessages.reply_pattern}), so when a reply wins, bput returns the
+      # whole line -- the line every caller pattern was tried on first and
+      # missed. The recheck therefore cannot hide a player's win, even for an
+      # end-anchored caller pattern, and a caller's later +case+ branches that
+      # test its own patterns cannot claim a {PlayerSuccess}.
+      #
+      # A reply a built-in pattern won is counted as the player's only if its
+      # matched text also begins with a whole player reply and the built-in
+      # pattern does not match its own match text; that second check is why
+      # common_items_item_bput_spec.rb keeps the Regexp constants and +/.../+
+      # literals in this file and equipmanager.rb free of the forms that do
+      # not (it does not see String or run-time patterns).
+      #
+      # @param result [String, nil] bput's reply
+      # @param patterns [Array] the caller's bput arguments
+      # @param player [Array<Regexp>] the player's patterns
+      # @return [Boolean]
+      # @api private
+      def player_match?(result, patterns, player)
+        return false unless player.any? { |pattern| pattern.match?(result) }
+
+        # The conversion bput applies to a non-Regexp pattern.
+        built_in = patterns.flatten.reject { |item| item.is_a?(Hash) }.map { |item| item.is_a?(Regexp) ? item : /#{item}/i }
+        built_in.none? { |pattern| pattern.match?(result) }
+      end
+
       DROP_TRASH_SUCCESS_PATTERNS = [
         /^You drop/,
         /^You put/,
@@ -105,6 +182,9 @@ module Lich
         /^The domesticated gelapod glances warily at/, # deeds
         /^You should empty it out, first./ # container with items
       ].freeze
+
+      # A PUT's reply when the game has nothing by the container's name.
+      DISPOSE_TARGET_NOT_FOUND = /^What were you referring to|^I could not find/
 
       # Messages that when trying to drop an item you're warned.
       # To continue you must retry the command.
@@ -290,6 +370,7 @@ module Lich
         /^You take/,
         /you tug/i,
         /^You untie/,
+        /^You yank/, # You yank your sling off your belt and place the finger loop of the retention cord over one of your fingers.
         /as you remove/,
         /slide themselves off of your/,
         /you manage to loosen/,
@@ -688,6 +769,36 @@ module Lich
         /Lucky for you!  That isn't damaged!/
       ].freeze
 
+      # What a repairer says when you can't pay. Matched only as the giver's
+      # own speech (see .give_item_reply_pattern), never on its own, so
+      # another player repeating it can't end a give.
+      # - Verrys: "Sorry, sir, but you don't have the coin for that." (log of
+      #   2026-12-11; dr-scripts crossing-repair.lic NO_COIN)
+      # - Catrox and Granzer: "You will need more coin if I am to be repairing
+      #   that!" (log of 2026-12-09; crossing-repair.lic NO_COIN). The shorter
+      #   prefix also covers the society clerks' "You will need more coin
+      #   before I'll repair that." (dr-scripts spec/workorders_spec.rb only;
+      #   unverified in a log), which comes on the first give.
+      GIVE_ITEM_NO_COIN_PHRASES = [
+        "you don't have the coin for that",
+        "You will need more coin"
+      ].freeze
+
+      # A repairer refusing the kind of item, matched as the giver's own
+      # speech. Source: dr-scripts crossing-repair.lic, data/base-crafting.yaml
+      # and spec/taskmaster_spec.rb ('Rangu says, "I don't work on those
+      # here."'); no dated log (unverified).
+      GIVE_ITEM_NOT_WORKED_PHRASES = [
+        "I don't work on those here"
+      ].freeze
+
+      # Handing over a holy weapon. Text from dr-scripts crossing-repair.lic
+      # (commit 5fd40f15, 2018, "Handle holy weapons"), no dated log. The ^
+      # assumes it is a game line with no speaker, so speech can't fake it;
+      # that framing is unverified. Should the line start otherwise, the give
+      # times out and returns nil, as it did before this pattern.
+      GIVE_ITEM_HOLY_WEAPON_PATTERN = /^You can't hand this weapon to another person!/.freeze
+
       #########################################
       # GEM POUCH FILL PATTERNS
       #########################################
@@ -733,10 +844,24 @@ module Lich
       # bucket, it would be thrown out onto the floor about five minutes
       # later, wherever the character is by then.
       #
+      # Room trash first (opt-in): with a worn trashcan and +room_first+
+      # (or, when the caller leaves +room_first+ nil, the character setting
+      # +prefer_room_trash: true+), the room's trash is tried before the worn
+      # trashcan: room meta-tagged trashcan, then room objects, then the worn
+      # trashcan, then the floor. A room receptacle that shares the worn
+      # trashcan's noun is skipped, since an untargeted "put ... in bucket"
+      # could reach the worn bucket and sit there unflushed. Without a worn
+      # trashcan the order is the same either way.
+      #
       # @param item [String] item noun to dispose of
       # @param worn_trashcan [String, nil] worn container for trash (e.g., "shroud")
       # @param worn_trashcan_verb [String, nil] verb to activate the worn trashcan after use
       # @param retries [Integer] remaining retry attempts before giving up (default 3)
+      # @param room_first [Boolean, nil] true tries the room's trash before
+      #   the worn trashcan, false never does; nil (the default) follows the
+      #   +prefer_room_trash+ setting ({prefer_room_trash?}), read from the
+      #   character's setup YAML (Char-setup.yaml) or its includes; a flex
+      #   profile a script loads (Char-hunt.yaml) is not read
       # @return [Boolean, nil] true if disposed, false if failed, nil if item is nil or not held
       #
       # The item is fetched only here, before the first command. Once it is in
@@ -751,13 +876,17 @@ module Lich
       #
       # @example Dispose into a worn trashcan
       #   DRCI.dispose_trash("rock", "shroud", "tap")
-      def dispose_trash(item, worn_trashcan = nil, worn_trashcan_verb = nil, retries: 3)
+      #
+      # @example Room trash if there is any, else the worn trashcan
+      #   DRCI.dispose_trash("rock", "bucket", "tap", room_first: true)
+      def dispose_trash(item, worn_trashcan = nil, worn_trashcan_verb = nil, retries: 3, room_first: nil)
         return unless item
         return false if dispose_retries_exhausted?(retries)
         return unless DRCI.get_item_if_not_held?(item)
 
+        room_first = worn_trashcan ? prefer_room_trash? : false if room_first.nil?
         before = dispose_item_hands(item).values.map(&:first).compact
-        disposed = dispose_held_trash(item, worn_trashcan, worn_trashcan_verb, retries: retries)
+        disposed = dispose_held_trash(item, worn_trashcan, worn_trashcan_verb, retries: retries, room_first: room_first)
         (before - held_ids).each { |id| note_thrown_away(id) } if disposed == true
         disposed
       end
@@ -816,16 +945,39 @@ module Lich
       # then. The item then goes on to the room's trash and, failing that, is
       # dropped here, with a message saying so and why.
       #
+      # With +room_first+ and a worn trash can, the room's trash is tried
+      # first ({dispose_in_room_trash}), skipping receptacles that share the
+      # worn trash can's noun; only when none takes the item does it go in
+      # the worn trash can, and from there (unflushed) straight to the floor,
+      # since the room's trash already said no.
+      #
       # @param unflushed [Hash, nil] set once the worn trash can failed to
       #   flush: :trashcan (as configured), :noun (its GameObj noun, or nil)
       #   and :why (what the verb got). Room receptacles with that noun are
       #   skipped, since "put ... in bucket" could reach the worn bucket again.
-      def dispose_held_trash(item, worn_trashcan = nil, worn_trashcan_verb = nil, retries:, unflushed: nil)
+      # @param room_first [Boolean] try the room's trash before the worn trash can
+      # @param floor [Boolean] go straight to the floor: a DROP that asked to
+      #   be sent again is retried as a DROP, without asking the room's trash
+      #   (which already said no) a second time
+      def dispose_held_trash(item, worn_trashcan = nil, worn_trashcan_verb = nil, retries:, unflushed: nil, room_first: false, floor: false)
         return false if dispose_retries_exhausted?(retries)
+        return dispose_on_floor(item, retries, unflushed) if floor
+
+        room_tried = false
+        if worn_trashcan && room_first && unflushed.nil?
+          # The worn list's noun when it has one; else the configured name's,
+          # so an unlisted worn bucket still keeps "put ... in bucket" off it.
+          avoid = { trashcan: worn_trashcan, noun: worn_trashcan_noun(worn_trashcan) || DRC.get_noun(worn_trashcan) }
+          result = dispose_in_room_trash(item, retries, avoid: avoid, retry_args: [worn_trashcan, worn_trashcan_verb], room_first: true)
+          return true if result == :success
+          return result unless result == :failure
+
+          room_tried = true
+        end
 
         if worn_trashcan
           hands_before = dispose_item_hands(item).values
-          result = execute_dispose_command("put #{item_ref(item)} in #{item_ref(worn_trashcan)}", item, retries, worn_trashcan, worn_trashcan_verb)
+          result = execute_dispose_command("put #{item_ref(item)} in #{item_ref(worn_trashcan)}", item, retries, worn_trashcan, worn_trashcan_verb, room_first: room_first, missing: room_tried)
           if result == :success
             return true unless worn_trashcan_verb
 
@@ -840,13 +992,71 @@ module Lich
             return true unless taken
 
             item = taken
+          elsif result == :missing
+            # The game has no worn trash can by that name, so the room
+            # receptacles skipped for sharing its noun can't reach one. Ask
+            # those, and only those: the rest already said no. With no noun
+            # (a trash can named by id), none were skipped.
+            if avoid[:noun]
+              result = dispose_in_room_trash(item, retries, only: avoid[:noun], retry_args: [worn_trashcan, worn_trashcan_verb], room_first: true)
+              return true if result == :success
+              return result unless result == :failure
+            end
           else
             return result unless result == :failure
           end
         end
 
+        unless room_tried
+          result = dispose_in_room_trash(item, retries, avoid: unflushed, unflushed: unflushed)
+          return true if result == :success
+          return result unless result == :failure
+        end
+
+        dispose_on_floor(item, retries, unflushed)
+      end
+
+      # No trash bins, or none took the item: drops it here. A DROP the game
+      # asks to have sent again is retried as a DROP ({dispose_held_trash}
+      # with +floor+).
+      #
+      # @return [Boolean] true if dropped, false if not
+      # @api private
+      def dispose_on_floor(item, retries, unflushed)
+        announce_unflushed_drop(unflushed) if unflushed
+        result = execute_dispose_command("drop #{item_ref(item)}", item, retries, unflushed: unflushed, floor: true)
+        case result
+        when :success
+          true
+        when :failure
+          Lich::Messaging.msg("bold", "DRCI: Failed to dispose of '#{item}'.")
+          false
+        else
+          result
+        end
+      end
+
+      # Tries the room's trash: the room's meta:trashcan tag, then room
+      # objects whose noun is a recognized receptacle ({trash_storage}).
+      # Sends nothing when the room has none.
+      #
+      # @param item [String] the item, in hand
+      # @param retries [Integer] remaining retry attempts
+      # @param avoid [Hash, nil] :trashcan and :noun of a worn trash can whose
+      #   noun the room receptacle must not share ({unflushed_receptacle?});
+      #   :why when it just failed to flush
+      # @param unflushed [Hash, nil] passed on to a retry
+      # @param retry_args [Array] worn trash can and verb for a retry
+      # @param room_first [Boolean] passed on to a retry
+      # @param only [String, nil] a noun: when given, only receptacles with
+      #   it are tried (the ones skipped before for sharing the worn trash
+      #   can's noun), and +avoid+ is not used
+      # @return [Symbol, Boolean] :success, :failure (no room trash took it),
+      #   or a final boolean for dispose_trash to return
+      # @api private
+      def dispose_in_room_trash(item, retries, avoid: nil, unflushed: nil, retry_args: [], room_first: false, only: nil)
         # Check for meta:trashcan tag on the room to identify a specific trashcan to use.
-        metatag_match = Room.current.tags.find { |t| t =~ /meta:trashcan:(?<trashcan>.*)/ }&.match(/meta:trashcan:(?<trashcan>.*)/)
+        metatag_match = Room.current&.tags.to_a.find { |t| t =~ /meta:trashcan:(?<trashcan>.*)/ }&.match(/meta:trashcan:(?<trashcan>.*)/)
         if metatag_match
           metatag_trashcan = metatag_match[:trashcan]
 
@@ -858,12 +1068,12 @@ module Lich
             metatag_trash_command = "put #{item_ref(item)} in #{metatag_trashcan}"
           end
 
-          metatag_trash_command = nil if unflushed_receptacle?(metatag_trashcan.split, unflushed)
+          metatag_trash_command = nil if room_receptacle_skipped?(metatag_trashcan.split, avoid, only)
 
           # gelapod is not here - probably winter move on to next attempt to get rid of
           unless metatag_trash_command.nil?
-            result = execute_dispose_command(metatag_trash_command, item, retries, unflushed: unflushed)
-            return true if result == :success
+            result = execute_dispose_command(metatag_trash_command, item, retries, *retry_args, unflushed: unflushed, room_first: room_first)
+            return :success if result == :success
             return result unless result == :failure
           end
         end
@@ -905,25 +1115,14 @@ module Lich
 
           trash_command = "put #{item_ref(item)} in #{trashcan}" unless trashcan == 'gelapod'
           # After the mapping above: "bucket of viscous gloop" is put in as "bucket".
-          next if unflushed_receptacle?(trashcan.split, unflushed)
+          next if room_receptacle_skipped?(trashcan.split, avoid, only)
 
-          result = execute_dispose_command(trash_command, item, retries, unflushed: unflushed)
-          return true if result == :success
+          result = execute_dispose_command(trash_command, item, retries, *retry_args, unflushed: unflushed, room_first: room_first)
+          return :success if result == :success
           return result unless result == :failure
         end
 
-        # No trash bins or not able to put item in a bin, just drop it.
-        announce_unflushed_drop(unflushed) if unflushed
-        result = execute_dispose_command("drop #{item_ref(item)}", item, retries, unflushed: unflushed)
-        case result
-        when :success
-          true
-        when :failure
-          Lich::Messaging.msg("bold", "DRCI: Failed to dispose of '#{item}'.")
-          false
-        else
-          result
-        end
+        :failure
       end
 
       # @return [Boolean] true (after saying so) when no retries remain
@@ -933,6 +1132,30 @@ module Lich
 
         Lich::Messaging.msg("bold", "DRCI: dispose_trash exceeded max retries")
         true
+      end
+
+      # Whether the character opted in to room trash before the worn trash
+      # can: the +prefer_room_trash: true+ setting. Read on each call, so a
+      # settings change applies at once; false when settings are unavailable
+      # (no dr-scripts, early boot, or a raising accessor).
+      #
+      # Only the setup profile is read: +get_settings+ with no suffixes loads
+      # Char-setup.yaml and its includes. A flex profile a script loads with
+      # +get_settings(args.flex)+ (Char-hunt.yaml for combat-trainer, say) is
+      # not, so the setting there has no effect. Set it in Char-setup.yaml
+      # or an include.
+      #
+      # @return [Boolean]
+      #
+      # @example In Char-setup.yaml (or an include)
+      #   prefer_room_trash: true
+      def prefer_room_trash?
+        return false unless defined?(get_settings)
+
+        settings = get_settings
+        !settings.nil? && settings[:prefer_room_trash] == true
+      rescue StandardError
+        false
       end
 
       # Executes a dispose command and handles common retry/recovery patterns.
@@ -945,23 +1168,29 @@ module Lich
       # @param retries [Integer] remaining retry attempts
       # @param retry_args [Array] extra args to pass to dispose_held_trash on retry
       # @param unflushed [Hash, nil] passed to dispose_held_trash on retry
-      # @return [Symbol, Boolean] :success, :failure (try the next way), or a
-      #   final boolean for dispose_trash to return
+      # @param room_first [Boolean] passed to dispose_held_trash on retry
+      # @param missing [Boolean] return :missing, not :failure, when the game
+      #   finds no target by that name and the item is still in hand
+      # @param floor [Boolean] passed to dispose_held_trash on retry
+      # @return [Symbol, Boolean] :success, :failure (try the next way),
+      #   :missing (with +missing+), or a final boolean for dispose_trash to
+      #   return
       #
       # @api private
-      def execute_dispose_command(command, item, retries, *retry_args, unflushed: nil)
+      def execute_dispose_command(command, item, retries, *retry_args, unflushed: nil, room_first: false, missing: false, floor: false)
         hands_before = dispose_item_hands(item)
-        case DRC.bput(command, DROP_TRASH_SUCCESS_PATTERNS, DROP_TRASH_FAILURE_PATTERNS, DROP_TRASH_RETRY_PATTERNS, /^Perhaps you should be holding that first/, /^But you aren't holding that/)
+        reply = DRC.bput(command, DROP_TRASH_SUCCESS_PATTERNS, DROP_TRASH_FAILURE_PATTERNS, DROP_TRASH_RETRY_PATTERNS, /^Perhaps you should be holding that first/, /^But you aren't holding that/)
+        case reply
         when *DROP_TRASH_SUCCESS_PATTERNS
           :success
         when /^Perhaps you should be holding that first/, /^But you aren't holding that/
           in_hands?(item) ? :failure : dispose_item_not_held(item)
         when *DROP_TRASH_FAILURE_PATTERNS
-          :failure
+          missing && reply.match?(DISPOSE_TARGET_NOT_FOUND) && in_hands?(item) ? :missing : :failure
         when *DROP_TRASH_RETRY_PATTERNS
           return dispose_item_not_held(item) unless in_hands?(item)
 
-          dispose_held_trash(item, *retry_args, retries: retries - 1, unflushed: unflushed)
+          dispose_held_trash(item, *retry_args, retries: retries - 1, unflushed: unflushed, room_first: room_first, floor: floor)
         else
           # No reply matched before bput's timeout. If a hand that held the
           # item now holds something else, count it as disposed. That only
@@ -1061,9 +1290,23 @@ module Lich
         nil
       end
 
-      # Whether a room receptacle named by +words+ must be skipped because the
-      # worn trash can just failed to flush and shares its noun: an untargeted
-      # "put ... in bucket" could reach the worn bucket again.
+      # Whether {dispose_in_room_trash} skips a room receptacle named by
+      # +words+: with +only+, every receptacle without that noun; otherwise
+      # the ones {unflushed_receptacle?} keeps off the worn trash can.
+      #
+      # @return [Boolean]
+      # @api private
+      def room_receptacle_skipped?(words, avoid, only)
+        return words.none? { |word| word.casecmp?(only) } if only
+
+        unflushed_receptacle?(words, avoid)
+      end
+
+      # Whether a room receptacle named by +words+ must be skipped because it
+      # shares the worn trash can's noun: an untargeted "put ... in bucket"
+      # could reach the worn bucket. Says so (once per receptacle) only when
+      # the worn trash can just failed to flush (+:why+); before the worn
+      # trash can is tried (room first), the item simply goes on to it.
       #
       # @param words [Array<String>] the receptacle's name, as words
       # @param unflushed [Hash, nil] see {dispose_held_trash}
@@ -1072,6 +1315,7 @@ module Lich
       def unflushed_receptacle?(words, unflushed)
         return false unless unflushed && unflushed[:noun]
         return false unless words.map(&:downcase).include?(unflushed[:noun].downcase)
+        return true unless unflushed[:why]
 
         name = words.join(' ')
         skipped = (unflushed[:skipped] ||= [])
@@ -1871,15 +2115,17 @@ module Lich
 
       # Stows whatever is held in both hands.
       #
-      # Skips empty hands. Returns true only if both hands are empty
-      # or successfully stowed.
+      # Skips empty hands. Both occupied hands are always attempted, left
+      # first: a failed left stow does not stop the right hand being stowed.
       #
-      # @return [Boolean] true if both hands are now empty
+      # @return [Boolean] true when each hand was empty or stowed; false when
+      #   either stow failed (the other hand was still attempted)
       #
       # @see .stow_hand
       def stow_hands
-        (!DRC.left_hand || stow_hand('left')) &&
-          (!DRC.right_hand || stow_hand('right'))
+        left_ok = !DRC.left_hand || stow_hand('left')
+        right_ok = !DRC.right_hand || stow_hand('right')
+        left_ok && right_ok
       end
 
       BRAID_TOO_LONG_PATTERN = /The braided (?<braid_name>.+) is too long/.freeze
@@ -2164,8 +2410,8 @@ module Lich
       # @return [Boolean] true if item was worn successfully
       # @api private
       def wear_item_unsafe?(item)
-        case DRC.bput("wear #{item}", WEAR_ITEM_SUCCESS_PATTERNS, WEAR_ITEM_FAILURE_PATTERNS)
-        when *WEAR_ITEM_SUCCESS_PATTERNS
+        case item_bput("wear #{item}", WEAR_ITEM_SUCCESS_PATTERNS, WEAR_ITEM_FAILURE_PATTERNS)
+        when *WEAR_ITEM_SUCCESS_PATTERNS, PlayerSuccess
           return true
         else
           return false
@@ -2206,8 +2452,8 @@ module Lich
       # @return [Boolean] true if item was removed successfully
       # @api private
       def remove_item_unsafe?(item)
-        case DRC.bput("remove #{item}", REMOVE_ITEM_SUCCESS_PATTERNS, REMOVE_ITEM_FAILURE_PATTERNS)
-        when *REMOVE_ITEM_SUCCESS_PATTERNS
+        case item_bput("remove #{item}", REMOVE_ITEM_SUCCESS_PATTERNS, REMOVE_ITEM_FAILURE_PATTERNS)
+        when *REMOVE_ITEM_SUCCESS_PATTERNS, PlayerSuccess
           return true
         else
           return false
@@ -2690,16 +2936,21 @@ module Lich
       #
       # Handles retry prompts, expired offers, and hand-swap scenarios.
       # Uses a 35-second timeout to allow the target time to accept.
+      # A repairer who wants more coin than you carry ends the give at once
+      # with one message; so do a repairer who won't work on the item and a
+      # holy weapon that can't be handed over (without a message).
       #
       # @param target [String] player name or NPC noun to give to
       # @param item [String, nil] item noun, or nil to give whatever is held
       # @param retries [Integer] remaining retry attempts before giving up (default 5)
-      # @return [Boolean, nil] true if accepted, false if declined/failed, nil on edge cases
+      # @return [Boolean, nil] true if accepted; false if declined, refused,
+      #   short of coin or failed; nil when no known reply came (timeout)
       #
       # @example Give to NPC for repair
       #   DRCI.give_item?("Ragge", "sword")
       #
       # @see .accept_item?
+      # @see GIVE_ITEM_NO_COIN_PHRASES
       def give_item?(target, item = nil, retries: 5)
         if retries <= 0
           Lich::Messaging.msg("bold", "DRCI: give_item? exceeded max retries")
@@ -2707,10 +2958,15 @@ module Lich
         end
 
         command = item ? "give #{item_ref(item)} to #{target}" : "give #{target}"
-        case DRC.bput(command, { 'timeout' => 35 }, /GIVE it again/, /give it to me again/, /^You don't need to specify the object/, /already has an outstanding offer/, GIVE_ITEM_SUCCESS_PATTERNS, GIVE_ITEM_FAILURE_PATTERNS)
+        no_coin = give_item_reply_pattern(target, GIVE_ITEM_NO_COIN_PHRASES)
+        not_worked = give_item_reply_pattern(target, GIVE_ITEM_NOT_WORKED_PHRASES)
+        case DRC.bput(command, { 'timeout' => 35 }, /GIVE it again/, /give it to me again/, /^You don't need to specify the object/, /already has an outstanding offer/, GIVE_ITEM_SUCCESS_PATTERNS, GIVE_ITEM_FAILURE_PATTERNS, no_coin, not_worked, GIVE_ITEM_HOLY_WEAPON_PATTERN)
         when *GIVE_ITEM_SUCCESS_PATTERNS
           true
-        when *GIVE_ITEM_FAILURE_PATTERNS
+        when no_coin
+          Lich::Messaging.msg("bold", "DRCI: #{target} wants more coin than you are carrying.")
+          false
+        when *GIVE_ITEM_FAILURE_PATTERNS, not_worked, GIVE_ITEM_HOLY_WEAPON_PATTERN
           false
         when /give it to me again/
           give_item?(target, item, retries: retries - 1)
@@ -2736,6 +2992,27 @@ module Lich
           end
         end
       end
+
+      # A line in which the giver itself says one of the phrases: it starts
+      # with the giver's name (after at most "A", "An" or "The" and one more
+      # word, then up to two capitalised title words: "A clerk", "The Crafty
+      # Lady Verrys", "Crafty Lady Verrys") and the phrase is inside the
+      # quote that follows. "Bob says, ...", "Kalak says to Verrys, ...",
+      # "Mallory asks Catrox, ..." and a name inside the quote don't match,
+      # so other players can't fake the reply. A blank or nil target names no
+      # one, so its pattern matches nothing.
+      #
+      # @param target [String, nil] the name the item is given to
+      # @param phrases [Array<String>] the reply texts, matched without regard to case
+      # @return [Regexp]
+      def give_item_reply_pattern(target, phrases)
+        return /(?!)/ if target.to_s.strip.empty?
+
+        name = Regexp.escape(target.to_s)
+        said = phrases.map { |phrase| Regexp.escape(phrase) }.join('|')
+        /^(?:(?i:an?|the)\s+(?:[\w'-]+\s+)?)?(?:[A-Z][\w'-]*\s+){0,2}(?i:#{name})\b[^"]*"[^"]*(?i:#{said})/
+      end
+      private_class_method :give_item_reply_pattern
 
       ACCEPT_SUCCESS_PATTERN = /You accept (?<name>\w+)'s offer and are now holding/.freeze
 

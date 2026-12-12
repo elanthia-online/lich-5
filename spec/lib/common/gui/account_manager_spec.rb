@@ -352,6 +352,54 @@ RSpec.describe Lich::Common::GUI::AccountManager do
     end
   end
 
+  describe ".remove_characters" do
+    let(:yaml_file) { Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir) }
+
+    def stored_names
+      YAML.load_file(yaml_file)['accounts'][username.upcase]['characters'].map { |char| [char['char_name'], char['game_code'], char['frontend']] }
+    end
+
+    before do
+      described_class.add_or_update_account(data_dir, username, "password")
+      yaml_data = YAML.load_file(yaml_file)
+      yaml_data['accounts'][username.upcase]['characters'] = [
+        { 'char_name' => 'Alpha', 'game_code' => 'DR', 'frontend' => 'stormfront' },
+        { 'char_name' => 'Alpha', 'game_code' => 'DR', 'frontend' => 'wizard', 'custom_launch' => '/opt/x' },
+        { 'char_name' => 'Beta', 'game_code' => 'DR', 'frontend' => 'stormfront' },
+        { 'char_name' => 'Alpha', 'game_code' => 'DRT', 'frontend' => 'stormfront' },
+        { 'char_name' => 'Gamma', 'game_code' => 'GS3', 'frontend' => 'stormfront' }
+      ]
+      File.write(yaml_file, YAML.dump(yaml_data))
+    end
+
+    it "removes every record of each pair in one save, so the backup holds the file from before" do
+      before_removal = File.read(yaml_file)
+
+      removed = described_class.remove_characters(data_dir, username, [%w[ALPHA DR], %w[Beta DR]])
+
+      expect(removed).to eq([%w[ALPHA DR], %w[Beta DR]])
+      expect(stored_names).to eq([%w[Alpha DRT stormfront], %w[Gamma GS3 stormfront]])
+      expect(File.read("#{yaml_file}.bak")).to eq(before_removal)
+    end
+
+    it "returns only the pairs that matched, and writes nothing when none did" do
+      expect(described_class.remove_characters(data_dir, username, [%w[Beta DR], %w[Nobody DR]])).to eq([%w[Beta DR]])
+      expect { expect(described_class.remove_characters(data_dir, username, [%w[Nobody DR]])).to eq([]) }
+        .not_to(change { File.read(yaml_file) })
+    end
+
+    it "returns false and removes nothing when the save fails" do
+      allow(Lich::Common::Authentication::EntryStore).to receive(:write_yaml_file).and_raise(Errno::EACCES)
+
+      expect { expect(described_class.remove_characters(data_dir, username, [%w[Beta DR]])).to be(false) }
+        .not_to(change { File.read(yaml_file) })
+    end
+
+    it "returns false when the account doesn't exist" do
+      expect(described_class.remove_characters(data_dir, "nonexistent", [%w[Beta DR]])).to be(false)
+    end
+  end
+
   describe ".get_all_accounts" do
     context "when accounts exist" do
       before do

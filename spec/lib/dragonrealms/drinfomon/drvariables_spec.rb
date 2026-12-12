@@ -240,6 +240,56 @@ RSpec.describe 'Lich::DragonRealms constants' do
       expect('theren').to match(map['Therenborough'])
       expect('Therenborough').to match(map['Therenborough'])
     end
+
+    # The keys mirror the top-level towns in dr-scripts data/base-town.yaml
+    # (Knife Clan, Chyolvea and Hara'jaal were missing, so DRC.get_town_name
+    # returned nil for them, even spelled exactly as the canonical name).
+    describe 'the towns base-town.yaml lists beyond the original 27' do
+      ['Knife Clan', 'knife clan', 'KNIFE CLAN', 'knifeclan'].each do |text|
+        it "names Knife Clan when a player types #{text.inspect}" do
+          expect(map.select { |_town, regex| regex =~ text }.keys).to eq(['Knife Clan'])
+        end
+      end
+
+      ['Chyolvea', 'chyolvea', "Chyolvea Tayeu'a", "chyolvea tayeu'a", 'chyolvea tayeua'].each do |text|
+        it "names Chyolvea when a player types #{text.inspect}" do
+          expect(map.select { |_town, regex| regex =~ text }.keys).to eq(['Chyolvea'])
+        end
+      end
+
+      ["Hara'jaal", "hara'jaal", 'harajaal', 'HARAJAAL'].each do |text|
+        it "names Hara'jaal when a player types #{text.inspect}" do
+          expect(map.select { |_town, regex| regex =~ text }.keys).to eq(["Hara'jaal"])
+        end
+      end
+
+      # pawn-items, sell-loot and repair take an item noun beside an optional
+      # town, and lich-5's arg parser offers each word to the town regex first
+      # (dr-scripts pawn-items.lic:13-17, lib/common/arg_parser.rb:102-107).
+      # A bare noun that a town regex accepts is taken as the town and the noun
+      # is lost, so Knife Clan needs the word "clan".
+      %w[knife clan hara jaal tayeua tayeu'a].each do |word|
+        it "does not take the bare word #{word.inspect} as a town" do
+          expect(word).not_to match(Lich::DragonRealms::HOMETOWN_REGEX)
+        end
+      end
+
+      ['harajaals', 'knife clans', 'the knife clan', 'chyolveas', "hara'jaal crossing"].each do |text|
+        it "stays anchored to the whole word, so #{text.inspect} is not a town" do
+          expect(text).not_to match(Lich::DragonRealms::HOMETOWN_REGEX)
+        end
+      end
+    end
+
+    # DRC.get_town_name keeps the first match and warns when several towns
+    # match, so no canonical name may be claimed by a second town.
+    it 'matches every canonical town name, as written and lowercased, to that town alone' do
+      map.each_key do |town|
+        [town, town.downcase].each do |text|
+          expect(map.select { |_t, regex| regex =~ text }.keys).to eq([town]), "#{text.inspect} matched the wrong towns"
+        end
+      end
+    end
   end
 
   describe 'HOMETOWN_LIST' do
@@ -252,6 +302,10 @@ RSpec.describe 'Lich::DragonRealms constants' do
       expect(Lich::DragonRealms::HOMETOWN_LIST).to include('Therenborough')
       expect(Lich::DragonRealms::HOMETOWN_LIST).to include('Shard')
     end
+
+    it "includes Knife Clan, Chyolvea and Hara'jaal, spelled as base-town.yaml keys them" do
+      expect(Lich::DragonRealms::HOMETOWN_LIST).to include('Knife Clan', 'Chyolvea', "Hara'jaal")
+    end
   end
 
   describe 'HOMETOWN_REGEX' do
@@ -262,6 +316,12 @@ RSpec.describe 'Lich::DragonRealms constants' do
     it 'matches hometown names' do
       expect('crossing').to match(Lich::DragonRealms::HOMETOWN_REGEX)
       expect('Riverhaven').to match(Lich::DragonRealms::HOMETOWN_REGEX)
+    end
+
+    it "lets scripts that take a town argument accept hara'jaal, chyolvea and knife clan" do
+      expect("hara'jaal").to match(Lich::DragonRealms::HOMETOWN_REGEX)
+      expect('chyolvea').to match(Lich::DragonRealms::HOMETOWN_REGEX)
+      expect('knife clan').to match(Lich::DragonRealms::HOMETOWN_REGEX)
     end
   end
 

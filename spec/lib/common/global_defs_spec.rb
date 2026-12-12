@@ -53,8 +53,12 @@ RSpec.describe 'global_defs.rb function definitions' do
     expect(GlobalDefsSpecSource.method_source('get_data').first).to include('$setupfiles.get_data')
   end
 
-  it 'get_settings and get_data lazy-initialize $setupfiles' do
-    %w[get_settings get_data].each do |name|
+  it 'get_shipped_data delegates to $setupfiles' do
+    expect(GlobalDefsSpecSource.method_source('get_shipped_data').first).to include('$setupfiles.get_shipped_data')
+  end
+
+  it 'get_settings, get_data and get_shipped_data lazy-initialize $setupfiles' do
+    %w[get_settings get_data get_shipped_data].each do |name|
       expect(GlobalDefsSpecSource.method_source(name).first).to match(/\$setupfiles\s*\|\|=/)
     end
   end

@@ -336,6 +336,27 @@ module Lich
       REPAIR_ENGAGED = 'You cannot do that while engaged!'
       REPAIR_CONFUSED = 'cannot figure out how'
       REPAIR_POUR_WHAT = 'Pour what'
+      # The Flags key repair_own_tools adds for the Proper Forging Tool Care
+      # line while it runs, so the immunity is recorded whichever script
+      # calls it. Its own key leaves a caller's 'proper-repair' flag alone.
+      REPAIR_OWN_PROPER_FLAG = 'drcc-proper-repair'
+      # The start of the Proper Forging Tool Care line, anchored after any
+      # leading XML tags as dr-scripts workorders.lic adds it, so speech
+      # quoting the phrase does not match. Only this fragment is known (from
+      # workorders.lic and mining-buddy.lic); the rest of the line is unverified.
+      REPAIR_OWN_PROPER_CARE = /^(?:<[^>]+>)*Your excellent training in the ways of tool repair/i
+      # The supplies repair_own_tools uses on each tool, in order.
+      REPAIR_OWN_SUPPLIES = ['wire brush', 'oil'].freeze
+      # Most brush-and-oil passes repair_own_tools makes on one tool with
+      # until_repaired. How many passes a worn tool needs is not known.
+      REPAIR_OWN_MAX_PASSES = 10
+
+      # The repair_replies keys of data/base-crafting.yaml that the scripts
+      # leaving tools with a repairer read (dr-scripts workorders, taskmaster),
+      # and those of them that are lists of patterns; each other one is a
+      # single pattern. See {.repair_replies}.
+      REPAIR_REPLY_KEYS = %w[quote prompt offered declined ticket need_coin ready not_ready ticket_handed ticket_not_taken].freeze
+      REPAIR_REPLY_LISTS = %w[offered declined ticket_handed ticket_not_taken].freeze
 
       # Anchored so another player's speech can't start a trip to the shop.
       # The second form is the GET while invisible, from
@@ -1611,62 +1632,303 @@ module Lich
       # Repairs each tool with a wire brush and oil, stowing every item it takes out.
       # Stops at the first engaged reply and leaves the remaining tools for later.
       #
+      # Tools on the immune list (UserVars.immune_list, from an earlier
+      # Proper Forging Tool Care repair) are skipped and removed from
+      # +tools+ itself when it is an Array: taskmaster reads the Array back.
+      # A tool is worked on only when it is in hand after its GET; a GET
+      # that timed out while the tool was already held still counts.
+      #
+      # A rub or pour that gets no reply, or a brush or oil GET that times
+      # out, puts away what it took out, leaves that tool with a bold line
+      # and goes on to the next. A brush or oil that is missing (none left
+      # after check_consumables, or no free hand to get it) still stops the
+      # calling script, as before, but the tool and anything else in hand
+      # are put away first. A put-away that fails is reported.
+      #
+      # While it runs it adds its own Flags matcher for the Proper Forging
+      # Tool Care line ({REPAIR_OWN_PROPER_FLAG}), and removes it when done,
+      # so the 7000 s immunity is recorded for every caller. A caller's own
+      # 'proper-repair' flag is still reset after each tool, as before, and
+      # is not removed.
+      #
+      # With +until_repaired+, each tool gets brush-and-oil passes until a
+      # rub or pour says "not damaged enough", or until
+      # {REPAIR_OWN_MAX_PASSES} passes, when a bold line says it stopped.
+      # Any other stop reply, timeout or missing supply ends the passes as
+      # above. The brush and oil are still checked for one use per tool;
+      # "Pour what" fetches more oil, but nothing fetches another brush
+      # partway through, so a brush that runs out stops the script as a
+      # missing brush does.
+      #
+      # @param info [Hash] crafting town data with 'finisher-room',
+      #   'finisher-number' and optionally 'wire-brush-number'
+      # @param tools [Array<String>, String] tool names; a single String is
+      #   one tool
+      # @param bag [String, Integer] container for tools off the belt, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings ('name', 'items')
+      # @param until_repaired [Boolean] repeat the passes on each tool until
+      #   "not damaged enough" (or the cap); false (the default) makes one
+      #   pass per tool, as before
       # @return [Symbol, nil] :engaged when repairs stopped because the character is engaged; nil otherwise
-      def repair_own_tools(info, tools, bag, bag_items, belt)
+      # @raise [SystemExit] when the wire brush or oil is missing (from
+      #   get_crafting_item), after the hands are put away
+      # @note Unverified game behaviour: that each extra brush-and-oil pass
+      #   repairs more, and that "not damaged enough" means the tool is
+      #   fully repaired. Only the reply fragments matched here are known
+      #   (from dr-scripts repair.lic, which loops on them).
+      #
+      # @example One pass per tool (every caller today)
+      #   DRCC.repair_own_tools(info, %w[hammer tongs], 'backpack', [], belt)
+      #
+      # @example Repeat until the game says not damaged enough
+      #   DRCC.repair_own_tools(info, ['hammer'], 'backpack', [], nil, until_repaired: true)
+      def repair_own_tools(info, tools, bag, bag_items, belt, until_repaired: false)
         UserVars.immune_list ||= {} # declaring a hash unless hash already
-        tools = tools.to_a # Convert single tool string to array
+        tools = Array(tools) # a single tool String becomes an Array; an Array stays the caller's own object
         UserVars.immune_list.reject! { |_k, v| v < Time.now } # removing anything from the immune list that has an expired timer
         tools.reject! { |x| UserVars.immune_list[x] } # removing tools from the list of eligible repairs if they're still on the immune list
         return unless tools.size > 0 # skips the whole method if no tools are eligible for repairs
 
         DRCC.check_consumables('oil', info['finisher-room'], info['finisher-number'], bag, bag_items, belt, tools.size) # checks intelligently for enough oil uses to repair the number of tools eligible for repair
         DRCC.check_consumables('wire brush', info['finisher-room'], info['wire-brush-number'] || 10, bag, bag_items, belt, tools.size) # checks intelligently for enough brush uses to repair the number of tools eligible for repair
-        repair_tool = ['wire brush', 'oil']
-        tools.each do |tool_name| # begins repair cycle for each tool
-          DRCC.get_crafting_item(tool_name, bag, bag_items, belt, true) # attempts to fetch the next tool, with the option (true) to continue if fetch fails
-          next unless DRC.right_hand # if we don't get the next tool for whatever reason, we move on to the next tool.
+        Flags.add(REPAIR_OWN_PROPER_FLAG, REPAIR_OWN_PROPER_CARE)
+        begin
+          tools.each do |tool_name| # begins repair cycle for each tool
+            # The option (true) to continue if the fetch fails; a timed-out GET of a tool already held still counts.
+            next unless DRCC.get_crafting_item(tool_name, bag, bag_items, belt, true) || DRCI.in_hands?(tool_name)
 
-          stop_repairs = false # set when engaged: no further tool can be repaired right now
-          repair_tool.each do |x| # iterates once for each: wire brush, oil
-            DRCC.get_crafting_item(x, bag, bag_items, belt)
-            command = x == 'wire brush' ? "rub my #{tool_name} with my wire brush" : "pour my oil on my #{tool_name}" # changes the command based on the tool, instead of a second case statement, since it's just one of each
-
-            case DRC.bput(command, REPAIR_SUCCESS, REPAIR_NOT_NEEDED, REPAIR_ENGAGED, REPAIR_CONFUSED, REPAIR_POUR_WHAT)
-            when REPAIR_SUCCESS # successful partial repair (one brush or one oil)
-              DRCC.stow_crafting_item(x, bag, belt)
-              next # move to oil, or move out of loop
-            when REPAIR_NOT_NEEDED # doesn't require repair, leaving loop for the next tool
-              DRCC.stow_crafting_item(x, bag, belt)
-              break # leave brush/oil loop and choose next tool
-            when REPAIR_POUR_WHAT
-              DRCC.check_consumables('oil', info['finisher-room'], info['finisher-number'], bag, bag_items, belt) # somehow ran out of oil, fetching more
-              DRCC.get_crafting_item(x, bag, bag_items, belt)
-              retry_result = DRC.bput("pour my oil on my #{tool_name}", REPAIR_SUCCESS, REPAIR_ENGAGED)
-              DRCC.stow_crafting_item(x, bag, belt)
-              if retry_result == REPAIR_ENGAGED # engaged while fetching more oil: stop like the first reply would
-                Lich::Messaging.msg('bold', 'DRCC: Cannot repair in combat.')
-                stop_repairs = true
-                break
-              end
-              next # oil done, next tool
-            when REPAIR_ENGAGED
-              Lich::Messaging.msg('bold', 'DRCC: Cannot repair in combat.')
-              DRCC.stow_crafting_item(x, bag, belt) # the tool itself is stowed once, below
-              stop_repairs = true
-              break
-            when REPAIR_CONFUSED # this tool can't be repaired this way; the others may still be
-              Lich::Messaging.msg('bold', "DRCC: Cannot repair #{tool_name}, skipping it.")
-              DRCC.stow_crafting_item(x, bag, belt) # the tool itself is stowed once, below
-              break
-            end
+            outcome = repair_own_tool(info, tool_name, bag, bag_items, belt, until_repaired)
+            UserVars.immune_list.store(tool_name, Time.now + 7000) if Flags[REPAIR_OWN_PROPER_FLAG] # a Proper Forging Tool Care repair: immune for now plus 7000 seconds (just shy of 2 hours)
+            Flags.reset(REPAIR_OWN_PROPER_FLAG)
+            Flags.reset('proper-repair') # a caller's own flag, reset after each tool as before
+            repair_own_stow(tool_name, tool_name, bag, belt)
+            return :engaged if outcome == :engaged # skip the remaining tools
           end
-          UserVars.immune_list.store(tool_name, Time.now + 7000) if Flags['proper-repair'] # if our flag picks up a Proper Forging Tool Care successful repair, we add that tool and a time of now plus 7000 seconds (just shy of 2 hours) to the list of immune tools
-          Flags.reset('proper-repair')
-          DRCC.stow_crafting_item(tool_name, bag, belt)
-          return :engaged if stop_repairs # skip the remaining tools
+        ensure
+          Flags.delete(REPAIR_OWN_PROPER_FLAG)
         end
         nil
       end
+
+      # Brush-and-oil passes on the tool in hand for repair_own_tools: one,
+      # or with +until_repaired+ more while each pass gives Roundtime for
+      # both, up to {REPAIR_OWN_MAX_PASSES}.
+      #
+      # @param info [Hash] crafting town data (see {.repair_own_tools})
+      # @param tool_name [String] the tool being repaired
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings
+      # @param until_repaired [Boolean] repeat until "not damaged enough"
+      # @return [Symbol] the last pass's outcome, as {.repair_own_tool_pass}
+      # @raise [SystemExit] when the wire brush or oil is missing
+      # @api private
+      def repair_own_tool(info, tool_name, bag, bag_items, belt, until_repaired)
+        passes = 0
+        loop do
+          outcome = repair_own_tool_pass(info, tool_name, bag, bag_items, belt)
+          passes += 1
+          return outcome unless until_repaired && outcome == :repaired
+
+          if passes >= REPAIR_OWN_MAX_PASSES
+            Lich::Messaging.msg('bold', "DRCC: Stopped repairing #{tool_name} after #{passes} passes without a 'not damaged enough' reply.")
+            return outcome
+          end
+        end
+      end
+
+      # One wire brush and oil pass on the tool in hand for repair_own_tools.
+      #
+      # @param info [Hash] crafting town data (see {.repair_own_tools})
+      # @param tool_name [String] the tool being repaired
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [Symbol] :repaired when both the rub and the pour gave
+      #   Roundtime; :done on not damaged enough; :engaged when engaged;
+      #   :skip when the tool can't be repaired this way or a reply or
+      #   supply GET timed out
+      # @raise [SystemExit] when the wire brush or oil is missing
+      # @api private
+      def repair_own_tool_pass(info, tool_name, bag, bag_items, belt)
+        REPAIR_OWN_SUPPLIES.each do |supply|
+          unless repair_own_get_supply(supply, tool_name, bag, bag_items, belt)
+            Lich::Messaging.msg('bold', "DRCC: Got no reply getting #{supply}. Leaving #{tool_name} for now.")
+            return :skip
+          end
+          outcome = repair_own_apply(info, supply, tool_name, bag, bag_items, belt)
+          return outcome unless outcome == :repaired
+        end
+        :repaired
+      end
+
+      # Rubs or pours the +supply+ in hand on the tool, puts the supply away
+      # and reads the reply. "Pour what" fetches more oil and pours once more.
+      #
+      # @param info [Hash] crafting town data (see {.repair_own_tools})
+      # @param supply [String] 'wire brush' or 'oil'
+      # @param tool_name [String] the tool being repaired
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [Symbol] :repaired, :done, :engaged or :skip, as
+      #   {.repair_own_tool_pass}
+      # @raise [SystemExit] when the oil to refill with is missing
+      # @api private
+      def repair_own_apply(info, supply, tool_name, bag, bag_items, belt)
+        command = supply == 'wire brush' ? "rub my #{tool_name} with my wire brush" : "pour my oil on my #{tool_name}"
+        reply = DRC.bput(command, REPAIR_SUCCESS, REPAIR_NOT_NEEDED, REPAIR_ENGAGED, REPAIR_CONFUSED, REPAIR_POUR_WHAT)
+        if reply == REPAIR_POUR_WHAT
+          DRCC.check_consumables('oil', info['finisher-room'], info['finisher-number'], bag, bag_items, belt) # somehow ran out of oil, fetching more
+          # One retry only: a second "Pour what" is not waited for.
+          reply = if repair_own_get_supply(supply, tool_name, bag, bag_items, belt)
+                    DRC.bput(command, REPAIR_SUCCESS, REPAIR_NOT_NEEDED, REPAIR_ENGAGED, REPAIR_CONFUSED)
+                  else
+                    :no_supply
+                  end
+        end
+        repair_own_stow(supply, tool_name, bag, belt)
+        case reply
+        when REPAIR_SUCCESS # successful partial repair (one brush or one oil)
+          :repaired
+        when REPAIR_NOT_NEEDED # doesn't require repair
+          :done
+        when REPAIR_ENGAGED
+          Lich::Messaging.msg('bold', 'DRCC: Cannot repair in combat.')
+          :engaged
+        when REPAIR_CONFUSED # this tool can't be repaired this way; the others may still be
+          Lich::Messaging.msg('bold', "DRCC: Cannot repair #{tool_name}, skipping it.")
+          :skip
+        when :no_supply
+          Lich::Messaging.msg('bold', "DRCC: Got no reply getting #{supply}. Leaving #{tool_name} for now.")
+          :skip
+        else # '' : the reply timed out
+          Lich::Messaging.msg('bold', "DRCC: No reply to '#{command}'. Leaving #{tool_name} for now.")
+          :skip
+        end
+      end
+
+      # Gets the wire brush or oil for repair_own_tools. A missing one stops
+      # the script inside get_crafting_item, as before; the tool and anything
+      # else in hand are put away before the stop goes on.
+      #
+      # @param supply [String] 'wire brush' or 'oil'
+      # @param tool_name [String] the tool being repaired
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [Boolean] true when the supply is in hand; false when the
+      #   GET timed out (get_crafting_item without skip_exit returns false
+      #   only then)
+      # @raise [SystemExit] when the supply is missing or there is no free
+      #   hand for it
+      # @api private
+      def repair_own_get_supply(supply, tool_name, bag, bag_items, belt)
+        DRCC.get_crafting_item(supply, bag, bag_items, belt)
+      rescue SystemExit
+        repair_own_stow(tool_name, tool_name, bag, belt)
+        DRCI.held_ids.each { |id| repair_own_stow("##{id}", tool_name, bag, belt) }
+        raise
+      end
+
+      # Puts +item+ away for repair_own_tools and says so when that fails.
+      #
+      # @param item [String] the item to put away, a name or "#<id>"
+      # @param tool_name [String] the tool being repaired, for the message
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [Boolean, nil] stow_crafting_item's result
+      # @api private
+      def repair_own_stow(item, tool_name, bag, belt)
+        stowed = DRCC.stow_crafting_item(item, bag, belt)
+        Lich::Messaging.msg('bold', "DRCC: Could not put away #{item} while repairing #{tool_name}.") if stowed == false
+        stowed
+      end
+      private_class_method :repair_own_tool, :repair_own_tool_pass, :repair_own_apply, :repair_own_get_supply, :repair_own_stow
+
+      # What repairers answer when handed a tool: the repair_replies of
+      # get_data('crafting'), each of {REPAIR_REPLY_KEYS} present and usable.
+      #
+      # A copy of base-crafting.yaml in data/custom replaces the shipped file
+      # whole, so one from before repair_replies was added has none, and a
+      # hand-edited one may hold a list where a pattern belongs. Each key
+      # missing or unusable is taken from the shipped data/base-crafting.yaml
+      # (read past the copy, see SetupFiles#get_shipped_data), and one bold
+      # message says which. When the shipped file lacks some too, one bold
+      # message says so and the result is nil: the caller should leave no
+      # tool for repair rather than wait on replies that cannot match.
+      #
+      # A usable value is a non-empty list of patterns for a key in
+      # {REPAIR_REPLY_LISTS}, else one pattern; a pattern is a non-empty
+      # String that makes a valid regular expression. Nothing is memoized:
+      # the data is read on every call, so a caller memoizes once per run.
+      #
+      # @param label [String] put before each message, with ': '
+      #   (e.g. 'WorkOrders')
+      # @return [Hash{String => String, Array<String>}, nil] the replies, or
+      #   nil when even the shipped file has not every one
+      # @example
+      #   replies = DRCC.repair_replies(label: 'WorkOrders')
+      #   return unless replies
+      #
+      #   DRC.bput("give #{repairer}", *replies['offered'])
+      def repair_replies(label: 'DRCC')
+        found = get_data('crafting')['repair_replies']
+        found = {} unless found.is_a?(Hash)
+        stale = REPAIR_REPLY_KEYS.reject { |key| repair_reply_usable?(key, found[key]) }
+        return found if stale.empty?
+
+        shipped = shipped_repair_replies
+        unusable = stale.reject { |key| repair_reply_usable?(key, shipped[key]) }
+        if unusable.empty?
+          Lich::Messaging.msg('bold', "#{label}: data/custom/base-crafting.yaml has no usable repair_replies #{stale.join(', ')} (a copy from before they were added?); using the shipped data/base-crafting.yaml's. Update that copy.")
+          return found.merge(shipped.slice(*stale))
+        end
+
+        Lich::Messaging.msg('bold', "#{label}: base-crafting.yaml has no usable repair_replies #{stale.join(', ')}, and the shipped data/base-crafting.yaml has none for #{unusable.join(', ')}; tools are not left for repair or collected. Update dr-scripts.")
+        nil
+      end
+
+      # The repair_replies of the shipped data/base-crafting.yaml, read past
+      # any copy in data/custom; empty when the file is missing or holds none.
+      #
+      # @return [Hash]
+      # @api private
+      def shipped_repair_replies
+        replies = get_shipped_data('crafting')['repair_replies']
+        replies.is_a?(Hash) ? replies : {}
+      end
+
+      # Whether a repair_replies value is of the kind its key needs: a
+      # non-empty list of patterns for {REPAIR_REPLY_LISTS}, else one pattern.
+      #
+      # @param key [String]
+      # @param value [Object]
+      # @return [Boolean]
+      # @api private
+      def repair_reply_usable?(key, value)
+        return repair_pattern?(value) unless REPAIR_REPLY_LISTS.include?(key)
+
+        value.is_a?(Array) && !value.empty? && value.all? { |pattern| repair_pattern?(pattern) }
+      end
+
+      # Whether a value is a pattern DRC.bput can take: a non-empty String
+      # that makes a valid regular expression.
+      #
+      # @param value [Object]
+      # @return [Boolean]
+      # @api private
+      def repair_pattern?(value)
+        return false unless value.is_a?(String) && !value.empty?
+
+        Regexp.new(value)
+        true
+      rescue RegexpError
+        false
+      end
+
+      private_class_method :shipped_repair_replies, :repair_reply_usable?, :repair_pattern?
 
       # Makes sure +bag+ holds a consumable with at least +count+ uses. Gets
       # it from +bag+ and counts it; one with too few uses is disposed of and
@@ -2098,6 +2360,124 @@ module Lich
         # Not in the room yet -- try to enter through the door/sentry.
         DRC.bput('go door', *PRIVATE_FORGE_ENTRY_SUCCESS, *PRIVATE_FORGE_ENTRY_BLOCKED, 'What were you')
         Room.current.id == room
+      end
+
+      # The private forge rental protocol, shared by the scripts that work in
+      # a rented forge (forge, sew, smelt). Each script keeps its own notice
+      # addressing (the notice's "#<id>" or "notice") and its own policy on a
+      # failed renewal; these give it the game's lines and what they mean.
+      # Lines are from Saelia's Crossing rental, 2026-11-01 and 2026-12-04.
+
+      # Every private forge's XMLData.room_title ends ", A Private Forge]",
+      # e.g. "[[Crossing Forging Society, A Private Forge]]"; so do the
+      # mapped titles of all seven (Crossing, Aesry, Shard, Hibarnhvidar,
+      # Fang Cove, Lava Forge, Reach Forge).
+      PRIVATE_FORGE_TITLE = /, A Private Forge\]/
+
+      # READ NOTICE while the rental is current: "You believe your rental is
+      # current." then "[It will expire Thu Dec  3 23:34:47 ET 2026.]".
+      PRIVATE_FORGE_RENTAL_EXPIRES = /^(?:<[^>]+>)*\[It will expire (?<expire_time>[^\]]+)\.\]/
+
+      # The answers when there is no notice to read or mark. Anchored at line
+      # start, like the lines above and below, so player speech quoting them
+      # can't end a READ or MARK before its reply.
+      PRIVATE_FORGE_NOTICE_MISSING = [/^(?:<[^>]+>)*I could not find/i, /^(?:<[^>]+>)*What were you referring to/i].freeze
+
+      # The game's bracketed warning: "[You have less than 10 minutes
+      # remaining.  If you wish to renew your rental, simply MARK NOTICE to
+      # signal the sentry.]", then again at 5. The sentry's spoken warning has
+      # a quote before its text, so it can't be told from player speech; the
+      # bracketed line, anchored at line start, can.
+      PRIVATE_FORGE_RENTAL_WARNING = /^(?:<[^>]+>)*\[You have less than \d+ minutes remaining\.\s+If you wish to renew your rental/
+
+      # MARK NOTICE paid: "[Your private forge rental has been extended until
+      # Thu Dec  3 23:34:47 ET 2026.]"
+      PRIVATE_FORGE_RENTAL_RENEWED = /^(?:<[^>]+>)*\[Your [^\]]*rental has been extended until/
+
+      # MARK NOTICE without the coin on hand: "You reach to make your mark,
+      # signaling your intent to extend your forge rental.  The sentry blocks
+      # your path, shaking her head.  "Costs 25704 Kronars.  I ain't got no
+      # runners helpin' me, so you gotta hoof it yerself."" "You don't have
+      # enough" is the answer forge and sew matched before this one was seen.
+      PRIVATE_FORGE_RENTAL_NO_COIN = [
+        /^(?:<[^>]+>)*You reach to make your mark, signaling your intent to extend your forge rental\.\s+The sentry blocks your path/,
+        /^(?:<[^>]+>)*You don't have enough/i
+      ].freeze
+
+      # Whether the character stands in a private forge
+      # ({PRIVATE_FORGE_TITLE}). Reads XMLData only; needs no town or settings.
+      #
+      # @return [Boolean]
+      def in_private_forge?
+        PRIVATE_FORGE_TITLE.match?(XMLData.room_title.to_s)
+      end
+
+      # Minutes left on the private forge rental, from READ <notice>.
+      #
+      # @param notice [String] how to name the notice: "#<id>" or "notice"
+      # @param now [Time, nil] the time to count from; nil (the default) is
+      #   the time the reply arrived, after any roundtime bput waited out
+      # @return [Integer, nil] minutes, negative once past; nil when the
+      #   notice can't be read or its time can't be parsed (the latter says so)
+      def private_forge_rental_minutes_left(notice = 'notice', now: nil)
+        match = DRC.bput("read #{notice}", PRIVATE_FORGE_RENTAL_EXPIRES, *PRIVATE_FORGE_NOTICE_MISSING).match(PRIVATE_FORGE_RENTAL_EXPIRES)
+        return nil unless match
+
+        ((private_forge_rental_expiry(match[:expire_time]) - (now || Time.now)) / 60).floor
+      rescue ArgumentError
+        Lich::Messaging.msg('bold', "DRCC: Could not read the private forge rental time: #{match && match[:expire_time]}")
+        nil
+      end
+
+      # The notice's expiry as a Time. The game gives US Eastern time ("ET");
+      # the offset is the one in force at that time, EDT (-0400) from the
+      # second Sunday of March 2am to the first Sunday of November 2am, EST
+      # (-0500) otherwise, so an expiry across a clock change is not an hour
+      # out.
+      #
+      # The hour the clocks go back (1:00-2:00 on the first Sunday of
+      # November) happens twice, and "ET" doesn't say which. Such a time is
+      # read as the earlier one (EDT), so the minutes left are never too
+      # many: at worst a rental is renewed up to an hour early, never let run
+      # out.
+      #
+      # @param expire_str [String] e.g. "Thu Dec  3 23:34:47 ET 2026"
+      # @return [Time]
+      # @raise [ArgumentError] when the string is not a time
+      def private_forge_rental_expiry(expire_str)
+        daylight = Time.parse(expire_str.sub(' ET ', ' -0400 '))
+        eastern_dst?(daylight) ? daylight : Time.parse(expire_str.sub(' ET ', ' -0500 '))
+      end
+
+      # Whether US Eastern daylight time is in force at +time+.
+      #
+      # @param time [Time]
+      # @return [Boolean]
+      def eastern_dst?(time)
+        utc = time.getutc
+        march = (8..14).find { |day| Time.utc(utc.year, 3, day).sunday? }
+        november = (1..7).find { |day| Time.utc(utc.year, 11, day).sunday? }
+        utc >= Time.utc(utc.year, 3, march, 7) && utc < Time.utc(utc.year, 11, november, 6)
+      end
+
+      # MARK <notice> to extend the private forge rental. Each MARK pays the
+      # fee and adds an hour: the notice says "There is *NO* confirmation --
+      # you *WILL* be charged if you have the coins on you." So MARK is sent
+      # exactly once (bput's no_resend): a refusal line that may answer
+      # another command ("...wait", type-ahead, stunned, ...) never makes it
+      # send MARK again. A MARK the game itself refuses that way times out
+      # as :no_reply.
+      #
+      # @param notice [String] how to name the notice: "#<id>" or "notice"
+      # @return [Symbol] :renewed; :no_coin (the sentry wants coin not on
+      #   hand); :no_notice (nothing to mark here); :no_reply (bput timed out)
+      def renew_private_forge_rental(notice = 'notice')
+        result = DRC.bput("mark #{notice}", { 'no_resend' => true }, PRIVATE_FORGE_RENTAL_RENEWED, *PRIVATE_FORGE_RENTAL_NO_COIN, *PRIVATE_FORGE_NOTICE_MISSING)
+        return :renewed if result.match?(PRIVATE_FORGE_RENTAL_RENEWED)
+        return :no_reply if result.empty?
+        return :no_coin if PRIVATE_FORGE_RENTAL_NO_COIN.any? { |pattern| result.match?(pattern) }
+
+        :no_notice
       end
     end
   end

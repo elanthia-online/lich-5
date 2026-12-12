@@ -91,4 +91,23 @@ RSpec.describe 'init.rb late-load dependency recovery' do
       end
     end
   end
+
+  describe 'with --bypass-gemcheck' do
+    { 'sqlite3' => /^begin\n  require 'sqlite3'\n.*?(?=^unless ARGV.any\?)/m,
+      'gtk3'    => /^unless ARGV.any\?.*?(?=^unless File.exist\?\(LICH_DIR\))/m }.each do |gem_name, pattern|
+      it "raises the #{gem_name} load failure as it is, without a repair or a dialog" do
+        block = source[pattern]
+        raise "could not extract the #{gem_name} recovery block" unless block
+
+        stub_const('RUBY_PLATFORM', 'x64-mingw-ucrt')
+        stub_const('ARGV', ['--bypass-gemcheck'])
+        allow(loader).to receive(:require).with(gem_name).and_raise(LoadError, 'fixture native extension unavailable')
+        allow(Lich::GemCheck).to receive(:self_healing_supported?).and_return(true)
+        expect(Lich::GemCheck).not_to receive(:recover_with_consent!)
+        expect(Lich::GemCheck).not_to receive(:alert)
+        expect { loader.instance_eval(block, File.expand_path('../../lib/init.rb', __dir__)) }
+          .to raise_error(LoadError, 'fixture native extension unavailable')
+      end
+    end
+  end
 end

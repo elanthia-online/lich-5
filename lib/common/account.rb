@@ -51,13 +51,16 @@ module Lich
         @@members
       end
 
+      # Stores the account's characters from a raw EAccess C reply. The reply is
+      # split by EAccess.parse_character_entries, the one C-reply parser, so an
+      # instance with no characters ("C\t0\t1\t0\t1") gives no members rather
+      # than fake ones made from the header's counts. Only EAccess.auth calls
+      # this, so EAccess is always loaded.
+      #
+      # @param value [String] raw C command response from the server
+      # @return [void]
       def self.members=(value)
-        potential_members = {}
-        for code_name in value.sub(/^C\t[0-9]+\t[0-9]+\t[0-9]+\t[0-9]+[\t\n]/, '').scan(/[^\t]+\t[^\t\n]+/)
-          char_code, char_name = code_name.split("\t")
-          potential_members[char_code] = char_name
-        end
-        @@members = potential_members
+        @@members = Lich::Common::Authentication::EAccess.parse_character_entries(value).to_h
       end
 
       def self.characters

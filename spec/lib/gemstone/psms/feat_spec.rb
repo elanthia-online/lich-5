@@ -49,6 +49,17 @@ RSpec.describe Lich::Gemstone::Feat do
     end
   end
 
+  describe 'Shadow Dance' do
+    it 'makes silent strike free, and no other feat' do
+      XMLData.stamina = 1
+      expect(feat.affordable?('silentstrike')).to be(false)
+      effects('Buffs', 'Shadow Dance')
+      expect(feat.affordable?('silentstrike')).to be(true)
+      expect(feat.affordable?('vanish')).to be(false)
+      expect(feat.affordable?('shadowdance')).to be(false)
+    end
+  end
+
   describe '.use' do
     it 'guards a character by name' do
       ranks('feat.guard' => 1)

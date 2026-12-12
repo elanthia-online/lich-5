@@ -273,6 +273,8 @@ module Lich
 
       extend PSMS::Technique
       techniques @@feats, type: "Feat", verb: "feat"
+      # Shadow Dance also makes the Cutthroat and Subdue CMans free: see CMan.
+      free_under "Shadow Dance", only: "silent_strike", affects: :cost
 
       # Feats sent as their own verb rather than FEAT <usage>.
       BARE_COMMANDS = ['guard', 'protect'].freeze

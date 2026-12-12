@@ -161,6 +161,25 @@ module Lich
         transform_data(cache_get_by_filename(filename)&.data)
       end
 
+      # Returns the config in the shipped 'scripts/data/base-{type}.yaml',
+      # read past any copy in scripts/data/custom that {#get_data} would
+      # return in its place. For a caller that completes a stale custom copy
+      # from the shipped file. The file is parsed as {#get_data} parses it
+      # (BOM-aware, YAML.unsafe_load, top-level keys as Symbols). It is read
+      # afresh on every call and never cached, so it can't displace the
+      # custom copy in the cache.
+      #
+      # @param type [String] the data file type (e.g. 'crafting')
+      # @return [OpenStruct] data from scripts/data/base-{type}.yaml; empty
+      #   when the file is missing, or after the parse-error report of
+      #   {#safe_load_yaml} when it cannot be read or parsed
+      # @example
+      #   $setupfiles.get_shipped_data('crafting')['repair_replies']
+      def get_shipped_data(type)
+        filepath = File.join(scripts_data_path, to_base_filename(type))
+        transform_data(File.file?(filepath) ? safe_load_yaml(filepath) : nil)
+      end
+
       # Reloads cached files that have changed on disk.
       #
       # @return [Hash{String => String}] basename => path of every data file

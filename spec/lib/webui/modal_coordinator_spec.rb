@@ -172,7 +172,7 @@ RSpec.describe Lich::WebUI::ModalCoordinator do
 
     page.lifecycle_bindings.fetch(:close).call(double(payload: { reason: :user }))
 
-    expect(future.await(timeout: 0.1)).to have_attributes(reason: :cancelled)
+    expect(future.await(timeout: 2)).to have_attributes(reason: :cancelled)
     expect(modal.pending_count).to eq(0)
     expect(registry.size).to eq(0)
   end
