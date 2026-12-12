@@ -465,6 +465,59 @@ RSpec.describe Lich::DragonRealms::DRCI do
       allow(DRC).to receive(:right_hand).and_return(nil)
       expect(described_class.stow_hands).to be true
     end
+
+    # The replies below are sample lines built to match the DRCI pattern each
+    # one names (PUT_AWAY_ITEM_FAILURE_PATTERNS /^There isn't any more room in/,
+    # PUT_AWAY_ITEM_SUCCESS_PATTERNS /^You put your .* in/); they are not log
+    # quotes.
+    context 'when the left hand cannot be stowed' do
+      let(:sent) { [] }
+
+      before do
+        allow(DRC).to receive(:left_hand).and_return('huge shield')
+        allow(DRC).to receive(:right_hand).and_return('steel lockpick')
+      end
+
+      # Answers each command from +replies+ and records the commands sent.
+      def answer(replies)
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          sent << command
+          replies.fetch(command)
+        end
+      end
+
+      it 'still stows the right hand and reports false' do
+        answer('stow left'  => "There isn't any more room in your backpack.",
+               'stow right' => 'You put your lockpick in your backpack.')
+
+        expect(described_class.stow_hands).to be false
+        expect(sent).to eq(['stow left', 'stow right'])
+      end
+
+      it 'still stows the right hand when the left stow times out with no reply' do
+        answer('stow left' => '', 'stow right' => 'You put your lockpick in your backpack.')
+
+        expect(described_class.stow_hands).to be false
+        expect(sent).to eq(['stow left', 'stow right'])
+      end
+
+      it 'reports false when the left stows but the right does not' do
+        answer('stow left'  => 'You put your shield in your backpack.',
+               'stow right' => "There isn't any more room in your backpack.")
+
+        expect(described_class.stow_hands).to be false
+        expect(sent).to eq(['stow left', 'stow right'])
+      end
+    end
+
+    it 'stows only the occupied hand' do
+      allow(DRC).to receive(:left_hand).and_return(nil)
+      allow(DRC).to receive(:right_hand).and_return('steel lockpick')
+      expect(described_class).not_to receive(:stow_hand).with('left')
+      expect(described_class).to receive(:stow_hand).with('right').and_return(true)
+
+      expect(described_class.stow_hands).to be true
+    end
   end
 
   describe '#stow_hand' do

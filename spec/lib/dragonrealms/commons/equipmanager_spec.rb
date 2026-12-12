@@ -804,6 +804,118 @@ RSpec.describe Lich::DragonRealms::EquipmentManager do
     end
   end
 
+  # --- return_held_gear routes both hands ---------------------------------
+  #
+  # The replies below are sample lines built to match the DRCI pattern each
+  # one names (WEAR_ITEM_FAILURE_PATTERNS /^You can't wear/,
+  # PUT_AWAY_ITEM_SUCCESS_PATTERNS /^You put your .* in/,
+  # SHEATH_ITEM_SUCCESS_PATTERNS /^You sheath/); they are not log quotes.
+
+  describe '#return_held_gear with an item in each hand' do
+    let(:settings) do
+      double('settings', gear_sets: { 'standard' => ['steel sword'] },
+                         sort_auto_head: false, gear: [])
+    end
+    let(:em) { described_class.new(settings) }
+    let(:sword) do
+      double('sword', short_name: 'sword', short_regex: /\bsteel.*\bsword/i,
+                      name: 'sword', needs_unloading: false,
+                      tie_to: nil, wield: false, container: nil, worn: true)
+    end
+    let(:lockpick) do
+      double('lockpick', short_name: 'lockpick', short_regex: /\blockpick/i,
+                         name: 'lockpick', needs_unloading: false,
+                         tie_to: nil, wield: false, container: 'toolkit', worn: false)
+    end
+    let(:scimitar) do
+      double('scimitar', short_name: 'scimitar', short_regex: /\bscimitar/i,
+                         name: 'scimitar', needs_unloading: false,
+                         tie_to: nil, wield: true, container: nil, worn: false)
+    end
+    let(:sent) { [] }
+
+    # Answers each command from +replies+ and records the commands sent.
+    def answer(replies)
+      allow(DRC).to receive(:bput) do |command, *_patterns|
+        sent << command
+        replies.fetch(command)
+      end
+    end
+
+    before do
+      allow(Lich::Messaging).to receive(:msg)
+      allow(em).to receive(:items).and_return([sword, lockpick, scimitar])
+    end
+
+    it 'still puts the right-hand lockpick in its toolkit when wearing the left-hand sword fails' do
+      allow(DRC).to receive(:left_hand).and_return('steel sword')
+      allow(DRC).to receive(:right_hand).and_return('steel lockpick')
+      answer('wear my sword'                 => "You can't wear that.",
+             'put my lockpick in my toolkit' => 'You put your lockpick in your toolkit.')
+
+      expect(em.return_held_gear('standard')).to be false
+      expect(sent).to eq(['wear my sword', 'put my lockpick in my toolkit'])
+    end
+
+    it 'still sheathes the right-hand scimitar when the left-hand wear times out with no reply' do
+      allow(DRC).to receive(:left_hand).and_return('steel sword')
+      allow(DRC).to receive(:right_hand).and_return('curved scimitar')
+      answer('wear my sword' => '', 'sheath my scimitar' => 'You sheath your scimitar.')
+
+      expect(em.return_held_gear('standard')).to be false
+      expect(sent).to eq(['wear my sword', 'sheath my scimitar'])
+    end
+
+    it 'still puts the right-hand lockpick away when the left hand holds something not in the gear list' do
+      allow(DRC).to receive(:left_hand).and_return('wilted rose')
+      allow(DRC).to receive(:right_hand).and_return('steel lockpick')
+      answer('put my lockpick in my toolkit' => 'You put your lockpick in your toolkit.')
+
+      expect(em.return_held_gear('standard')).to be false
+      expect(sent).to eq(['put my lockpick in my toolkit'])
+    end
+
+    it 'returns true only when both hands went where the gear settings keep them' do
+      allow(DRC).to receive(:left_hand).and_return('steel sword')
+      allow(DRC).to receive(:right_hand).and_return('steel lockpick')
+      answer('wear my sword'                 => 'You put on your steel sword.',
+             'put my lockpick in my toolkit' => 'You put your lockpick in your toolkit.')
+
+      expect(em.return_held_gear('standard')).to be true
+      expect(sent).to eq(['wear my sword', 'put my lockpick in my toolkit'])
+    end
+
+    it 'returns false when the left hand succeeds but the right hand fails' do
+      allow(DRC).to receive(:left_hand).and_return('steel sword')
+      allow(DRC).to receive(:right_hand).and_return('wilted rose')
+      answer('wear my sword' => 'You put on your steel sword.')
+
+      expect(em.return_held_gear('standard')).to be false
+      expect(sent).to eq(['wear my sword'])
+    end
+
+    it 'returns nil and sends nothing when both hands are empty' do
+      allow(DRC).to receive(:left_hand).and_return(nil)
+      allow(DRC).to receive(:right_hand).and_return(nil)
+      answer({})
+
+      expect(em.return_held_gear('standard')).to be_nil
+      expect(sent).to be_empty
+    end
+
+    it 'routes the right hand before empty_hands falls back to DRCI.stow_hands for the left' do
+      allow(DRC).to receive(:left_hand).and_return('steel sword')
+      allow(DRC).to receive(:right_hand).and_return('steel lockpick')
+      answer('wear my sword'                 => "You can't wear that.",
+             'put my lockpick in my toolkit' => 'You put your lockpick in your toolkit.')
+      expect(DRCI).to receive(:stow_hands)
+
+      em.empty_hands
+
+      expect(sent).to eq(['wear my sword', 'put my lockpick in my toolkit'])
+    end
+  end
+
   # --- Item lookup and configuration -----------------------------------
 
   describe '#item_by_desc' do
