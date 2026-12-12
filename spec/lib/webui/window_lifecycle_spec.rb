@@ -124,7 +124,7 @@ RSpec.describe 'WebUI script window lifecycle' do
       sent = []
       connection = Object.new
       connection.define_singleton_method(:viewer_id) { viewer_id }
-      connection.define_singleton_method(:send_text) { |payload| sent << JSON.parse(payload) }
+      connection.define_singleton_method(:send_text) { |payload, **| sent << JSON.parse(payload) }
       service.runtime.handle(connection, type: 'attach', page: address, version: '2.7.0')
       service.runtime.handle(connection, type: 'detach', page: address, generation: sent.last.fetch('generation'))
     end
@@ -203,7 +203,7 @@ RSpec.describe 'WebUI script window lifecycle' do
     sent = []
     connection = Object.new
     connection.define_singleton_method(:viewer_id) { 'geometry-viewer' }
-    connection.define_singleton_method(:send_text) { |payload| sent << JSON.parse(payload) }
+    connection.define_singleton_method(:send_text) { |payload, **| sent << JSON.parse(payload) }
     address = service.registry.address_for(target)
     service.runtime.handle(connection, type: 'attach', page: address, version: Lich::WebUI::Contract::VERSION)
     render = sent.last
@@ -248,7 +248,7 @@ RSpec.describe 'WebUI script window lifecycle' do
     connection = Object.new
     connection.define_singleton_method(:viewer_id) { 'final-viewer' }
     connection.define_singleton_method(:alive?) { true }
-    connection.define_singleton_method(:send_text) { |payload| sent << JSON.parse(payload) }
+    connection.define_singleton_method(:send_text) { |payload, **| sent << JSON.parse(payload) }
     address = service.registry.address_for(target)
     service.runtime.handle(connection, type: 'attach', page: address, version: Lich::WebUI::Contract::VERSION)
     previous_generation = sent.last.fetch('generation')
@@ -271,7 +271,7 @@ RSpec.describe 'WebUI script window lifecycle' do
         # Captures decoded server frames so the test can reuse an old generation.
         # @param payload [String] outbound JSON frame
         # @return [Array<Hash>] accumulated frames
-        def send_text(payload) = sent << JSON.parse(payload)
+        def send_text(payload, **) = sent << JSON.parse(payload)
       end.new(id, [])
       service.runtime.handle(connection, type: 'attach', page: service.registry.address_for(target))
       connection
