@@ -25,13 +25,16 @@ module Lich
       }.freeze
 
       class Refusal < Error
-        attr_reader :reason
+        attr_reader :reason, :generation
 
         # Retains a machine-readable refusal reason alongside attributed diagnostics.
         # @param reason [Symbol] protocol refusal category
         # @param message [String] human-readable explanation
-        def initialize(reason, message, **context)
+        # @param generation [Integer, nil] for :stale_generation, the generation the
+        #   viewer has been delivered, which its retry must target
+        def initialize(reason, message, generation: nil, **context)
           @reason = reason
+          @generation = generation
           super(message, **context)
         end
       end
@@ -77,10 +80,15 @@ module Lich
       end
 
       # Serializes a refusal, retaining supplied request/component correlation.
+      # A stale-generation refusal names the generation already delivered to the
+      # viewer, so the browser can retry at once when it holds that tree.
+      # @param generation [Integer, nil] delivered generation, omitted when nil
       # @return [String] JSON wire message
-      def refusal(reason:, message:, page: nil, cid: nil, event: nil, request: nil)
-        JSON.generate(type: 'refusal', reason: reason.to_s, message: message, page: page, cid: cid,
-                      event: event, request: request)
+      def refusal(reason:, message:, page: nil, cid: nil, event: nil, request: nil, generation: nil)
+        envelope = { type: 'refusal', reason: reason.to_s, message: message, page: page, cid: cid,
+                     event: event, request: request }
+        envelope[:generation] = generation unless generation.nil?
+        JSON.generate(envelope)
       end
 
       # Serializes a terminal notification for a registered page address.
