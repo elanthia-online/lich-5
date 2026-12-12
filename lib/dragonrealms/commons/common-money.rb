@@ -191,6 +191,23 @@ module Lich
         DRC.bput('wealth', /\(\d+ copper #{currency}\)/i, /Wealth:/i).scan(/\d+/).first.to_i
       end
 
+      # Deposits all coins at a town's bank and reads the balance back.
+      #
+      # In the character's hometown, keep_copper is withdrawn again at the same
+      # teller (never from the bankbot), before CHECK BALANCE. A failed or
+      # timed-out keep_copper withdrawal prints one bold DRCM line naming the
+      # coins that did not come back; the rest are still withdrawn.
+      #
+      # @param keep_copper [Integer] copper to keep on hand after the deposit
+      #   (withdrawn only in settings.hometown)
+      # @param settings [OpenStruct] character settings (skip_bank, hometown)
+      # @param hometown [String, nil] town whose bank to use; nil means settings.hometown
+      # @return [Array(Integer, String), Array(nil, nil), nil] the bank balance in
+      #   copper and its currency name (e.g. [5000, "Kronars"]); [nil, nil] when the
+      #   balance reply is not recognised; nil when skip_bank is set or there is no teller
+      #
+      # @example
+      #   balance, currency = DRCM.deposit_coins(500, settings)
       def deposit_coins(keep_copper, settings, hometown = nil)
         return if settings.skip_bank
 
@@ -206,7 +223,12 @@ module Lich
           Lich::Messaging.msg('bold', "DRCM: No teller found at this location. Cannot deposit coins.")
           return
         end
-        minimize_coins(keep_copper).each { |amount| withdraw_exact_amount?(amount, settings) } if settings.hometown == hometown
+        if settings.hometown == hometown
+          not_withdrawn = minimize_coins(keep_copper).reject { |amount| get_money_from_bank(amount, settings, hometown) }
+          unless not_withdrawn.empty?
+            Lich::Messaging.msg('bold', "DRCM: Could not withdraw #{not_withdrawn.join(', ')} of the #{keep_copper} copper to keep at the #{hometown} bank.")
+          end
+        end
         balance_result = DRC.bput('check balance',
                                   /current balance is .*? (?:Kronars?|Dokoras?|Lirums?)\."$/,
                                   /If you would like to open one, you need only deposit a few (?:Kronars?|Dokoras?|Lirums?)\."$/,

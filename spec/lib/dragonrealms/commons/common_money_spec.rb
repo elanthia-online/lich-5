@@ -972,22 +972,89 @@ RSpec.describe Lich::DragonRealms::DRCM do
       expect(currency).to eq('Dokoras')
     end
 
-    it 'withdraws keep_copper when in hometown' do
-      allow(DRC).to receive(:bput)
-        .with('wealth', 'Wealth:')
-        .and_return('Wealth:')
-      allow(DRC).to receive(:bput)
-        .with('deposit all', any_args)
-        .and_return('You hand the clerk some coins')
-      allow(DRC).to receive(:bput)
-        .with('check balance', any_args)
-        .and_return('current balance is 10 gold Kronars."')
-      allow(DRC).to receive(:bput)
-        .with(/withdraw/, any_args)
-        .and_return('The clerk counts')
+    # Keeping coin after DEPOSIT ALL: the character is at its own bank's
+    # teller, so the coins to keep come back from that teller, and CHECK
+    # BALANCE is read there too. Teller replies are the ones
+    # get_money_from_bank already matches.
+    context 'when keeping coins after the deposit' do
+      let(:events) { [] }
 
-      described_class.deposit_coins(500, settings)
-      # Should have attempted to withdraw 5 silver
+      # Records walks and commands in order; withdraw_replies answers each
+      # WITHDRAW in turn (a missing reply is a timeout, '').
+      def at_the_teller(withdraw_replies: ['The clerk counts'], balance: 'current balance is 10 gold Kronars."')
+        allow(DRCT).to receive(:walk_to) { |room| events << [:walk, room] }
+        allow(DRC).to receive(:bput) do |cmd, *_patterns|
+          events << [:bput, cmd]
+          case cmd
+          when 'wealth' then 'Wealth:'
+          when 'deposit all' then 'You hand the clerk some coins'
+          when /^withdraw / then withdraw_replies.shift || ''
+          when 'check balance' then balance
+          else ''
+          end
+        end
+      end
+
+      def commands
+        events.select { |kind, _| kind == :bput }.map(&:last)
+      end
+
+      it 'withdraws keep_copper at the teller in hometown' do
+        at_the_teller
+
+        expect(described_class.deposit_coins(500, settings)).to eq([10_000, 'Kronars'])
+        expect(commands).to eq(['wealth', 'deposit all', 'withdraw 5 silver', 'check balance'])
+        expect(Lich::Messaging.messages).to be_empty
+      end
+
+      it 'withdraws at the teller, not from the bankbot, and checks the balance there' do
+        bankbot_settings = double('settings', skip_bank: false, hometown: 'Crossing', bankbot_enabled: true,
+                                              bankbot_room_id: 42, bankbot_name: 'TestBot')
+        allow(DRRoom).to receive(:pcs).and_return(['TestBot'])
+        at_the_teller
+
+        expect(described_class.deposit_coins(500, bankbot_settings)).to eq([10_000, 'Kronars'])
+        expect(events).not_to include([:walk, 42])
+        expect(commands).to eq(['wealth', 'deposit all', 'withdraw 5 silver', 'check balance'])
+        expect(events.select { |kind, _| kind == :walk }.map(&:last).uniq).to eq([1])
+      end
+
+      it 'prints one bold DRCM line when the teller refuses the keep_copper withdrawal, and still reports the balance' do
+        at_the_teller(withdraw_replies: ["You don't have that much money"], balance: 'current balance is 5 gold Kronars."')
+
+        expect(described_class.deposit_coins(500, settings)).to eq([5000, 'Kronars'])
+        expect(Lich::Messaging.messages.length).to eq(1)
+        expect(Lich::Messaging.messages.first[:type]).to eq('bold')
+        expect(Lich::Messaging.messages.first[:message]).to start_with('DRCM:').and include('5 silver')
+      end
+
+      it 'reports a timed-out keep_copper withdrawal the same way' do
+        at_the_teller(withdraw_replies: [])
+
+        expect(described_class.deposit_coins(500, settings)).to eq([10_000, 'Kronars'])
+        expect(Lich::Messaging.messages.map { |m| m[:message] }).to contain_exactly(a_string_starting_with('DRCM:'))
+      end
+
+      it 'still withdraws the other coins when one fails, and names only the failed one in a single line' do
+        at_the_teller(withdraw_replies: ["You don't have that much money", 'The clerk counts'])
+
+        described_class.deposit_coins(10_500, settings)
+        expect(commands).to include('withdraw 1 platinum', 'withdraw 5 silver')
+        expect(Lich::Messaging.messages.length).to eq(1)
+        expect(Lich::Messaging.messages.first[:message]).to include('1 platinum')
+        expect(Lich::Messaging.messages.first[:message]).not_to include('5 silver')
+      end
+
+      it 'does not withdraw keep_copper at a bank outside hometown' do
+        allow(described_class).to receive(:get_data).with('town').and_return({
+          'Crossing' => { 'currency' => 'kronars', 'deposit' => { 'id' => 1 } },
+          'Shard'    => { 'currency' => 'dokoras', 'deposit' => { 'id' => 2 } }
+        })
+        at_the_teller(balance: 'current balance is 3 gold Dokoras."')
+
+        expect(described_class.deposit_coins(500, settings, 'Shard')).to eq([3000, 'Dokoras'])
+        expect(commands).to eq(['wealth', 'deposit all', 'check balance'])
+      end
     end
   end
 end
