@@ -65,6 +65,8 @@ module Lich
         @dispatcher = dispatcher || Dispatcher.new(logger: @logger, owner_exit: @owner_exit)
         @scheduler = Scheduler.new(dispatcher: @dispatcher, admission: @registry.method(:ensure_active!), logger: @logger)
         @connections = {}
+        # Viewer ids whose browser retries a stale-generation refusal by itself.
+        @refusal_replays = {}
         @connections_mutex = Mutex.new
         @render_coordinator = RenderCoordinator.new(on_error: lambda do |owner, error|
           if error.is_a?(RenderCoordinator::StopTimeout)
@@ -129,13 +131,16 @@ module Lich
         end
       rescue Protocol::Refusal => error
         log(:warning, "WebUI event refusal=#{error.reason}")
+        stale = error.reason == :stale_generation
         connection.send_text(
           Protocol.refusal(reason: error.reason, message: 'Message refused', page: message[:page], cid: message[:cid],
-                           event: message[:event], request: message[:request])
+                           event: message[:event], request: message[:request], generation: (error.generation if stale))
         )
-        # Refusal must precede the replacement tree so the browser can associate
-        # a correlated retry with the exact rejected intent.
-        send_render(connection, fetch_attachment(connection, message[:page])) if error.reason == :stale_generation
+        # Every delivered generation is already queued to this connection, so a
+        # current browser retries against the tree it holds, or the one on its
+        # way. An older browser waits for a replacement tree, so it still gets
+        # one, after the refusal so it can correlate its retry.
+        send_render(connection, fetch_attachment(connection, message[:page])) if stale && !refusal_replays?(connection)
         :refused
       rescue Error => error
         log(:warning, "WebUI event refusal=#{error.class}")
@@ -145,6 +150,15 @@ module Lich
         )
         :refused
       end
+
+      # Reports whether this connection's browser retries stale refusals by itself.
+      # @param connection [Object] authenticated transport
+      # @return [Boolean]
+      # @api private
+      def refusal_replays?(connection)
+        @connections_mutex.synchronize { @refusal_replays.fetch(connection.viewer_id, false) }
+      end
+      private :refusal_replays?
 
       # Closes admission before waiting for previously accepted work and releasing pages.
       # @param owner [Object] terminating owner identity
