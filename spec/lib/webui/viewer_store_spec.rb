@@ -52,6 +52,26 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(rendered[:rows].map { |row| row[:expanded] }).to eq([false, true])
   end
 
+  it "keeps a viewer's collapsed tree row when a sibling inserted above moves the table's ID" do
+    state = { status: false }
+    rows = [{ key: 'old', cells: { name: 'Old' }, expanded: true }]
+    table_page = Lich::WebUI::Page.new(owner: owner, id: 'tree', title: 'Tree') do
+      text(content: 'Saved') if state[:status]
+      table(columns: [{ key: 'name', label: 'Name' }], rows: rows)
+    end
+    store = described_class.new
+    viewer = store.attach(connection_id: 'one', address: 'tree', page: table_page)
+    first = table_page.render
+    store.deliver(viewer, first)
+    component = first.tree.each.find { |node| node.type == :table }
+    store.update(viewer, component, :row_toggle, row: 'old', expanded: false)
+    state[:status] = true
+    store.deliver(viewer, table_page.render)
+    table = store.serialize(viewer)[:children].find { |child| child[:type].to_s == 'table' }
+    expect(table[:cid]).not_to eq(component.cid)
+    expect(table[:props][:expanded]).to eq([])
+  end
+
   it 'refuses repeated attachment without retaining unreachable viewers' do
     now = 100.0
     store = described_class.new(clock: -> { now })
@@ -127,6 +147,26 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(store.snapshot(first).input_requests).to be_empty
     store.close(connection_id: 'two', address: 'form')
     expect(second.input_requests).to be_empty
+  end
+
+  it 'acknowledges accepted checkbox changes by request and keeps them through a redelivery' do
+    store = described_class.new
+    form = Lich::WebUI::Page.new(owner: owner, id: 'echo', title: 'Echo') do
+      checkbox(key: 'echo', label: 'Echo', checked: true)
+      text_input(key: 'token', value: '', sensitive: true)
+      button(key: 'close', label: 'Close')
+    end
+    viewer = store.attach(connection_id: 'one', address: 'echo', page: form)
+    render = form.render
+    store.deliver(viewer, render)
+    echo, token, close = render.tree.children
+    store.update(viewer, echo, :change, { value: false }, 4)
+    store.update(viewer, token, :change, { value: 'secret' }, 5)
+    store.update(viewer, close, :activate, {}, 6)
+    # The client keeps the sent state until a render names request 4.
+    expect(store.snapshot(viewer).input_requests).to eq(echo.cid => 4)
+    store.deliver(viewer, form.render)
+    expect(store.snapshot(viewer).input_requests).to eq(echo.cid => 4)
   end
 
   it 'refuses radio selection before a render has been delivered without changing viewer state' do

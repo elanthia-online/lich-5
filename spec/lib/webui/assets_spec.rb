@@ -20,6 +20,12 @@ RSpec.describe 'WebUI browser assets' do
     expect(html).not_to match(/\son[a-z]+\s*=/i)
   end
 
+  it 'leaves the same viewer-held properties out of content digests as the server' do
+    app = File.read(File.join(assets_dir, 'app.js'))
+    listed = app[/const VIEWER_PROPERTIES = new Set\(\[([^\]]*)\]\)/m, 1].to_s.scan(/"([a-z_]+)"/).flatten
+    expect(listed.sort).to eq(Lich::WebUI::ViewerStore::VIEWER_PROPERTIES.map(&:to_s).sort)
+  end
+
   # A regression aid for common string-to-markup and string-to-code sinks; it is
   # not a proof that no other DOM sink exists. Behavioral hostile-text tests remain.
   it 'constructs hostile text as text nodes without string-built DOM or evaluation sinks', security_id: 'sec-escaping' do

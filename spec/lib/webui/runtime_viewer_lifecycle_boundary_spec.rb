@@ -18,7 +18,7 @@ RSpec.describe 'WebUI viewer lifecycle boundaries' do
       @mutex = Mutex.new
     end
 
-    def send_text(payload)
+    def send_text(payload, **)
       @mutex.synchronize do
         if @fail_sends.positive?
           @fail_sends -= 1
@@ -281,9 +281,9 @@ RSpec.describe 'WebUI viewer lifecycle boundaries' do
       failing = connection('retry', fail_sends: 1)
       # A presence check that saw no live viewer just before the resume reaches its
       # resumable check while the resume is live, pruning the runtime's record.
-      allow(failing).to receive(:send_text).and_wrap_original do |original, *args|
+      allow(failing).to receive(:send_text).and_wrap_original do |original, *args, **options|
         runtime.__send__(:resumable_viewers?, page)
-        original.call(*args)
+        original.call(*args, **options)
       end
       expect(attach(failing, page, resume: token)).to eq(:refused)
       expect(viewers.attachments_for(page)).to be_empty

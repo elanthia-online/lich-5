@@ -55,7 +55,7 @@ async function runLauncherUnlock({ page, expect }) {
 
 
 /** Exercises real Launcher authorship; optional snapshots compare measured styles across a refactor. */
-async function runLauncherPresentation({ page, expect }) {
+async function runLauncherPresentation({ page, expect, settle }) {
   const captures = {};
   const measure = async (name, selectors) => {
     captures[name] = await page.evaluate(selectors => Object.fromEntries(Object.entries(selectors).map(([key, selector]) => {
@@ -105,6 +105,7 @@ async function runLauncherPresentation({ page, expect }) {
   await favorite.click();
   await expect(page.getByRole('button', { name: 'Unfavorite Aldor', exact: true })).toHaveText('\u2605');
   await page.locator('[data-cid$="toggle:gui-settings-toggle"]').click();
+  await settle(); // the settings panel's render, before unchecking inside it
   await page.getByRole('checkbox', { name: 'Tab Layout', exact: true }).uncheck();
   await expect(page.getByRole('button', { name: 'Unfavorite Aldor', exact: true })).toHaveCount(0);
   await expect(play).toHaveText('Play Aldor | GS Prime | Wrayth');

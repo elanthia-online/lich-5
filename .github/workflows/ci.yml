@@ -115,7 +115,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Run inert workflow guard tests
-        run: bash .github/tests/test-guard-pre-branch-pr.sh
+        run: |
+          bash .github/tests/test-guard-pre-branch-pr.sh
+          bash .github/tests/test-release-pr-guard.sh
       # The bundling script loads Lich's own script-header parser, so its test
       # runs on the repository's Ruby rather than the runner's.
       - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0

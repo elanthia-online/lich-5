@@ -1,6 +1,6 @@
 // Scenario callbacks are inert until the Ruby-owned browser run selects one.
 
-async function runShimRepository({ page, expect, scenario }) {
+async function runShimRepository({ page, expect, scenario, settle }) {
     const ids = JSON.parse(process.env.WEBUI_TEST_CONTROLS);
     const widget = name => page.locator(`[data-cid="${ids[name]}"]`);
     if (scenario === 'shim-repository') {
@@ -50,6 +50,9 @@ async function runShimRepository({ page, expect, scenario }) {
       expect((await lastHeader.boundingBox()).width).toBeCloseTo(resizedWidth, 0);
       await widget('search_entry').fill('travel');
       await expect(table.locator('tbody tr')).toHaveCount(1);
+      // 'Dreaven' already left only alpha.lic, so the count above can be met
+      // before the 'travel' renders land; wait for them before the click.
+      await settle();
       await table.getByText('alpha.lic', { exact: true }).click();
       await expect(widget('comments')).toHaveText('Alpha comments Dreaven' + ' more details.'.repeat(1000));
       const commentsScroll = widget('comments').locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " webui-scroll ")][1]');
@@ -68,7 +71,11 @@ async function runShimRepository({ page, expect, scenario }) {
         expect(Math.abs((await fragments.boundingBox()).x - (await heading.boundingBox()).x)).toBeLessThan(2);
       }
       await widget('delay').fill('7');
+      await settle();
       await widget('echo_input').uncheck();
+      // Close right after a change can overtake the change's retry if it was
+      // refused as stale, and the toggle is lost (seen on main: 1 in 105).
+      await settle();
     }
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.locator('.webui-page')).toHaveCount(0);
@@ -91,7 +98,7 @@ async function runShimHuntplan({ page, expect }) {
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
 
-async function runShimEbounty({ page, expect, scenario, __dirname }) {
+async function runShimEbounty({ page, expect, scenario, __dirname, settle }) {
     const ids = JSON.parse(process.env.WEBUI_TEST_CONTROLS);
     const widget = name => page.locator(`[data-cid="${ids[name]}"]`);
     const reveal = async name => {
@@ -120,22 +127,12 @@ async function runShimEbounty({ page, expect, scenario, __dirname }) {
       await expect(widget(name)).toBeVisible();
       return widget(name);
     };
-    // fill() selects the old text, then types. A redraw between the two (the
-    // server re-sends the page after refusing a stale scroll report) drops the
-    // selection, so the typing is appended: "0.3" + "0.7" became "0.307",
-    // which bigshot saved as "0.3". Fill again until the control shows the value.
-    const settledFill = async (control, value) => {
-      await expect(async () => {
-        await control.fill(value);
-        await expect(control).toHaveValue(value, { timeout: 1000 });
-      }).toPass({ timeout: 10_000 });
-    };
     await page.setViewportSize(scenario === 'shim-eherbs' ? { width: 800, height: 700 } : { width: 1000, height: 850 });
     if (scenario === 'shim-bigshot-corrected') {
       await page.setViewportSize({ width: 1200, height: 900 });
-      await settledFill((await reveal('resting_room_id')).locator('input'), '1234');
-      await settledFill((await reveal('wander_wait')).locator('input'), '0.7');
-      await settledFill((await reveal('attack_drop')).locator('input'), 'Guarded');
+      await (await reveal('resting_room_id')).locator('input').fill('1234');
+      await (await reveal('wander_wait')).locator('input').fill('0.7');
+      await (await reveal('attack_drop')).locator('input').fill('Guarded');
       await widget('attack_drop').locator('input').press('Tab');
       await (await reveal('fog_return')).locator('select').selectOption({ label: 'Custom' });
       await expect(widget('custom_fog').locator('input')).toBeEnabled();
@@ -146,9 +143,9 @@ async function runShimEbounty({ page, expect, scenario, __dirname }) {
       await (await reveal('immunity:crit_death_immune_ignore')).locator('input').check();
       await expect(widget('immunity:crit_death_immune_flee').locator('input')).not.toBeChecked();
       await expect(widget('boons_all:flee').locator('input')).not.toBeChecked();
-      await settledFill((await reveal('notes')).locator('textarea'), 'Acceptance notes\nsecond line');
+      await (await reveal('notes')).locator('textarea').fill('Acceptance notes\nsecond line');
       await widget('notes').locator('textarea').press('Tab');
-      await settledFill((await reveal('save_profile_name')).locator('input'), 'browser-profile');
+      await (await reveal('save_profile_name')).locator('input').fill('browser-profile');
       await widget('profile_save').click();
       await expect(widget('profile_current').locator('input')).toHaveValue('browser-profile');
       await expect(widget('profile_current').locator('input')).toHaveAttribute('readonly', '');
@@ -173,9 +170,14 @@ async function runShimEbounty({ page, expect, scenario, __dirname }) {
       await widget('sell_exclude').getByText('fixture exclusion', { exact: true }).click();
       await widget('sell_exclude_delete').click();
       await expect(widget('sell_exclude').locator('tbody tr')).toHaveCount(0);
+      // Each toggle's callback renders; a render built before the next click's
+      // change arrives would flip that box back under check(). Settle between.
       await (await reveal('loot_types:alchemy')).locator('input').check();
+      await settle();
       await (await reveal('skin_enable')).locator('input').check();
+      await settle();
       await (await reveal('gem_horde')).locator('input').check();
+      await settle();
       await widget('gem_only_list').locator('input').check();
       await expect(widget('gem_everything_list').locator('input')).not.toBeChecked();
       await widget('gem_list_entry').locator('input').fill('ruby');
@@ -199,6 +201,7 @@ async function runShimEbounty({ page, expect, scenario, __dirname }) {
       await expect(widget('new_bounty_on_exit').locator('input')).toBeDisabled();
       await expect(widget('new_bounty_on_exit').locator('input')).not.toBeChecked();
       await (await reveal('keep_hunting')).locator('input').check();
+      await settle(); // exp_pause clears keep_hunting through a callback
       await widget('exp_pause').locator('input').check();
       await expect(widget('keep_hunting').locator('input')).not.toBeChecked();
       await (await reveal('creature_exclude_entry')).locator('input').fill('fixture creature');
@@ -262,7 +265,7 @@ async function runShimEbounty({ page, expect, scenario, __dirname }) {
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
 
-async function runShimEwaggle({ page, expect }) {
+async function runShimEwaggle({ page, expect, settle }) {
     await page.setViewportSize({ width: 730, height: 800 });
     await expect.poll(() => page.evaluate(() => {
       const fields = [...document.querySelectorAll('.field.inline')].map(field => {
@@ -292,11 +295,15 @@ async function runShimEwaggle({ page, expect }) {
       }).toBeGreaterThan(200);
       return { x: box.width / 2, y: box.height - 20 };
     };
+    await settle(); // the type-ahead selection's renders, before the drag
     await row.dragTo(casting, { targetPosition: await blankArea(casting) });
     await expect(tables.nth(0).locator('tbody tr')).toHaveCount(2);
     const destination = tables.nth(0);
     const empty = tables.nth(1);
     await expect(empty.locator('tbody tr')).toHaveCount(0);
+    // One drop renders more than once; the first render already shows both
+    // counts, and a trailing one under the next drag's mousedown loses it.
+    await settle();
     await destination.locator('tbody tr').filter({ hasText: 'Spirit Barrier' }).dragTo(empty,
       { targetPosition: await blankArea(empty) });
     await expect(empty.locator('tbody tr')).toHaveCount(1);
@@ -328,11 +335,14 @@ async function runShimEwaggle({ page, expect }) {
     await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height - 20, { steps: 5 });
     await page.mouse.up();
     await expect(destination.locator('tbody tr')).toHaveCount(2);
+    await settle();
     const barrier = destination.locator('tbody tr').filter({ hasText: 'Spirit Barrier' });
     await barrier.dragTo(destination);
     await expect(destination.locator('tbody tr')).toHaveCount(3);
+    await settle();
     await destination.locator('tbody tr').filter({ hasText: 'Spirit Barrier' }).first().dblclick();
     await expect(destination.locator('tbody tr')).toHaveCount(2);
+    await settle();
     await tables.nth(1).locator('tbody tr').filter({ hasText: 'Spirit Barrier' }).dblclick();
     await expect(destination.locator('tbody tr')).toHaveCount(3);
     await page.getByLabel('Choose option').selectOption({ label: 'Full Plate (20)' });
@@ -345,7 +355,7 @@ async function runShimEwaggle({ page, expect }) {
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
 
-async function runShimBuilder({ page, expect }) {
+async function runShimBuilder({ page, expect, settle }) {
     await expect(page.getByRole('tab', { name: 'General', exact: true })).toBeVisible();
     for (const viewport of [{ width: 650, height: 675 }, { width: 1000, height: 850 }]) {
       await page.setViewportSize(viewport);
@@ -388,6 +398,7 @@ async function runShimBuilder({ page, expect }) {
     await expect(poison).toBeChecked();
     const stance = page.getByRole('checkbox', { name: 'Stunman Stance1', exact: true });
     await stance.check();
+    await settle(); // the stance callbacks clear each other; let the first land
     await page.getByRole('checkbox', { name: 'Stunman Flee', exact: true }).check();
     await expect(stance).not.toBeChecked();
     await expect(page.getByText('To save properly, exit with the close button and not the X window -->', { exact: true })).toHaveCSS('font-style', 'italic');

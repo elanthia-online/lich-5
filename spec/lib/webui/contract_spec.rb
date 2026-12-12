@@ -47,7 +47,7 @@ RSpec.describe Lich::WebUI::Contract do
   end
 
   it 'negotiates compatible versions and refuses unsupported majors' do
-    expect(described_class.negotiate!('2.99.0')).to eq('2.53.0')
+    expect(described_class.negotiate!('2.99.0')).to eq('2.54.0')
     expect { described_class.negotiate!('3.0.0') }
       .to raise_error(Lich::WebUI::VersionError, /unsupported contract major 3/)
     expect { described_class.negotiate!('invalid') }
@@ -79,5 +79,16 @@ RSpec.describe Lich::WebUI::Contract do
       expect { described_class.negotiate!(version) }.to raise_error(Lich::WebUI::VersionError, /invalid contract version/)
     end
     expect { described_class.negotiate!('3.0.0') }.to raise_error(Lich::WebUI::VersionError, /unsupported contract major/)
+  end
+
+  describe '.replays_at_refusal?' do
+    {
+      '2.54.0' => true, '2.54' => true, '2.99.1' => true, '2.53.9' => false, '2.5.0' => false,
+      '3.54.0' => false, '1.99.0' => false, '2' => false, '' => false, nil => false, 'x.54' => false, '2.54x' => false
+    }.each do |version, expected|
+      it "is #{expected} for #{version.inspect}" do
+        expect(described_class.replays_at_refusal?(version)).to be(expected)
+      end
+    end
   end
 end

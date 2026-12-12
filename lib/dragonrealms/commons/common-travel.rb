@@ -763,6 +763,130 @@ module Lich
         Lich::Messaging.msg('plain', "DRCT: target_id = #{target_id}") if $common_travel_debug
         target_id
       end
+
+      # Every repairer in a town, from base-town.yaml, the town's default
+      # first.
+      #
+      # dr-scripts base-town.yaml is moving to a +repairers:+ list of
+      # +{id, name}+ entries per town, whose first entry is the town's default
+      # (Kamze first in Langenfirth). Until then, and for any
+      # data/custom/base-town.yaml (which replaces the shipped file whole),
+      # a town with no +repairers:+ list falls back to its older
+      # +metal_repair:+ then +leather_repair:+ keys. So an old custom copy
+      # keeps the metal NPC first in Langenfirth (Dagul), while the shipped
+      # list puts Kamze first. A repairer anchored under both old keys is
+      # listed once. A +repairers:+ written as one entry rather than a list
+      # is taken as that one entry. Entries without an id and a String name
+      # are skipped.
+      #
+      # @param town [String, nil] town name exactly as base-town.yaml keys it;
+      #   pass {DRC.get_town_name} output, as no case or short-name matching is
+      #   done here
+      # @return [Array<Hash{String => Object}>] new hashes, +'id'+ (Integer
+      #   room id) and +'name'+ (String NPC name); empty for an unknown or nil
+      #   town or a town with no repairer
+      #
+      # @example
+      #   DRCT.town_repairers('Therenborough')
+      #   #=> [{'id'=>12218, 'name'=>'Dagul'}, {'id'=>12209, 'name'=>'Kamze'}]
+      #
+      # @see .town_repairer
+      def town_repairers(town)
+        towns = get_data('town')
+        repairers_in(towns && town && towns[town])
+      end
+
+      # The repairer to use in a town: the first +preferred+ name that is a
+      # repairer there, else the town's default (the first of
+      # {.town_repairers}, where the base-town.yaml data shapes are described).
+      #
+      # +preferred+ is a +town_repairer+ setting: one name or a list of names,
+      # matched ignoring case and surrounding spaces. Names of repairers in
+      # other towns are passed over silently, so one list can serve several
+      # towns. A name that is no repairer in any town is reported on every
+      # call, even when a later name matched. Anything other than a name or a
+      # list of names (a per-town Hash, a number) is reported once per call
+      # and the default used. No message for an unknown or nil town, or a town
+      # with no repairer: the caller decides what to do instead.
+      #
+      # @param town [String, nil] town name exactly as base-town.yaml keys it;
+      #   pass {DRC.get_town_name} output
+      # @param preferred [String, Array<String>, nil] the +town_repairer+
+      #   setting; nil, blank or an empty list uses the town's default
+      # @return [Hash{String => Object}, nil] a new hash, +'id'+ (Integer room
+      #   id) and +'name'+ (String NPC name); nil when the town has no repairer
+      #   or is unknown
+      #
+      # @example
+      #   DRCT.town_repairer('Crossing')                           #=> {'id'=>19093, 'name'=>'Catrox'}
+      #   DRCT.town_repairer('Therenborough', preferred: 'kamze')  #=> {'id'=>12209, 'name'=>'Kamze'}
+      #   DRCT.town_repairer(@town, preferred: @settings.town_repairer)
+      #
+      # @see .town_repairers
+      def town_repairer(town, preferred: nil)
+        candidates = town_repairers(town)
+        return nil if candidates.empty?
+
+        default = candidates.first
+        names = repairer_names(preferred)
+        unless names
+          Lich::Messaging.msg('bold', "DRCT: town_repairer takes a name or a list of names; using #{default['name']} in #{town}.")
+          return default
+        end
+        return default if names.empty?
+
+        chosen = names.lazy.filter_map { |name| candidates.find { |entry| entry['name'].casecmp?(name) } }.first || default
+        unknown = unknown_repairer_names(names)
+        unless unknown.empty?
+          listed = unknown.size == 1 ? unknown.first : "#{unknown[0..-2].join(', ')} and #{unknown.last}"
+          verb = unknown.size == 1 ? 'is no repairer' : 'are no repairers'
+          Lich::Messaging.msg('bold', "DRCT: town_repairer #{listed} #{verb} in base-town.yaml; using #{chosen['name']} in #{town}.")
+        end
+        chosen
+      end
+
+      # A town's repairers from its base-town.yaml entry, as described at
+      # {.town_repairers}.
+      #
+      # @param data [Hash, nil] one town's base-town.yaml entry
+      # @return [Array<Hash{String => Object}>] new +'id'+ / +'name'+ hashes
+      # @api private
+      def repairers_in(data)
+        return [] unless data.is_a?(Hash)
+
+        list = data['repairers']
+        list = [list] if list.is_a?(Hash)
+        list = [data['metal_repair'], data['leather_repair']] unless list.is_a?(Array) && !list.empty?
+        list.select { |entry| entry.is_a?(Hash) && entry['id'] && entry['name'].is_a?(String) }
+            .uniq { |entry| [entry['id'], entry['name']] }
+            .map { |entry| entry.slice('id', 'name') }
+      end
+
+      # The names in a +town_repairer+ setting, stripped, blanks dropped,
+      # each once (ignoring case).
+      #
+      # @param preferred [Object] the setting as given
+      # @return [Array<String>, nil] nil when the setting is not nil, a String
+      #   or a list of Strings
+      # @api private
+      def repairer_names(preferred)
+        list = preferred.is_a?(Array) ? preferred.flatten : [preferred]
+        return nil unless list.all? { |name| name.nil? || name.is_a?(String) }
+
+        list.compact.map(&:strip).reject(&:empty?).uniq(&:downcase)
+      end
+
+      # The names that match no repairer in any town of base-town.yaml.
+      #
+      # @param names [Array<String>] names from {.repairer_names}
+      # @return [Array<String>] the unmatched names, in the order given
+      # @api private
+      def unknown_repairer_names(names)
+        known = get_data('town').to_h.each_value.flat_map { |data| repairers_in(data) }.map { |entry| entry['name'].downcase }
+        names.reject { |name| known.include?(name.downcase) }
+      end
+
+      private_class_method :repairers_in, :repairer_names, :unknown_repairer_names
     end
   end
 end

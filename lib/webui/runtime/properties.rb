@@ -42,10 +42,12 @@ module Lich
       # @param property [Symbol, String] requested contract property
       # @param value [Object] proposed property value
       # @param viewer [String, #viewer_id, nil] explicit viewer or callback identity resolver
+      # @param refresh [Boolean] schedule a render now; false when the caller has
+      #   already queued one, as the compatibility adapter does after its callbacks
       # @return [nil]
       # @raise [SensitiveReadError] for sensitive or ephemeral fields
       # @raise [UnknownPropertyError] for an unknown property
-      def write(page, cid, property, value, viewer: nil)
+      def write(page, cid, property, value, viewer: nil, refresh: true)
         component = page_component(page, cid)
         name = component_property(component, property)
         scope = property_scope(component, name)
@@ -65,7 +67,7 @@ module Lich
         else
           page.write_shared_value(component.cid, name, validated)
         end
-        schedule_refresh(page)
+        schedule_refresh(page) if refresh
         nil
       rescue KeyError
         raise UnknownPropertyError.new(

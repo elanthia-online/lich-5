@@ -7,8 +7,11 @@ module Lich
   module WebUI
     # Machine-readable authority for the shared host/browser component contract.
     module Contract
-      VERSION = '2.53.0'
+      VERSION = '2.54.0'
       MAJOR_VERSION = 2
+      # From this minor, a browser retries a stale-generation refusal against the
+      # tree it already holds; older browsers wait for the server to resend it.
+      REFUSAL_REPLAY_MINOR = 54
 
       # Serialized UTF-8 JSON budgets. A maximum-length field can require six
       # bytes per character when escaped; the envelope has separate headroom.
@@ -197,6 +200,15 @@ module Lich
         raise VersionError, "unsupported contract major #{major}; server requires #{MAJOR_VERSION}" unless major == MAJOR_VERSION
 
         VERSION
+      end
+
+      # Reports whether a browser of this contract version retries a stale-generation
+      # refusal by itself, so the server need not send the page again with it.
+      # @param client_version [String, nil] version the browser sent with attach
+      # @return [Boolean]
+      def replays_at_refusal?(client_version)
+        match = /\A(\d+)\.(\d+)(?:\.|\z)/.match(client_version.to_s)
+        !match.nil? && Integer(match[1], 10) == MAJOR_VERSION && Integer(match[2], 10) >= REFUSAL_REPLAY_MINOR
       end
 
       # Recursively freezes schema hashes, arrays, keys, and leaf values.

@@ -48,10 +48,11 @@ module Lich
       # @api private
       def flush!
         roots = @mutex.synchronize do
-          selected = @dirty_roots.keys.filter_map do |candidate|
+          selected = (@dirty_roots.keys + @value_roots.keys).filter_map do |candidate|
             root_for(candidate) if handle_for(candidate)
           end.uniq(&:object_id)
           @dirty_roots.clear
+          @value_roots.clear
           selected
         end
         failure = nil
@@ -150,12 +151,14 @@ module Lich
 
       # Coalesces adapter publication work through the core runtime for a page root.
       # @param root [Node] root whose next publication is coalesced
+      # @param values_only [Boolean] only a viewer value changed; the root
+      #   publishes, but tabs/select writes are not staged behind it
       # @return [void]
       # @api private
-      def dirty!(root)
+      def dirty!(root, values_only: false)
         return unless root.type == :page
 
-        @dirty_roots[root] = true
+        (values_only ? @value_roots : @dirty_roots)[root] = true
         return if @publication_pending
 
         @publication_pending = true

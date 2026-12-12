@@ -115,19 +115,41 @@ module Lich
         withdrawals.all? { |amount| withdraw_exact_amount?(amount, settings, hometown) }
       end
 
+      # Withdraws one amount of coins, from the bankbot or from the bank.
+      #
+      # The bankbot (dr-scripts bankbot.lic) is used only when it is enabled,
+      # the requested town is the character's hometown (where the bot is kept)
+      # and the bot is in its room. Otherwise the coins come from the bank of
+      # the requested town, as {.get_money_from_bank} does.
+      #
+      # @param amount_as_string [String] amount and denomination, e.g. "5 gold"
+      # @param settings [OpenStruct] character settings (hometown, bankbot_*)
+      # @param hometown [String, nil] town to withdraw in; nil means settings.hometown
+      # @return [Boolean] true when the coins were handed over; false when the
+      #   bank refused, the bot refused the whisper, or a reply timed out
+      #
+      # @example
+      #   DRCM.withdraw_exact_amount?('5 silver', settings)
+      #   DRCM.withdraw_exact_amount?('12 platinum', settings, 'Riverhaven')
+      #
+      # @note A bot withdrawal counts only when "Your current balance is"
+      #   arrives after ACCEPT TIP. That is the text bankbot.lic whispers after
+      #   every withdrawal; how the game shows the whisper is unverified.
       def withdraw_exact_amount?(amount_as_string, settings, hometown = nil)
         hometown = settings.hometown if hometown.nil?
 
-        if settings.bankbot_enabled
+        if settings.bankbot_enabled && hometown == settings.hometown
           DRCT.walk_to(settings.bankbot_room_id)
           DRC.release_invisibility
           if DRRoom.pcs.include?(settings.bankbot_name)
             amount_convert, type = amount_as_string.split
             amount = convert_to_copper(amount_convert, type)
-            currency = hometown_currency(settings.hometown)
+            currency = hometown_currency(hometown)
             case DRC.bput("whisper #{settings.bankbot_name} withdraw #{amount} #{currency}", 'offers you', 'Whisper what to who?')
             when 'offers you'
-              DRC.bput('accept tip', 'Your current balance is')
+              DRC.bput('accept tip', 'Your current balance is').casecmp?('Your current balance is')
+            else
+              false
             end
           else
             get_money_from_bank(amount_as_string, settings, hometown)
@@ -169,6 +191,23 @@ module Lich
         DRC.bput('wealth', /\(\d+ copper #{currency}\)/i, /Wealth:/i).scan(/\d+/).first.to_i
       end
 
+      # Deposits all coins at a town's bank and reads the balance back.
+      #
+      # In the character's hometown, keep_copper is withdrawn again at the same
+      # teller (never from the bankbot), before CHECK BALANCE. A failed or
+      # timed-out keep_copper withdrawal prints one bold DRCM line naming the
+      # coins that did not come back; the rest are still withdrawn.
+      #
+      # @param keep_copper [Integer] copper to keep on hand after the deposit
+      #   (withdrawn only in settings.hometown)
+      # @param settings [OpenStruct] character settings (skip_bank, hometown)
+      # @param hometown [String, nil] town whose bank to use; nil means settings.hometown
+      # @return [Array(Integer, String), Array(nil, nil), nil] the bank balance in
+      #   copper and its currency name (e.g. [5000, "Kronars"]); [nil, nil] when the
+      #   balance reply is not recognised; nil when skip_bank is set or there is no teller
+      #
+      # @example
+      #   balance, currency = DRCM.deposit_coins(500, settings)
       def deposit_coins(keep_copper, settings, hometown = nil)
         return if settings.skip_bank
 
@@ -184,7 +223,12 @@ module Lich
           Lich::Messaging.msg('bold', "DRCM: No teller found at this location. Cannot deposit coins.")
           return
         end
-        minimize_coins(keep_copper).each { |amount| withdraw_exact_amount?(amount, settings) } if settings.hometown == hometown
+        if settings.hometown == hometown
+          not_withdrawn = minimize_coins(keep_copper).reject { |amount| get_money_from_bank(amount, settings, hometown) }
+          unless not_withdrawn.empty?
+            Lich::Messaging.msg('bold', "DRCM: Could not withdraw #{not_withdrawn.join(', ')} of the #{keep_copper} copper to keep at the #{hometown} bank.")
+          end
+        end
         balance_result = DRC.bput('check balance',
                                   /current balance is .*? (?:Kronars?|Dokoras?|Lirums?)\."$/,
                                   /If you would like to open one, you need only deposit a few (?:Kronars?|Dokoras?|Lirums?)\."$/,

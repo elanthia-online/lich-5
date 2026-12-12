@@ -615,11 +615,129 @@ module Lich
         CustomSubstitutions.apply_regexes(item.sub(FLAVOR_TEXT_PATTERN, ''), custom_patterns)
       end
 
-      # Items class. Name is the noun of the object. Leather/metal boolean. Is the item worn (defaults to true). Does it hinder lockpicking? (false)
-      # Item.new(name:'gloves', leather:true, worn:true, hinders_locks:true, adjective:'ring', bound:true)
+      # A piece of gear: one entry of the player's +gear:+ settings (built by
+      # {EquipmentManager#items}) or an item parsed from held-item text by
+      # {.from_text}.
+      #
+      # Each attribute mirrors a +gear:+ setting and tells {EquipmentManager}
+      # where the item lives and how to get it out and put it back (worn, tied,
+      # wielded/sheathed, in a container, or stowed), plus a few flags scripts
+      # read directly (+hinders_lockpicking+, +lodges+, +bound+, +skip_repair+).
+      #
+      # @example A worn shield
+      #   DRC::Item.new(name: 'shield', adjective: 'target', worn: true)
+      # @example A tool kept tied to a belt
+      #   DRC::Item.new(name: 'hammer', adjective: 'ball-peen', tie_to: "forger's belt")
+      # @example Parsed from the text of a held item
+      #   DRC::Item.from_text('small.rucksack').short_name #=> "small.rucksack"
       class Item
-        attr_reader :name, :leather, :worn, :hinders_lockpicking, :container, :swappable, :tie_to, :adjective, :bound, :wield, :transforms_to, :transform_verb, :transform_text, :lodges, :skip_repair, :ranged, :needs_unloading
+        # @return [String, nil] the item's noun, e.g. "sword"
+        attr_reader :name
 
+        # Whether the +gear:+ entry was marked +is_leather+.
+        #
+        # @deprecated Nothing needs the leather/metal split any more: every
+        #   repairer now repairs every item (dr-scripts crossing-repair.lic,
+        #   repair_prep: "Updates to DR now allow all items to be repaired at
+        #   any repairer"). Kept, together with the +leather:+ keyword of
+        #   {#initialize}, so scripts that still read it keep working; it will
+        #   be removed in a later release once dr-scripts no longer reads it.
+        # @return [Boolean, nil] the +is_leather+ value given to {#initialize}
+        attr_reader :leather
+
+        # @return [Boolean, nil] true when the item is worn when not in use
+        #   (gear +is_worn+)
+        attr_reader :worn
+
+        # @return [Boolean, nil] true when the item must come off before
+        #   picking locks (gear +hinders_lockpicking+)
+        attr_reader :hinders_lockpicking
+
+        # @return [String, nil] the container the item is put in and taken
+        #   from when not in use (gear +container+)
+        attr_reader :container
+
+        # @return [Boolean, nil] true when the weapon can be swapped between weapon
+        #   skills (gear +swappable+)
+        attr_reader :swappable
+
+        # @return [String, nil] what the item is tied to when not in use
+        #   (gear +tie_to+)
+        attr_reader :tie_to
+
+        # @return [String, nil] the adjective that tells the item apart from
+        #   others with the same noun, e.g. "steel"
+        attr_reader :adjective
+
+        # @return [Boolean, nil] true when the weapon is bound, so it can be called
+        #   back with INVOKE (gear +bound+)
+        attr_reader :bound
+
+        # @return [Boolean, nil] true when the weapon is wielded from and sheathed
+        #   into a sheath (gear +wield+)
+        attr_reader :wield
+
+        # @return [String, nil] the description of the +gear:+ entry this item
+        #   turns into with {#transform_verb} (gear +transforms_to+)
+        attr_reader :transforms_to
+
+        # @return [String, nil] the verb that turns the item into
+        #   {#transforms_to} (gear +transform_verb+)
+        attr_reader :transform_verb
+
+        # @return [String, nil] the game reply that confirms the transform
+        #   worked (gear +transform_text+)
+        attr_reader :transform_text
+
+        # @return [Boolean] true when a thrown weapon lodges in its target;
+        #   defaults to true (gear +lodges+)
+        attr_reader :lodges
+
+        # @return [Boolean, nil] true when repair scripts should leave the item
+        #   alone (gear +skip_repair+)
+        attr_reader :skip_repair
+
+        # @return [Boolean] true when the item is a ranged weapon; detected from
+        #   {#name} unless given (gear +ranged+)
+        attr_reader :ranged
+
+        # @return [Boolean] true when the weapon must be unloaded before it is
+        #   put away; defaults to {#ranged} (gear +needs_unloading+)
+        attr_reader :needs_unloading
+
+        # Builds an item. Every keyword is optional; {EquipmentManager#items}
+        # passes the matching +gear:+ setting for each one, so most arrive as
+        # nil when the player leaves them out.
+        #
+        # @param name [String, nil] the item's noun
+        # @param leather [Boolean, nil] deprecated: the gear +is_leather+ value,
+        #   stored and returned by {#leather} but used by nothing in Lich.
+        #   Still accepted so existing callers keep working; it will be removed
+        #   in a later release together with {#leather}.
+        # @param worn [Boolean, nil] the item is worn when not in use
+        # @param hinders_locks [Boolean, nil] the item must come off before
+        #   picking locks; read back as {#hinders_lockpicking}
+        # @param container [String, nil] container the item is kept in
+        # @param swappable [Boolean, nil] the weapon can be swapped between
+        #   weapon skills
+        # @param tie_to [String, nil] what the item is tied to
+        # @param adjective [String, nil] adjective that tells the item apart
+        # @param bound [Boolean, nil] the weapon can be called back with INVOKE
+        # @param wield [Boolean, nil] the weapon is wielded from a sheath
+        # @param transforms_to [String, nil] description of the gear entry this
+        #   item turns into
+        # @param transform_text [String, nil] game reply confirming the transform
+        # @param transform_verb [String, nil] verb that performs the transform
+        # @param lodges [Boolean, nil] a thrown weapon lodges; nil means true
+        # @param skip_repair [Boolean, nil] repair scripts leave the item alone
+        # @param ranged [Boolean, nil] the item is a ranged weapon; nil detects
+        #   it from +name+ with {#ranged_weapon?}
+        # @param needs_unloading [Boolean, nil] the weapon must be unloaded
+        #   before it is put away; nil means the same as {#ranged}
+        # @example
+        #   item = DRC::Item.new(name: 'crossbow')
+        #   item.ranged          #=> true
+        #   item.needs_unloading #=> true
         def initialize(name: nil, leather: nil, worn: false, hinders_locks: nil, container: nil, swappable: false, tie_to: nil, adjective: nil, bound: false, wield: false, transforms_to: nil, transform_text: nil, transform_verb: nil, lodges: true, skip_repair: false, ranged: nil, needs_unloading: nil)
           @name = name
           @leather = leather
@@ -640,14 +758,35 @@ module Lich
           @needs_unloading = needs_unloading.nil? ? @ranged : needs_unloading
         end
 
+        # The +adjective.noun+ form the game accepts in commands such as
+        # +get my steel.sword+.
+        #
+        # @return [String, nil] "adjective.name", or just {#name} when there is
+        #   no adjective
+        # @example
+        #   DRC::Item.new(name: 'sword', adjective: 'steel').short_name #=> "steel.sword"
         def short_name
           @adjective ? "#{@adjective}.#{@name}" : @name
         end
 
+        # A case-insensitive pattern that matches this item in game text: the
+        # adjective, then anything, then the noun, each starting at a word
+        # boundary.
+        #
+        # @return [Regexp] the pattern
+        # @example
+        #   DRC::Item.new(name: 'sword', adjective: 'steel').short_regex.match?('a steel bastard sword') #=> true
         def short_regex
           @adjective ? /\b#{@adjective}.*\b#{@name}/i : /\b#{@name}/i
         end
 
+        # Whether a noun is a ranged weapon: a common bow, crossbow, sling or
+        # blowgun noun ({COMMON_RANGED_WEAPONS_PATTERN}) or a racial name for
+        # one ({RACIAL_RANGED_WEAPONS_PATTERN}).
+        #
+        # @param noun [String, nil] the weapon noun
+        # @return [Boolean] true for a ranged weapon noun, false otherwise or
+        #   for nil
         def ranged_weapon?(noun)
           return false if noun.nil?
 
@@ -657,8 +796,20 @@ module Lich
           false
         end
 
-        # Convenience method to parse the text of an item as shown when in your hands, with or without an adjective,
-        # into an Item class instance. Originally designed to support DRCI and equipmanager methods.
+        # Parses the text of an item as shown when in your hands, with or
+        # without an adjective, into an Item. Originally designed to support
+        # DRCI and EquipmentManager methods.
+        #
+        # The first word becomes the adjective and the last the noun; any
+        # words between are dropped. The first "." is read as a space, so
+        # "small.rucksack" parses like "small rucksack".
+        #
+        # @param text [String, nil] the item text, e.g. "steel sword"
+        # @return [Item, nil] the parsed item, or nil when +text+ is nil, empty
+        #   or only whitespace
+        # @example
+        #   DRC::Item.from_text('steel sword').short_name #=> "steel.sword"
+        #   DRC::Item.from_text('sword').short_name       #=> "sword"
         def self.from_text(text)
           return nil if text.nil? || text.to_s.strip.empty?
 

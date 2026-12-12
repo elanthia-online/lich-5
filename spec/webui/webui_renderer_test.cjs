@@ -1000,6 +1000,42 @@ for (const type of ['checkbox', 'toggle']) {
   }
 }
 
+for (const type of ['checkbox', 'toggle']) {
+  test(`a sent ${type} survives a redraw built before the server applied it, then shows the acknowledged state`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'echo' }] });
+    // input_requests names the newest change the server applied, as a real render does.
+    const render = (generation, checked, request = 0) => receive({ type: 'render', page: 'echo', generation,
+      input_requests: { choice: request }, bindings: { choice: ['change'], close: ['activate'] }, submissions: { close: ['choice'] },
+      tree: { type: 'page', cid: 'root', props: {}, children: [
+        { type, cid: 'choice', props: { label: 'Echo', checked, ...(type === 'toggle' ? { appearance: 'button' } : {}) } },
+        { type: 'button', cid: 'close', props: { label: 'Close' } }
+      ] } });
+    const control = () => dom.window.document.querySelector(type === 'checkbox' ? 'input' : '.webui-toggle');
+    const checked = () => type === 'checkbox' ? control().checked : control().getAttribute('aria-pressed') === 'true';
+    const close = () => { dom.window.document.querySelector('button[data-cid="close"]').click(); return sent.at(-1); };
+    render(1, true);
+    control().click();
+    const first = sent.at(-1);
+    assert.equal(first.payload.value, false);
+    // go2: an earlier field's callback rendered before this change was applied.
+    render(2, true);
+    assert.equal(checked(), false, 'a render that does not acknowledge the change must not revert it');
+    assert.deepEqual(close().submission, [false], 'Close submits the state the user chose');
+    render(3, false, first.request);
+    assert.equal(checked(), false);
+    // Once acknowledged, the server owns the value again: a later reset wins.
+    render(4, true, first.request);
+    assert.equal(checked(), true, 'an acknowledged change no longer overrides server values');
+    control().click();
+    const second = sent.at(-1);
+    render(5, true, first.request);
+    assert.equal(checked(), false, 'the newest unacknowledged change decides');
+    render(6, true, second.request);
+    assert.equal(checked(), true, 'a callback reset acknowledged with the change wins');
+  });
+}
+
 test('a stale submission retry retains its snapshot without reviving an old displayed combo value', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'replay' }] });
@@ -1027,7 +1063,7 @@ test('a stale submission retry retains its snapshot without reviving an old disp
   assert.equal(dom.window.document.querySelector('select').value, 'plate');
 });
 
-test('a stale refusal replays only its identified click once, across unrelated renders', t => {
+test('a stale refusal replays only its identified click, across unrelated renders, up to the replay limit', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'actions' }] });
   const render = generation => ({ type: 'render', page: 'actions', generation,
@@ -1046,9 +1082,517 @@ test('a stale refusal replays only its identified click once, across unrelated r
   assert.equal(sent.filter(message => message.event === 'activate').length, 3);
   const retry = sent.at(-1);
   assert.notEqual(retry.request, second.request);
-  receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: retry.request });
-  receive(render(4));
-  assert.equal(sent.filter(message => message.event === 'activate').length, 3);
+  // Each further refusal replays the click against the next tree, up to five
+  // replays; the refusal after the fifth gives up and tells the user.
+  let latest = retry;
+  for (let generation = 4; generation <= 7; generation += 1) {
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: latest.request });
+    receive(render(generation));
+    latest = sent.at(-1);
+    assert.equal(latest.generation, generation);
+  }
+  assert.equal(sent.filter(message => message.event === 'activate').length, 7);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: latest.request });
+  receive(render(8));
+  assert.equal(sent.filter(message => message.event === 'activate').length, 7);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 1);
+});
+
+test('a click survives two renders landing back to back while it is in flight', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'actions' }] });
+  const render = generation => ({ type: 'render', page: 'actions', generation,
+    bindings: { save: ['activate'] }, submissions: { save: ['name'] },
+    tree: { type: 'page', cid: 'root', props: { title: 'Actions' }, children: [
+      { type: 'text_input', cid: 'name', props: { value: 'browser-profile' } },
+      { type: 'button', cid: 'save', props: { label: 'Save' }, children: [] }
+    ] } });
+  receive(render(19));
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  // Wire order from the failing CI run: render, refusal, the refusal's render,
+  // the replay; then the same again for the replay.
+  receive(render(20));
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: click.request });
+  receive(render(20));
+  const replay = sent.at(-1);
+  assert.equal(replay.generation, 20);
+  receive(render(21));
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: 'save', event: 'activate', request: replay.request });
+  receive(render(21));
+  const second = sent.at(-1);
+  assert.equal(second.event, 'activate');
+  assert.equal(second.generation, 21);
+  assert.notEqual(second.request, replay.request);
+  assert.deepEqual(second.submission, ['browser-profile']);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+});
+
+for (const inserted of [false, true]) {
+  test(`a stale click is retried on the button the user clicked ${inserted ? 'at its new ID when a sibling inserted before it moved it' : 'when its unkeyed button keeps its place'}`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'actions' }] });
+    // Unkeyed components take positional IDs: a status line inserted above
+    // Delete and Save moves Save's old ID to Delete.
+    const buttons = shifted => (shifted ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat(
+      ['Delete', 'Save'].map((label, index) => ({ type: 'button', cid: `root/button:${index + (shifted ? 1 : 0)}`, props: { label }, children: [] })));
+    const render = (generation, shifted) => receive({ type: 'render', page: 'actions', generation,
+      bindings: { 'root/button:0': ['activate'], 'root/button:1': ['activate'], 'root/button:2': ['activate'] },
+      tree: { type: 'page', cid: 'root', props: { title: 'Actions' }, children: buttons(shifted) } });
+    render(1, false);
+    dom.window.document.querySelectorAll('button')[1].click();
+    const click = sent.at(-1);
+    assert.equal(click.cid, 'root/button:1');
+    render(2, inserted);
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'actions', cid: click.cid, event: 'activate', request: click.request });
+    render(2, inserted);
+    const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+    assert.equal(retries.length, 1);
+    assert.equal(retries[0].cid, inserted ? 'root/button:2' : 'root/button:1', 'Save keeps the click; Delete, which took its ID, never gets it');
+    assert.equal(retries[0].generation, 2);
+    assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+  });
+}
+
+for (const labelled of [false, true]) {
+  test(`a stale click on a removed row is not retried on the next row, and the user is told (${labelled ? 'text and Remove' : 'bare Remove'} per row)`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'rows' }] });
+    // Removing the clicked row itself slides the next row's identical Remove into its ID.
+    const rows = names => names.flatMap(name => labelled ? [{ type: 'text', props: { content: name } }, { type: 'button', props: { label: 'Remove' } }] :
+      [{ type: 'button', props: { label: 'Remove' } }]).map((component, index) => ({ ...component, cid: `root/${component.type}:${index}`, children: [] }));
+    const render = (generation, names) => receive({ type: 'render', page: 'rows', generation,
+      bindings: Object.fromEntries([0, 1, 2, 3].map(index => [`root/button:${index}`, ['activate']])),
+      tree: { type: 'page', cid: 'root', props: { title: 'Rows' }, children: rows(names) } });
+    render(1, ['A', 'B']);
+    dom.window.document.querySelectorAll('button')[0].click();
+    const click = sent.at(-1);
+    render(2, ['B']);
+    assert.equal(dom.window.document.querySelector(`button[data-cid="${click.cid}"]`)?.textContent, 'Remove', "B's Remove now holds the clicked ID");
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'rows', cid: click.cid, event: 'activate', request: click.request });
+    render(2, ['B']);
+    assert.deepEqual(sent.filter(message => message.event === 'activate' && message.request !== click.request), []);
+    assert.equal(dom.window.document.querySelectorAll('.notification').length, 1, 'the dropped click is reported, not silently lost');
+  });
+}
+
+test('a stale click on a keyed button relabelled since, as Start becoming Stop, is not retried', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'run' }] });
+  const render = (generation, label) => receive({ type: 'render', page: 'run', generation, bindings: { 'root/run': ['activate'] },
+    tree: { type: 'page', cid: 'root', props: {}, children: [{ type: 'button', cid: 'root/run', props: { key: 'run', label }, children: [] }] } });
+  render(1, 'Start');
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  render(2, 'Stop');
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'run', cid: click.cid, event: 'activate', request: click.request });
+  render(2, 'Stop');
+  assert.deepEqual(sent.filter(message => message.event === 'activate' && message.request !== click.request), []);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 1);
+});
+
+test('a stale click on one of two rows that look the same is retried when nothing around it changed', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'ropes' }] });
+  const render = generation => receive({ type: 'render', page: 'ropes', generation,
+    bindings: { 'root/button:1': ['activate'], 'root/button:3': ['activate'] },
+    tree: { type: 'page', cid: 'root', props: { title: 'Ropes' }, children: [0, 1].flatMap(row => [
+      { type: 'text', cid: `root/text:${row * 2}`, props: { content: 'rope' } },
+      { type: 'button', cid: `root/button:${row * 2 + 1}`, props: { label: 'Remove' }, children: [] }
+    ]) } });
+  render(1);
+  dom.window.document.querySelectorAll('button')[0].click();
+  const click = sent.at(-1);
+  render(2);
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'ropes', cid: click.cid, event: 'activate', request: click.request });
+  render(2);
+  const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+  assert.deepEqual(retries.map(message => message.cid), ['root/button:1'], 'the first rope keeps the click');
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+});
+
+// A Delete shown only on the selected row is the only Delete in every render,
+// so it says nothing about its row: neither a moved selection nor a double
+// press may retry it on another row.
+for (const nested of [false, true]) {
+  for (const [change, laterNames, laterSelected] of [['the selection moves to the next row', ['A', 'B', 'C'], 'B'],
+    ['a double press deletes the row and selects the next', ['B', 'C'], 'B']]) {
+    test(`a stale click on a Delete shown on the selected row only is not retried when ${change} (${nested ? 'in a row' : 'flat'})`, t => {
+      const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+      receive({ type: 'hello', pages: [{ address: 'selected' }] });
+      const rows = (names, selected) => {
+        const children = [];
+        names.forEach(name => {
+          const parts = [{ type: 'text', props: { content: name } }].concat(name === selected ? [{ type: 'button', props: { label: 'Delete' } }] : []);
+          if (!nested) parts.forEach(part => children.push({ ...part, cid: `root/${part.type}:${children.length}`, children: [] }));
+          else {
+            const cid = `root/stack:${children.length}`;
+            children.push({ type: 'stack', cid, props: {}, children: parts.map((part, index) => ({ ...part, cid: `${cid}/${part.type}:${index}`, children: [] })) });
+          }
+        });
+        return children;
+      };
+      const bindings = tree => Object.fromEntries(JSON.stringify(tree).match(/root[^"]*button:\d+/g).map(cid => [cid, ['activate']]));
+      const render = (generation, names, selected) => {
+        const children = rows(names, selected);
+        receive({ type: 'render', page: 'selected', generation, bindings: bindings(children), tree: { type: 'page', cid: 'root', props: {}, children } });
+      };
+      render(1, ['A', 'B', 'C'], 'A');
+      dom.window.document.querySelector('button').click();
+      const click = sent.at(-1);
+      render(2, laterNames, laterSelected);
+      receive({ type: 'refusal', reason: 'stale_generation', page: 'selected', cid: click.cid, event: 'activate', request: click.request });
+      render(2, laterNames, laterSelected);
+      assert.deepEqual(sent.filter(message => message.event === 'activate' && message.request !== click.request), [], "B's Delete never gets A's click");
+      assert.equal(dom.window.document.querySelectorAll('.notification').length, 1, 'the dropped click is reported');
+    });
+  }
+}
+
+for (const keyed of [false, true]) {
+  test(`a quick second click in a list is retried on its row after the first click removed the row before it (${keyed ? 'keyed' : 'unkeyed'} rows)`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'quick' }] });
+    const rows = names => names.map((name, index) => {
+      const cid = keyed ? `root/stack:${name}` : `root/stack:${index}`;
+      return { type: 'stack', cid, props: keyed ? { key: name } : {}, children: [
+        { type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] },
+        { type: 'button', cid: `${cid}/button:1`, props: { label: 'Delete' }, children: [] }
+      ] };
+    });
+    const render = (generation, names) => {
+      const children = rows(names);
+      receive({ type: 'render', page: 'quick', generation, bindings: Object.fromEntries(children.map(row => [row.children[1].cid, ['activate']])),
+        tree: { type: 'page', cid: 'root', props: {}, children } });
+    };
+    render(1, ['A', 'B', 'C']);
+    dom.window.document.querySelectorAll('button')[1].click();
+    const click = sent.at(-1);
+    render(2, ['B', 'C']);
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'quick', cid: click.cid, event: 'activate', request: click.request });
+    render(2, ['B', 'C']);
+    const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+    assert.deepEqual(retries.map(message => message.cid), [keyed ? 'root/stack:B/button:1' : 'root/stack:0/button:1']);
+    assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+  });
+}
+
+for (const [change, laterNames, keyed, expected] of [['a keyed list swaps', ['b', 'a'], true, 'root/stack:a/button:1'],
+  ['a keyed list rotates', ['b', 'c', 'a'], true, 'root/stack:a/button:1'], ['its unkeyed row moved and another took its place', ['X', 'b', 'c', 'a'], false, null]]) {
+  test(`a stale click ${expected ? 'is retried on its row' : 'is not retried'} when ${change}`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    receive({ type: 'hello', pages: [{ address: 'order' }] });
+    const rows = names => names.map((name, index) => {
+      const cid = keyed ? `root/stack:${name}` : `root/stack:${index}`;
+      return { type: 'stack', cid, props: keyed ? { key: name } : {}, children: [
+        { type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] },
+        { type: 'button', cid: `${cid}/button:1`, props: { label: 'Delete' }, children: [] }
+      ] };
+    });
+    const render = (generation, names) => {
+      const children = rows(names);
+      receive({ type: 'render', page: 'order', generation, bindings: Object.fromEntries(children.map(row => [row.children[1].cid, ['activate']])),
+        tree: { type: 'page', cid: 'root', props: {}, children } });
+    };
+    const first = keyed ? ['a', 'b', 'c'].slice(0, laterNames.length) : ['a', 'b', 'c'];
+    render(1, first);
+    dom.window.document.querySelectorAll('button')[0].click();
+    const click = sent.at(-1);
+    render(2, laterNames);
+    receive({ type: 'refusal', reason: 'stale_generation', page: 'order', cid: click.cid, event: 'activate', request: click.request });
+    render(2, laterNames);
+    const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+    assert.deepEqual(retries.map(message => message.cid), expected ? [expected] : []);
+    assert.equal(dom.window.document.querySelectorAll('.notification').length, expected ? 0 : 1);
+  });
+}
+
+test('a stale click is not retried when its panel is replaced while a status line appears', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'panel' }] });
+  const render = (generation, saved, name) => {
+    const cid = `root/stack:${saved ? 1 : 0}`;
+    receive({ type: 'render', page: 'panel', generation, bindings: { [`${cid}/button:1`]: ['activate'] },
+      tree: { type: 'page', cid: 'root', props: {}, children: (saved ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' }, children: [] }] : []).concat([
+        { type: 'stack', cid, props: {}, children: [
+          { type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] },
+          { type: 'button', cid: `${cid}/button:1`, props: { label: 'Delete' }, children: [] }
+        ] }]) } });
+  };
+  render(1, false, 'A');
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  render(2, true, 'X');
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'panel', cid: click.cid, event: 'activate', request: click.request });
+  render(2, true, 'X');
+  assert.deepEqual(sent.filter(message => message.event === 'activate' && message.request !== click.request), [], "X's Delete never gets A's click");
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 1);
+});
+
+// A held tick follows strictly and held text plainly, between the same two
+// trees. Whichever control the redraw visits first must not decide the other's
+// answer, so both DOM orders are checked.
+for (const fieldFirst of [false, true]) {
+  test(`a held tick and held text in a replaced panel each keep their own lookup (${fieldFirst ? 'field' : 'checkbox'} first)`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    const { document, Event } = dom.window;
+    receive({ type: 'hello', pages: [{ address: 'panel' }] });
+    const render = (generation, saved, name) => {
+      const cid = `root/stack:${saved ? 1 : 0}`;
+      const controls = [{ type: 'checkbox', props: { label: 'Done', checked: false } }, { type: 'text_input', props: { value: '', change_mode: 'input' } }];
+      if (fieldFirst) controls.reverse();
+      const children = [{ type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] }]
+        .concat(controls.map((control, index) => ({ ...control, cid: `${cid}/${control.type}:${index + 1}`, children: [] })));
+      receive({ type: 'render', page: 'panel', generation, input_requests: {},
+        bindings: Object.fromEntries(children.slice(1).map(child => [child.cid, ['change']])),
+        tree: { type: 'page', cid: 'root', props: {}, children: (saved ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' }, children: [] }] : []).concat([
+          { type: 'stack', cid, props: {}, children }]) } });
+    };
+    const box = () => document.querySelector('input[type="checkbox"]');
+    const field = () => document.querySelector('input:not([type="checkbox"])');
+    render(1, false, 'A');
+    box().click();
+    field().value = 'note';
+    field().dispatchEvent(new Event('input'));
+    assert.deepEqual(sent.filter(message => message.event === 'change').map(message => message.cid).sort(),
+      ['root/stack:0/checkbox:' + (fieldFirst ? 2 : 1), 'root/stack:0/text_input:' + (fieldFirst ? 1 : 2)]);
+    // A status line appears and the panel's text changes, before either is applied.
+    render(2, true, 'X');
+    assert.equal(field().value, 'note', 'the unsent text follows its field');
+    assert.equal(box().checked, false, "the tick is not shown on X's Done");
+  });
+}
+
+test('a stale click is retried on its button when a disabled look-alike is appended after it', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'profile' }] });
+  const render = (generation, appended) => receive({ type: 'render', page: 'profile', generation,
+    bindings: { 'root/button:1': ['activate'], 'root/button:2': ['activate'] },
+    tree: { type: 'page', cid: 'root', props: {}, children: [
+      { type: 'text', cid: 'root/text:0', props: { content: 'Profile' } },
+      { type: 'button', cid: 'root/button:1', props: { label: 'Save' }, children: [] }
+    ].concat(appended ? [{ type: 'button', cid: 'root/button:2', props: { label: 'Save', disabled: true }, children: [] }] : []) } });
+  render(1, false);
+  dom.window.document.querySelector('button').click();
+  const click = sent.at(-1);
+  render(2, true);
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'profile', cid: click.cid, event: 'activate', request: click.request });
+  render(2, true);
+  const retries = sent.filter(message => message.event === 'activate' && message.request !== click.request);
+  assert.deepEqual(retries.map(message => message.cid), ['root/button:1']);
+  assert.equal(dom.window.document.querySelectorAll('.notification').length, 0);
+});
+
+test('a sent checkbox follows its control when a redraw moves its ID, and never ticks the control that took it', t => {
+  const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+  receive({ type: 'hello', pages: [{ address: 'boxes' }] });
+  // Unkeyed checkboxes A and B; the user ticks B, then a redraw built before the
+  // server applied it inserts a status line above them, so A takes B's old ID.
+  const render = (generation, shifted) => {
+    const offset = shifted ? 1 : 0;
+    const a = `root/checkbox:${offset}`, b = `root/checkbox:${offset + 1}`;
+    receive({ type: 'render', page: 'boxes', generation, input_requests: {},
+      bindings: { [a]: ['change'], [b]: ['change'], 'root/save': ['activate'] }, submissions: { 'root/save': [a, b] },
+      tree: { type: 'page', cid: 'root', props: {}, children: (shifted ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat([
+        { type: 'checkbox', cid: a, props: { label: 'A', checked: false } },
+        { type: 'checkbox', cid: b, props: { label: 'B', checked: false } },
+        { type: 'button', cid: 'root/save', props: { label: 'Save', key: 'save' } }
+      ]) } });
+  };
+  const boxes = () => [...dom.window.document.querySelectorAll('input[type="checkbox"]')].map(input => input.checked);
+  render(1, false);
+  dom.window.document.querySelectorAll('input[type="checkbox"]')[1].click();
+  const tick = sent.at(-1);
+  assert.equal(tick.cid, 'root/checkbox:1');
+  render(2, true);
+  assert.deepEqual(boxes(), [false, true], 'B keeps the tick at its new ID; A, which took its old ID, stays unticked');
+  receive({ type: 'refusal', reason: 'stale_generation', page: 'boxes', cid: tick.cid, event: 'change', request: tick.request });
+  render(2, true);
+  const retry = sent.filter(message => message.event === 'change').at(-1);
+  assert.notEqual(retry.request, tick.request);
+  assert.equal(retry.cid, 'root/checkbox:2', 'the retry goes to B');
+  assert.equal(retry.payload.value, true);
+  assert.deepEqual(boxes(), [false, true]);
+  dom.window.document.querySelector('button[data-cid="root/save"]').click();
+  assert.deepEqual(sent.at(-1).submission, [false, true], 'Save submits B ticked and A as the server has it');
+});
+
+test('unsent drafts, a password and keyboard focus follow their controls when a redraw moves their IDs', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'form' }] });
+  // A status line inserted above unkeyed fields moves every ID below it by one.
+  const render = (generation, shifted) => {
+    const offset = shifted ? 1 : 0;
+    receive({ type: 'render', page: 'form', generation,
+      bindings: { [`root/button:${offset + 3}`]: ['activate'], [`root/button:${offset + 4}`]: ['activate'] },
+      tree: { type: 'page', cid: 'root', props: {}, children: (shifted ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat([
+        { type: 'text_input', cid: `root/text_input:${offset}`, props: { label: 'Name', value: '' } },
+        { type: 'text_input', cid: `root/text_input:${offset + 1}`, props: { label: 'Town', value: '' } },
+        { type: 'password_input', cid: `root/password_input:${offset + 2}`, props: { label: 'Password' } },
+        { type: 'button', cid: `root/button:${offset + 3}`, props: { label: 'Delete' }, children: [] },
+        { type: 'button', cid: `root/button:${offset + 4}`, props: { label: 'Save' }, children: [] }
+      ]) } });
+  };
+  const fields = () => [...document.querySelectorAll('input')].map(input => input.value);
+  render(1, false);
+  document.querySelectorAll('input')[1].value = 'Leth';
+  document.querySelectorAll('input')[2].value = 'hunter2';
+  [...document.querySelectorAll('button')].find(button => button.textContent === 'Save').focus();
+  render(2, true);
+  assert.deepEqual(fields(), ['', 'Leth', 'hunter2'], 'each draft stays in its own field');
+  assert.equal(document.activeElement?.textContent, 'Save', 'Enter must still press Save, not Delete, which took its ID');
+});
+
+test('focus on a per-row Delete never moves to another row when its row is deleted', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'focus' }] });
+  // Flat rows with a Delete on the selected one: deleting the last row selects
+  // the previous, whose Delete aligns where the deleted one was.
+  const render = (generation, names, selected) => {
+    const children = [];
+    names.forEach(name => {
+      children.push({ type: 'text', cid: `root/text:${children.length}`, props: { content: name } });
+      if (name === selected) children.push({ type: 'button', cid: `root/button:${children.length}`, props: { label: 'Delete' }, children: [] });
+    });
+    receive({ type: 'render', page: 'focus', generation, bindings: Object.fromEntries(children.filter(child => child.type === 'button').map(child => [child.cid, ['activate']])),
+      tree: { type: 'page', cid: 'root', props: {}, children } });
+  };
+  render(1, ['A', 'B'], 'B');
+  document.querySelector('button').focus();
+  assert.equal(document.activeElement?.dataset.cid, 'root/button:2');
+  render(2, ['A'], 'A');
+  assert.notEqual(document.activeElement?.tagName, 'BUTTON', "Enter must not delete A, whose Delete aligns where B's was");
+});
+
+test('unsent drafts survive a keyed field being relabelled and a status line changing above a nested form', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'nested' }] });
+  const render = (generation, count) => receive({ type: 'render', page: 'nested', generation, bindings: {},
+    tree: { type: 'page', cid: 'root', props: {}, children: [
+      { type: 'text', cid: 'root/text:0', props: { content: `Updated ${count}` } },
+      { type: 'text_input', cid: 'root/search', props: { key: 'search', label: `Search ${count} items`, value: '' } },
+      { type: 'stack', cid: 'root/stack:1', props: {}, children: ['Arrows', 'Bolts'].map((name, index) => ({
+        type: 'stack', cid: `root/stack:1/stack:${index}`, props: {}, children: [
+          { type: 'text', cid: `root/stack:1/stack:${index}/text:0`, props: { content: name } },
+          { type: 'text_input', cid: `root/stack:1/stack:${index}/text_input:1`, props: { label: 'Count', value: '' } }
+        ] })) }
+    ] } });
+  render(1, 4);
+  const inputs = () => [...document.querySelectorAll('input')];
+  inputs()[0].value = 'Mahtra';
+  inputs()[2].value = '20';
+  render(2, 5);
+  assert.deepEqual(inputs().map(input => input.value), ['Mahtra', '', '20']);
+});
+
+for (const [change, laterStatus, laterCount, expected] of [['kept while nothing around it changes', false, 2, ['', 'second']],
+  ['kept in its own field when a status line appears above both', true, 2, ['', 'second']],
+  ['dropped once one of the two is gone, never moved to the other', false, 1, ['']]]) {
+  test(`an unsent draft in one of two fields that look the same is ${change}`, t => {
+    const { dom, receive } = fixture(); t.after(() => dom.window.close());
+    const { document } = dom.window;
+    receive({ type: 'hello', pages: [{ address: 'pair' }] });
+    const render = (generation, status, count) => receive({ type: 'render', page: 'pair', generation, bindings: {},
+      tree: { type: 'page', cid: 'root', props: {}, children: (status ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat(
+        Array.from({ length: count }, (_unused, index) => ({ type: 'text_input', cid: `root/text_input:${index + (status ? 1 : 0)}`, props: { value: '' } }))) } });
+    render(1, false, 2);
+    document.querySelectorAll('input')[1].value = 'second';
+    render(2, laterStatus, laterCount);
+    assert.deepEqual([...document.querySelectorAll('input')].map(input => input.value), expected);
+  });
+}
+
+function refusalFixture(t) {
+  const result = fixture();
+  t.after(() => result.dom.window.close());
+  result.receive({ type: 'hello', pages: [{ address: 'actions' }] });
+  result.render = generation => result.receive({ type: 'render', page: 'actions', generation,
+    bindings: { save: ['activate'], scroll: ['scrolled'] }, tree: { type: 'page', cid: 'root', props: { title: 'Actions' }, children: [
+      { type: 'scroll', cid: 'scroll', props: {}, children: [] },
+      { type: 'button', cid: 'save', props: { label: 'Save' }, children: [] }
+    ] } });
+  result.refuse = (sentMessage, generation) => result.receive({ type: 'refusal', reason: 'stale_generation', page: 'actions',
+    cid: sentMessage.cid, event: sentMessage.event, request: sentMessage.request, generation });
+  result.activates = () => result.sent.filter(message => message.event === 'activate');
+  return result;
+}
+
+test('a refusal naming the generation already shown replays the click at once, without waiting for a render', t => {
+  const { dom, render, refuse, activates } = refusalFixture(t);
+  render(1);
+  dom.window.document.querySelector('button').click();
+  const click = activates().at(-1);
+  render(2);
+  refuse(click, 2);
+  assert.equal(activates().length, 2);
+  assert.equal(activates().at(-1).generation, 2);
+  assert.notEqual(activates().at(-1).request, click.request);
+  render(2);
+  assert.equal(activates().length, 2, 'a duplicate tree from an older server must not replay it again');
+});
+
+test('a refusal naming a generation not yet shown replays the click when that render arrives', t => {
+  const { dom, render, refuse, activates } = refusalFixture(t);
+  render(1);
+  dom.window.document.querySelector('button').click();
+  const click = activates().at(-1);
+  refuse(click, 2);
+  assert.equal(activates().length, 1);
+  render(2);
+  assert.equal(activates().length, 2);
+  assert.equal(activates().at(-1).generation, 2);
+});
+
+test('a refusal without a generation still waits for the replacement tree, as from an older server', t => {
+  const { dom, render, refuse, activates } = refusalFixture(t);
+  render(1);
+  dom.window.document.querySelector('button').click();
+  const click = activates().at(-1);
+  render(2);
+  refuse(click, undefined);
+  assert.equal(activates().length, 1);
+  render(2);
+  assert.equal(activates().length, 2);
+});
+
+test('a held newer render keeps a refused click waiting until the hold releases it', async t => {
+  const { dom, render, refuse, activates } = refusalFixture(t);
+  render(1);
+  const button = dom.window.document.querySelector('button');
+  button.click();
+  const click = activates().at(-1);
+  // A press on the page holds renders aside; the newer tree waits in deferredRender.
+  button.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+  render(2);
+  refuse(click, 2);
+  assert.equal(activates().length, 1, 'retrying against the held, older tree would only be refused again');
+  dom.window.document.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, button: 0 }));
+  await new Promise(resolve => dom.window.setTimeout(resolve, 0));
+  assert.equal(activates().length, 2);
+  assert.equal(activates().at(-1).generation, 2);
+});
+
+test('a stale scroll report is measured again at once when the shown tree is current', async t => {
+  const { dom, sent, render, refuse } = refusalFixture(t);
+  render(1);
+  await new Promise(resolve => dom.window.requestAnimationFrame(resolve));
+  const report = sent.filter(message => message.event === 'scrolled').at(-1);
+  assert.equal(report.generation, 1);
+  render(2);
+  await new Promise(resolve => dom.window.requestAnimationFrame(resolve));
+  const reports = () => sent.filter(message => message.event === 'scrolled');
+  const count = reports().length;
+  assert.equal(count, 1, 'an unchanged measurement is not sent again on the new tree');
+  refuse(report, 3);
+  assert.equal(reports().length, count, 'the tree it names is not shown yet');
+  refuse(report, 2);
+  assert.equal(reports().length, count + 1);
+  assert.equal(reports().at(-1).generation, 2);
+  assert.deepEqual(reports().at(-1).payload, report.payload);
 });
 
 function tabRetryFixture(t) {
@@ -1504,6 +2048,37 @@ for (const opening of ['client', 'server']) {
     assert.equal(document.activeElement, trigger('inner'));
     assert.equal(trigger('inner').getAttribute('aria-expanded'), 'false');
     assert.equal(trigger('outer').getAttribute('aria-expanded'), 'true');
+  });
+}
+
+// A focused menu entry follows strictly, like a retry: when the line before
+// it vanished and another line of its kind moved up, the entry may now belong
+// to another row, so focus goes to the menu rather than to an entry the next
+// Enter would press.
+for (const withClose of [true, false]) {
+  test(`a focused menu entry is not kept when its row's line vanished (${withClose ? 'with' : 'without'} another entry)`, t => {
+    const { dom, receive, sent } = fixture();
+    t.after(() => dom.window.close());
+    const { document } = dom.window;
+    receive({ type: 'hello', pages: [{ address: 'menu-rows' }] });
+    const render = (generation, names) => receive({ type: 'render', page: 'menu-rows', generation,
+      bindings: { menu: ['dismiss'], close: ['activate'], [`menu/button:${names.length + 1}`]: ['activate'] }, submissions: {},
+      tree: { type: 'page', cid: 'root', props: {}, children: [
+        { type: 'group', cid: 'menu', props: { menu: 'context', key: 'actions', open: true }, children: [
+          ...(withClose ? [{ type: 'button', cid: 'close', props: { label: 'Close', key: 'close' } }] : []),
+          ...names.map((name, index) => ({ type: 'text', cid: `menu/text:${index + 1}`, props: { content: name } })),
+          { type: 'button', cid: `menu/button:${names.length + 1}`, props: { label: 'Delete' } }
+        ] }
+      ] } });
+    render(1, ['A', 'B']);
+    const del = document.querySelector('[data-cid="menu/button:3"]');
+    del.focus();
+    assert.equal(document.activeElement, del);
+    render(2, ['A']);
+    const now = document.querySelector('[data-cid="menu/button:2"]');
+    assert.notEqual(document.activeElement, now, "focus must not sit on the Delete that is now A's");
+    assert.equal(document.activeElement?.tagName === 'BUTTON', false);
+    assert.equal(sent.filter(message => message.type === 'event').length, 0);
   });
 }
 
@@ -2638,7 +3213,9 @@ for (const changed of ['geometry', 'children', 'source']) {
       assert.deepEqual(drops[1].payload, { source: 'source', x: 5, y: 140, allocations: [{ cid: 'child', y: 100, height: 40 }] });
       receive({ type: 'refusal', reason: 'stale_generation', page: 'drag', cid: 'target', event: 'widget_drop', request: drops[1].request });
       render(3);
-      assert.equal(sent.filter(message => message.event === 'widget_drop').length, 2);
+      const retried = sent.filter(message => message.event === 'widget_drop');
+      assert.equal(retried.length, 3);
+      assert.deepEqual(retried[2].payload, drops[1].payload, 'an unchanged tree retries the same insertion');
     }
   });
 }

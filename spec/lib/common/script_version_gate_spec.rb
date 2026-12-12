@@ -401,13 +401,12 @@ RSpec.describe 'Lich::Common::Script Lich version gating' do
       expect(script_class.version('ghost')).to be_nil
     end
 
-    # DRCMM.check_moonwatch relies on this to tell a missing script from a
-    # duplicate start: Script.exists? does not search custom/<subdir>/, but
-    # Script.version resolves names the way Script.start does.
-    it 'finds a custom/<subdir>/ script that Script.exists? does not see' do
+    # Script.version resolves names the way Script.start does, including
+    # custom/<subdir>/. Script.exists? is covered against a real directory in
+    # script_exists_spec.rb.
+    it 'finds a custom/<subdir>/ script' do
       add_script('subwatch', header('version: 1.2.0'), subdir: 'mypack')
 
-      expect(script_class.exists?('subwatch')).to be false
       expect(script_class.version('subwatch')).to eq(Gem::Version.new('1.2.0'))
     end
 

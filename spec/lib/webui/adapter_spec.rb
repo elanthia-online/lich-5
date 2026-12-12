@@ -131,6 +131,117 @@ RSpec.describe Lich::WebUI::Adapter do
     expect(observed.pop(timeout: 2)).to eq(1)
   end
 
+  it 'publishes viewer writes made in a callback once, after it, instead of rendering mid-callback' do
+    identity = Struct.new(:viewer_id).new(nil)
+    port = described_class.new(owner: owner, service: service, viewer: identity)
+    root = port.create(:page, title: 'Save')
+    input = port.create(:text_input, value: '')
+    label = port.create(:text, content: 'Before')
+    port.attach(root, input)
+    port.attach(root, label)
+    port.send(:flush!)
+    page = service.registry.pages_for(owner).first
+    address = service.registry.address_for(page)
+    messages = Queue.new
+    connection = double('connection', viewer_id: 'save-viewer', alive?: true)
+    allow(connection).to receive(:send_text) { |json, **| messages << JSON.parse(json) }
+    service.runtime.handle(connection, type: 'attach', page: address)
+    identity.viewer_id = service.runtime.instance_variable_get(:@viewers).fetch(connection_id: 'save-viewer', address: address).viewer_id
+    messages.pop(timeout: 2)
+    input_cid, label_cid = page.last_render.tree.children.map(&:cid)
+    prop = ->(render, cid, name) { render['tree']['children'].find { |child| child['cid'] == cid }&.dig('props', name) }
+    failures = Queue.new
+
+    # Like bigshot's Save: viewer and shared writes spread across one callback.
+    service.runtime.dispatch(owner: owner) do
+      port.set(input, :value, 'one')
+      sleep 0.05
+      port.set(input, :value, 'two')
+      sleep 0.05
+      port.set(label, :content, 'Saved')
+    rescue StandardError => error
+      failures << error
+    end
+    renders = []
+    Timeout.timeout(3) { renders << messages.pop until renders.last && prop.call(renders.last, label_cid, 'content') == 'Saved' }
+    drain_publication
+    sleep 0.2
+    renders << messages.pop until messages.empty?
+
+    expect(failures).to be_empty
+    expect(renders.size).to eq(1), renders.map { |render| [render['generation'], prop.call(render, input_cid, 'value'), prop.call(render, label_cid, 'content')] }.inspect
+    expect(prop.call(renders.last, input_cid, 'value')).to eq('two')
+  end
+
+  it 'renders a script-thread viewer write that lands after the publication delay' do
+    identity = Struct.new(:viewer_id).new(nil)
+    port = described_class.new(owner: owner, service: service, viewer: identity)
+    root = port.create(:page, title: 'Save')
+    input = port.create(:text_input, value: '')
+    port.attach(root, input)
+    port.send(:flush!)
+    page = service.registry.pages_for(owner).first
+    address = service.registry.address_for(page)
+    messages = Queue.new
+    connection = double('connection', viewer_id: 'late-viewer', alive?: true)
+    allow(connection).to receive(:send_text) { |json, **| messages << JSON.parse(json) }
+    service.runtime.handle(connection, type: 'attach', page: address)
+    identity.viewer_id = service.runtime.instance_variable_get(:@viewers).fetch(connection_id: 'late-viewer', address: address).viewer_id
+    messages.pop(timeout: 2)
+    input_cid = page.last_render.tree.children.first.cid
+    # The write stalls past the render worker's delay (GVL preemption, or the
+    # viewer-store mutex held by a serialize). Its render must still follow.
+    allow(page).to receive(:set).and_wrap_original do |original, *args, **options|
+      sleep 0.1
+      original.call(*args, **options)
+    end
+
+    Thread.new { port.set(input, :value, 'typed') }.join(2)
+    drain_publication
+    sleep 0.2
+    renders = []
+    renders << messages.pop until messages.empty?
+
+    values = renders.map { |render| render['tree']['children'].first.dig('props', 'value') }
+    expect(values.last).to eq('typed'), values.inspect
+    expect(page.get(input_cid, :value, viewer: identity.viewer_id)).to eq('typed')
+  end
+
+  it 'does not hold back a tab selection behind an earlier viewer write in the same callback' do
+    identity = Struct.new(:viewer_id).new(nil)
+    port = described_class.new(owner: owner, service: service, viewer: identity)
+    root = port.create(:page, title: 'Tabs')
+    input = port.create(:text_input, value: '')
+    tabs = port.create(:tabs, names: %w[One Two], selected: 0)
+    %w[One Two].each { |name| port.attach(tabs, port.create(:text, content: name)) }
+    port.attach(root, input)
+    port.attach(root, tabs)
+    port.send(:flush!)
+    page = service.registry.pages_for(owner).first
+    address = service.registry.address_for(page)
+    messages = Queue.new
+    connection = double('connection', viewer_id: 'tab-viewer', alive?: true)
+    allow(connection).to receive(:send_text) { |json, **| messages << JSON.parse(json) }
+    service.runtime.handle(connection, type: 'attach', page: address)
+    identity.viewer_id = service.runtime.instance_variable_get(:@viewers).fetch(connection_id: 'tab-viewer', address: address).viewer_id
+    messages.pop(timeout: 2)
+    input_cid, tabs_cid = page.last_render.tree.children.map(&:cid)
+    prop = ->(render, cid, name) { render['tree']['children'].find { |child| child['cid'] == cid }&.dig('props', name) }
+
+    service.runtime.dispatch(owner: owner) do
+      port.set(input, :value, 'typed')
+      port.set(tabs, :selected, 1)
+    end
+    renders = []
+    Timeout.timeout(3) { renders << messages.pop until renders.last && prop.call(renders.last, tabs_cid, 'selected') == 1 }
+    drain_publication
+    sleep 0.2
+    renders << messages.pop until messages.empty?
+
+    expect(renders.size).to eq(1), renders.map { |render| [prop.call(render, input_cid, 'value'), prop.call(render, tabs_cid, 'selected')] }.inspect
+    expect(prop.call(renders.last, input_cid, 'value')).to eq('typed')
+  end
+
   it 'stages current select choices until options publish and reconciles consecutive rebuilds per viewer' do
     allow(service.runtime).to receive(:schedule_render)
     identity = Struct.new(:viewer_id).new(nil)

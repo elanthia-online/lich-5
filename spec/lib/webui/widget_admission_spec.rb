@@ -26,7 +26,7 @@ RSpec.describe 'coherent widget-transfer admission' do
     @connection.define_singleton_method(:viewer_id) { 'widget-admission-viewer' }
     @connection.define_singleton_method(:alive?) { true }
     frames = @frames
-    @connection.define_singleton_method(:send_text) { |text| frames << JSON.parse(text); true }
+    @connection.define_singleton_method(:send_text) { |text, **| frames << JSON.parse(text); true }
   end
 
   after { dispatcher.shutdown }
@@ -207,7 +207,7 @@ RSpec.describe 'coherent widget-transfer admission' do
     frames = []
     second.define_singleton_method(:viewer_id) { 'second-connection' }
     second.define_singleton_method(:alive?) { true }
-    second.define_singleton_method(:send_text) { |text| frames << JSON.parse(text); true }
+    second.define_singleton_method(:send_text) { |text, **| frames << JSON.parse(text); true }
     runtime.handle(second, type: 'attach', page: @address, version: Lich::WebUI::Contract::VERSION)
     expect(runtime.handle(second, @event)).to eq(:refused)
     drain

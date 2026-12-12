@@ -32,6 +32,8 @@ module Lich
       private
 
       # Sends the delivered tree, event bindings and native-presentation ownership.
+      # The render supersedes this attachment's earlier render if that one is still
+      # queued unsent, so a peer that reads slowly gets the newest page once.
       # @param connection [#send_text] authenticated viewer connection
       # @param attachment [ViewerStore::Attachment] current viewer/page association
       # @return [Object] transport send result
@@ -50,7 +52,8 @@ module Lich
             input_requests: snapshot.input_requests,
             resume: attachment.resume_token,
             window_presentation: @window_host&.call(attachment.page)&.presentation_support || {}
-          )
+          ),
+          supersedes: attachment, order: render.generation
         )
       end
 
