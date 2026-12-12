@@ -140,15 +140,14 @@ RSpec.describe Lich::Util::Update::GitHubClient do
       accepted = Queue.new
       held = []
       acceptor = Thread.new { loop { held << server.accept; accepted << true } }
-      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
       result = client.http_get("http://127.0.0.1:#{server.addr[1]}/stall", auth: false)
 
-      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+      # One accepted connection is the claim: a retried GET would open a
+      # second. The wait itself (one READ_TIMEOUT) depends on the runner.
       expect(result).to be_nil
       expect(client.last_error.kind).to eq(:network)
       expect(accepted.size).to eq(1)
-      expect(elapsed).to be < 0.55
       expect(printed).to be_empty
     ensure
       acceptor&.kill

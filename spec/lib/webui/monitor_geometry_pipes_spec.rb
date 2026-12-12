@@ -26,6 +26,8 @@ RSpec.describe Lich::WebUI::MonitorGeometry do
   end
 
   it 'terminates and reaps a helper that misses the discovery deadline' do
+    # The deadline's length is not the claim; ending and reaping the helper is.
+    stub_const("#{described_class}::DISCOVERY_TIMEOUT", 0.3)
     process = nil
     allow(Open3).to receive(:popen3).and_wrap_original do |original, *argv, &block|
       original.call(*argv) { |input, output, errors, waiter| process = waiter; block.call(input, output, errors, waiter) }

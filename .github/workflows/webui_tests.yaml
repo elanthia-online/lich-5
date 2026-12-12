@@ -42,8 +42,20 @@ jobs:
       - name: Install renderer engines and headed display dependencies
         working-directory: spec/webui
         run: |
-          npx --no-install playwright install --with-deps webkit
-          npx --no-install playwright install-deps chrome
+          # An apt mirror whose index is out of step fails package installs
+          # ("Unable to locate package"); refresh the index and try again.
+          retry() {
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              [ "$attempt" -lt 3 ] || break
+              echo "::warning::'$*' failed (attempt $attempt); refreshing the package index"
+              sudo apt-get update -q || true
+              sleep $((attempt * 20))
+            done
+            return 1
+          }
+          retry npx --no-install playwright install --with-deps webkit
+          retry npx --no-install playwright install-deps chrome
           google-chrome --version || npx --no-install playwright install chrome
       - run: xvfb-run --auto-servernum npm test --prefix spec/webui
       - name: Upload renderer engine diagnostics
@@ -102,7 +114,19 @@ jobs:
       - name: Install browser system dependencies (reuse the image's Chrome)
         working-directory: spec/webui
         run: |
-          npx --no-install playwright install-deps chrome
+          # An apt mirror whose index is out of step fails package installs
+          # ("Unable to locate package"); refresh the index and try again.
+          retry() {
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              [ "$attempt" -lt 3 ] || break
+              echo "::warning::'$*' failed (attempt $attempt); refreshing the package index"
+              sudo apt-get update -q || true
+              sleep $((attempt * 20))
+            done
+            return 1
+          }
+          retry npx --no-install playwright install-deps chrome
           # The runner image ships Google Chrome; install it only if missing.
           google-chrome --version || npx --no-install playwright install chrome
       - name: Check every browser spec file is in a shard

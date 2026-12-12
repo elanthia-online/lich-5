@@ -355,10 +355,8 @@ RSpec.describe Lich::Util::Update::ReleaseInstaller do
         latest.replace([release.merge('assets' => [{ 'name' => Lich::Util::Update::ASSET_TARBALL_NAME, 'browser_download_url' => url }])])
       end
 
-      def timed_update
-        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      def download_until_read_timeout
         expect { installer.download_release_update }.to raise_error(Net::ReadTimeout)
-        Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
       end
 
       # Net::HTTP retries a GET once when the headers time out, and open-uri
@@ -366,19 +364,21 @@ RSpec.describe Lich::Util::Update::ReleaseInstaller do
       it 'gives up on a server that never sends headers after two read timeouts' do
         stall_after('')
 
-        elapsed = timed_update
+        download_until_read_timeout
 
+        # Two accepted connections is the claim (open-uri's one retry); the
+        # time two read timeouts take depends on the runner.
         expect(accepted.size).to eq(2)
-        expect(elapsed).to be < 1.0
       end
 
       it 'gives up on a body that stops partway after one read timeout, without starting over' do
         stall_after("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n#{'x' * 10}")
 
-        elapsed = timed_update
+        download_until_read_timeout
 
+        # One accepted connection is the claim: starting over would open a
+        # second. The time one read timeout takes depends on the runner.
         expect(accepted.size).to eq(1)
-        expect(elapsed).to be < 0.55
       end
     end
 

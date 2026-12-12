@@ -148,6 +148,9 @@ RSpec.describe 'WebUI script window lifecycle' do
   end
 
   it 'closes a process that finishes opening after the page was removed' do
+    # Removing the page waits START_SETTLE_SECONDS for the parked opener;
+    # 0.2 s keeps that sequence without spending 2 s in it.
+    stub_const('Lich::WebUI::BrowserWindow::START_SETTLE_SECONDS', 0.2)
     target = page
     entered = Queue.new
     release = Queue.new

@@ -574,7 +574,7 @@ RSpec.describe Lich::DragonRealms::DRExpMonitor do
         out = run_child(<<~RUBY)
           Lich.display_expgains = true
           require 'dragonrealms/drinfomon'
-          sleep 0.2
+          wait_until { reporters == 1 } # the reporter is running before the reload
           Lich::Messaging.clear_messages!
           Lich::Common::HMR.reload(%r{dragonrealms/drinfomon})
           sleep #{interval * 6} # past one full loop of any orphaned reporter
@@ -613,7 +613,7 @@ RSpec.describe Lich::DragonRealms::DRExpMonitor do
           require 'dragonrealms/drinfomon/drskill'
           require 'dragonrealms/drinfomon/drexpmonitor'
           Lich::DragonRealms::DRExpMonitor.start
-          sleep 0.2
+          wait_until { reporters == 1 } # the reporter is running before the reload
           Lich::Common::HMR.reload(%r{drinfomon/drexpmonitor})
           puts "ACTIVE=\#{Lich::DragonRealms::DRExpMonitor.active?}"
           Lich::DragonRealms::DRExpMonitor.start # ;display expgains on

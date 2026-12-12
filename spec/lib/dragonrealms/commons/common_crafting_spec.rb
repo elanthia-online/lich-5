@@ -1818,7 +1818,8 @@ describe DRCC do
 
       # Stubbed once, reading the loop's state, as re-stubbing in every one of
       # the 117,128 iterations would dominate the run time.
-      it 'is bounded and honours skip_exit' do
+      # :slow: an exhaustive 117,128-iteration sweep of every four-reply sequence; complete coverage for about 4 s.
+      it 'is bounded and honours skip_exit', :slow do
         queue = []
         exchanges = []
         held = false

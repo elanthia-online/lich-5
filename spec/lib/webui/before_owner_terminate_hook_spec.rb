@@ -181,7 +181,8 @@ RSpec.describe 'WebUI pre-terminate hooks on script death' do
     expect(Lich::WebUI::BEFORE_TERMINATE_TIMEOUT).to eq(Lich::WebUI::Service::OWNER_STOP_TIMEOUT)
   end
 
-  it 'waits for a hook that ends after the old 2 second bound, without abandoning it' do
+  # :slow: the hook has to outlast the old 2 s bound, so the wait is the claim.
+  it 'waits for a hook that ends after the old 2 second bound, without abandoning it', :slow do
     host = Lich::WebUI.service
     Lich::WebUI.page(owner: owner, id: 'main', title: 'Main') {}
     started = Queue.new

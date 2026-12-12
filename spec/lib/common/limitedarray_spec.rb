@@ -36,7 +36,10 @@ RSpec.describe Lich::Common::LimitedArray do
       worker = nil
       buffer.send(:synchronize) do
         worker = Thread.new { buffer.shift_through(boundary) }
-        sleep 0.05
+        # Poll rather than sleep a fixed 50 ms: a new thread can take longer
+        # than that to reach the lock on a loaded runner.
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 2
+        sleep 0.005 until worker.status == 'sleep' || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
         expect(worker.status).to eq('sleep') # waiting for the lock
         expect(buffer.to_a).to eq(['a', boundary])
       end

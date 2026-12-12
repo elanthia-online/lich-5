@@ -1371,9 +1371,17 @@ RSpec.describe Lich::Gemstone::Infomon, "when the database is busy" do
   end
 
   it "keeps the process running while a write waits for another connection's lock" do
+    monotonic = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+    idle = 0
+    idle_until = monotonic.call + 0.6
+    while monotonic.call < idle_until
+      sleep 0.01
+      idle += 1
+    end
     holder = hold_write_lock(infomon.file, 0.6)
     ticks = 0
     stop = false
+    started = monotonic.call
     ticker = Thread.new do
       until stop
         sleep 0.01
@@ -1384,9 +1392,13 @@ RSpec.describe Lich::Gemstone::Infomon, "when the database is busy" do
     expect(wait_until { row("busy.wait") }).to be(true)
     stop = true
     ticker.join
+    waited = monotonic.call - started
     holder.join
-    # a C busy timeout holds the GVL for the whole wait: no ticks at all
-    expect(ticks).to be > 20
+    # Ticks per second against the same runner's idle rate, so a slow runner
+    # lowers both. A C busy timeout holds the GVL for the whole wait (no
+    # ticks); a wait that spins without sleeping leaves one per thread time
+    # slice (about a tenth of the idle rate).
+    expect(ticks / waited * 2).to be >= idle / 0.6
   end
 
   context "with a short busy timeout" do
@@ -1484,13 +1496,17 @@ RSpec.describe Lich::Gemstone::Infomon, "when the database is busy" do
     end
 
     it "does not hold the Infomon mutex while writes back off" do
+      # A 1 s backoff: a mutex held through it would keep the check below
+      # waiting most of a second, against about nothing when it is free. With
+      # 0.2 s the two were 0.1 s apart at best.
+      stub_const("#{described_class}::BUSY_BACKOFF_START_S", 1.0)
       holder = hold_write_lock(infomon.file, 1.0)
       (1..5).each { |i| infomon.set("busy.m#{i}", i) }
       # the first attempt waits 150 ms for the lock and fails; the backoff starts
       expect(wait_until { infomon.write_cooling_down? }).to be(true)
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       infomon.mutex.synchronize { nil }
-      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.1
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 0.5
       expect(wait_until { row("busy.m5") }).to be(true)
       holder.join
     end
