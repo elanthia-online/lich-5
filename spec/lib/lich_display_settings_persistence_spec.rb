@@ -242,7 +242,10 @@ RSpec.describe 'persisted display settings' do
 
   it 'terminates a stuck child and retains its stderr in the timeout diagnostic' do
     expect do
-      real_settings("STDERR.sync = true; warn 'child reached wait'; Kernel.sleep(60)", child_timeout: 5)
+      # 2 s shows the helper ends a stuck child and keeps its stderr as well as
+      # 5 s did, against a child that would sleep a minute, and still leaves
+      # the child's boot (about 0.15 s locally) plenty of room on a slow runner.
+      real_settings("STDERR.sync = true; warn 'child reached wait'; Kernel.sleep(60)", child_timeout: 2)
     end.to raise_error(RuntimeError, /child timed out.*stderr: child reached wait/)
   end
 
