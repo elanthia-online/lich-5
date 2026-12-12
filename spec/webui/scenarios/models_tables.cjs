@@ -115,7 +115,7 @@ async function runMerchanticalList({ page, expect }) {
     await expect(unlocked).toBeVisible();
 }
 
-async function runShimModels({ page, expect }) {
+async function runShimModels({ page, expect, settle }) {
     await expect(page.locator('tbody tr')).toHaveCount(1);
     await page.getByRole('button', { name: 'Expand Parent' }).click();
     await expect(page.locator('tbody tr')).toHaveCount(2);
@@ -125,10 +125,14 @@ async function runShimModels({ page, expect }) {
     const editor = child.locator('input[type="text"]');
     await editor.fill('Edited child');
     await editor.press('Enter');
+    await settle(); // the edit's renders, before clicking into the edited row
     const edited = page.locator('tbody tr').filter({ hasText: 'Edited child' });
     await edited.getByRole('checkbox', { name: 'Enabled' }).check();
     await expect(edited.getByRole('checkbox', { name: 'Enabled' })).toBeChecked();
     await page.locator('.webui-choice-picker select').selectOption({ index: 2 });
+    // Row selection is local until Save; a late render from the choice change
+    // would clear it, and an accepted selection is not repainted.
+    await settle();
     // Choose rows without entering an editor, then retain both across the Save render.
     await edited.click({ position: { x: 2, y: 2 } });
     await page.locator('tbody tr').first().click({ position: { x: 2, y: 2 }, modifiers: ['ControlOrMeta'] });
