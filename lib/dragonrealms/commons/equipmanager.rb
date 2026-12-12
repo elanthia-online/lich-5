@@ -558,8 +558,16 @@ module Lich
       # For items in the specified gear set, wears them. For other known items,
       # ties, sheathes, or stows them based on their configuration.
       #
+      # Both hands are always attempted, left first: a failure on the left
+      # hand does not stop the right hand's item going back to its place.
+      #
       # @param gear_set [String] gear set name to check for wear-back items
-      # @return [Boolean, nil] true if all held items were stowed, nil if hands are empty
+      # @return [Boolean, nil] nil when both hands are empty (nothing is sent);
+      #   true when every held item went back where the gear settings keep it
+      #   (worn, tied, sheathed, put in its container or stowed); false when
+      #   any held item is not in the gear list or its command failed. On
+      #   false, the items that could be returned still were and the rest
+      #   stay in hand.
       def return_held_gear(gear_set = 'standard')
         return unless DRC.right_hand || DRC.left_hand
 
@@ -567,7 +575,9 @@ module Lich
 
         gear_set_items = desc_to_items(@gear_sets[gear_set] || [])
 
-        todo.all? do |held_item|
+        # map, not all?: all? stops at the first false and would leave the
+        # other hand's item for the stow_hands fallback in {#empty_hands}.
+        results = todo.map do |held_item|
           if (info = gear_set_items.find { |item| item.short_regex =~ held_item })
             unload_weapon(info.short_name) if info.needs_unloading
             stow_helper("wear my #{info.short_name}", info.short_name, *DRCI::WEAR_ITEM_SUCCESS_PATTERNS, failure_patterns: DRCI::WEAR_ITEM_FAILURE_PATTERNS)
@@ -578,6 +588,7 @@ module Lich
             false
           end
         end
+        results.all?
       end
 
       # Empties both hands by returning held gear or falling back to DRCI.stow_hands.
