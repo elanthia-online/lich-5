@@ -2115,15 +2115,17 @@ module Lich
 
       # Stows whatever is held in both hands.
       #
-      # Skips empty hands. Returns true only if both hands are empty
-      # or successfully stowed.
+      # Skips empty hands. Both occupied hands are always attempted, left
+      # first: a failed left stow does not stop the right hand being stowed.
       #
-      # @return [Boolean] true if both hands are now empty
+      # @return [Boolean] true when each hand was empty or stowed; false when
+      #   either stow failed (the other hand was still attempted)
       #
       # @see .stow_hand
       def stow_hands
-        (!DRC.left_hand || stow_hand('left')) &&
-          (!DRC.right_hand || stow_hand('right'))
+        left_ok = !DRC.left_hand || stow_hand('left')
+        right_ok = !DRC.right_hand || stow_hand('right')
+        left_ok && right_ok
       end
 
       BRAID_TOO_LONG_PATTERN = /The braided (?<braid_name>.+) is too long/.freeze
