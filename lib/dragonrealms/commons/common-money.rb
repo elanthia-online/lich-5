@@ -115,19 +115,41 @@ module Lich
         withdrawals.all? { |amount| withdraw_exact_amount?(amount, settings, hometown) }
       end
 
+      # Withdraws one amount of coins, from the bankbot or from the bank.
+      #
+      # The bankbot (dr-scripts bankbot.lic) is used only when it is enabled,
+      # the requested town is the character's hometown (where the bot is kept)
+      # and the bot is in its room. Otherwise the coins come from the bank of
+      # the requested town, as {.get_money_from_bank} does.
+      #
+      # @param amount_as_string [String] amount and denomination, e.g. "5 gold"
+      # @param settings [OpenStruct] character settings (hometown, bankbot_*)
+      # @param hometown [String, nil] town to withdraw in; nil means settings.hometown
+      # @return [Boolean] true when the coins were handed over; false when the
+      #   bank refused, the bot refused the whisper, or a reply timed out
+      #
+      # @example
+      #   DRCM.withdraw_exact_amount?('5 silver', settings)
+      #   DRCM.withdraw_exact_amount?('12 platinum', settings, 'Riverhaven')
+      #
+      # @note A bot withdrawal counts only when "Your current balance is"
+      #   arrives after ACCEPT TIP. That is the text bankbot.lic whispers after
+      #   every withdrawal; how the game shows the whisper is unverified.
       def withdraw_exact_amount?(amount_as_string, settings, hometown = nil)
         hometown = settings.hometown if hometown.nil?
 
-        if settings.bankbot_enabled
+        if settings.bankbot_enabled && hometown == settings.hometown
           DRCT.walk_to(settings.bankbot_room_id)
           DRC.release_invisibility
           if DRRoom.pcs.include?(settings.bankbot_name)
             amount_convert, type = amount_as_string.split
             amount = convert_to_copper(amount_convert, type)
-            currency = hometown_currency(settings.hometown)
+            currency = hometown_currency(hometown)
             case DRC.bput("whisper #{settings.bankbot_name} withdraw #{amount} #{currency}", 'offers you', 'Whisper what to who?')
             when 'offers you'
-              DRC.bput('accept tip', 'Your current balance is')
+              DRC.bput('accept tip', 'Your current balance is').casecmp?('Your current balance is')
+            else
+              false
             end
           else
             get_money_from_bank(amount_as_string, settings, hometown)

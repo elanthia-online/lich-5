@@ -745,7 +745,8 @@ RSpec.describe Lich::DragonRealms::DRCM do
 
     before do
       allow(described_class).to receive(:get_data).with('town').and_return({
-        'Crossing' => { 'currency' => 'kronars', 'deposit' => { 'id' => 1 } }
+        'Crossing' => { 'currency' => 'kronars', 'deposit' => { 'id' => 1 } },
+        'Shard'    => { 'currency' => 'dokoras', 'deposit' => { 'id' => 2 } }
       })
       allow(DRCT).to receive(:walk_to)
       allow(DRC).to receive(:release_invisibility)
@@ -758,6 +759,11 @@ RSpec.describe Lich::DragonRealms::DRCM do
       expect(DRCT).to have_received(:walk_to).with(1)
     end
 
+    # The bot's side of a withdrawal is dr-scripts bankbot.lic: it TIPs the
+    # character, and after every withdrawal it whispers
+    # "Your current balance is: ..." (report_balance, bankbot.lic:42, called
+    # from withdraw at :279-281). lich-5 waits for that text after ACCEPT TIP.
+    # How the game shows the whisper to the character is unverified game text.
     context 'with bankbot enabled' do
       let(:bankbot_settings) do
         double('settings',
@@ -767,24 +773,82 @@ RSpec.describe Lich::DragonRealms::DRCM do
                bankbot_name: 'TestBot')
       end
 
+      let(:sent) { [] }
+
+      # Records every command and answers it with the reply given for it;
+      # a command with no reply given times out, which DRC.bput reports as ''.
+      def bot_replies(replies)
+        allow(DRC).to receive(:bput) do |cmd, *_patterns|
+          sent << cmd
+          replies.find { |pattern, _reply| pattern === cmd }&.last || ''
+        end
+      end
+
+      before { allow(DRRoom).to receive(:pcs).and_return(['TestBot']) }
+
       it 'uses bankbot when present in room' do
-        allow(DRRoom).to receive(:pcs).and_return(['TestBot'])
-        allow(DRC).to receive(:bput)
-          .with(/whisper TestBot/, any_args)
-          .and_return('offers you')
-        allow(DRC).to receive(:bput)
-          .with('accept tip', any_args)
-          .and_return('Your current balance is')
+        bot_replies(/^whisper TestBot/ => 'offers you', 'accept tip' => 'Your current balance is')
 
         described_class.withdraw_exact_amount?('5 gold', bankbot_settings)
         expect(DRCT).to have_received(:walk_to).with(42)
       end
 
+      it 'returns true once the bot whispers the balance after the tip is accepted' do
+        bot_replies(/^whisper TestBot/ => 'offers you', 'accept tip' => 'Your current balance is')
+
+        expect(described_class.withdraw_exact_amount?('5 gold', bankbot_settings)).to be(true)
+        expect(sent).to eq(['whisper TestBot withdraw 5000 kronars', 'accept tip'])
+      end
+
+      it 'returns false when ACCEPT TIP times out, so no coin is counted as withdrawn' do
+        bot_replies(/^whisper TestBot/ => 'offers you')
+
+        expect(described_class.withdraw_exact_amount?('5 gold', bankbot_settings)).to be(false)
+      end
+
+      it 'returns false when the whisper is refused with "Whisper what to who?"' do
+        bot_replies(/^whisper TestBot/ => 'Whisper what to who?')
+
+        expect(described_class.withdraw_exact_amount?('5 gold', bankbot_settings)).to be(false)
+        expect(sent).not_to include('accept tip')
+      end
+
+      it 'returns false when the bot never offers a tip (the whisper times out)' do
+        bot_replies({})
+
+        expect(described_class.withdraw_exact_amount?('5 gold', bankbot_settings)).to be(false)
+        expect(sent).not_to include('accept tip')
+      end
+
+      it 'makes ensure_copper_on_hand fail when the bot tip times out' do
+        bot_replies(/^wealth / => 'No kronars', /^whisper TestBot/ => 'offers you')
+
+        expect(described_class.ensure_copper_on_hand(5000, bankbot_settings)).to be(false)
+      end
+
+      it 'uses the bank of a town that is not the bot town, not the bot' do
+        bot_replies(/^withdraw/ => 'The clerk counts')
+
+        expect(described_class.withdraw_exact_amount?('5 gold', bankbot_settings, 'Shard')).to be(true)
+        expect(DRCT).to have_received(:walk_to).with(2)
+        expect(DRCT).not_to have_received(:walk_to).with(42)
+        expect(sent).to eq(['withdraw 5 gold'])
+      end
+
+      it 'still uses the bot when the caller names the bot town itself' do
+        bot_replies(/^whisper TestBot/ => 'offers you', 'accept tip' => 'Your current balance is')
+
+        expect(described_class.withdraw_exact_amount?('2 silver', bankbot_settings, 'Crossing')).to be(true)
+        expect(sent.first).to eq('whisper TestBot withdraw 200 kronars')
+      end
+
       it 'falls back to bank when bankbot not in room' do
         allow(DRRoom).to receive(:pcs).and_return([])
-        allow(DRC).to receive(:bput).and_return('The clerk counts')
+        bot_replies(/^withdraw/ => 'The clerk counts')
 
-        described_class.withdraw_exact_amount?('5 gold', bankbot_settings)
+        expect(described_class.withdraw_exact_amount?('5 gold', bankbot_settings)).to be(true)
+        expect(DRCT).to have_received(:walk_to).with(1)
+        expect(sent).to eq(['withdraw 5 gold'])
       end
     end
   end
