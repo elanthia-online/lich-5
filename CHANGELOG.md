@@ -1,5 +1,62 @@
 # Changelog
 
+## [5.26.0](https://github.com/elanthia-online/lich-5/compare/v5.25.1...v5.26.0) (2026-12-12)
+
+
+### Features
+
+* **all:** add --bypass-gemcheck and LICH_BYPASS_GEMCHECK to skip the gem check ([#2514](https://github.com/elanthia-online/lich-5/issues/2514)) ([8785db7](https://github.com/elanthia-online/lich-5/commit/8785db76aa977421c5ecddba05017acad91cd4cb))
+* **all:** add --game-code to --refresh-characters ([#2558](https://github.com/elanthia-online/lich-5/issues/2558)) ([43dd3e7](https://github.com/elanthia-online/lich-5/commit/43dd3e75126422834b9621f89496f66c7921217f))
+* **all:** add --prune to --refresh-characters ([#2559](https://github.com/elanthia-online/lich-5/issues/2559)) ([0e1884e](https://github.com/elanthia-online/lich-5/commit/0e1884e5b1435f6bf57d259a84127bef4e998f57))
+* **all:** refuse passwords on the command line ([#2536](https://github.com/elanthia-online/lich-5/issues/2536)) ([d11caf1](https://github.com/elanthia-online/lich-5/commit/d11caf11368650db9a8920fdeacbeb95e4611aeb))
+* **dr:** add DRCC.repair_replies, one repair-reply loader for crafting scripts ([#2625](https://github.com/elanthia-online/lich-5/issues/2625)) ([a4c8bcd](https://github.com/elanthia-online/lich-5/commit/a4c8bcd6918369c59db709d03e989e8cfdfe9c9f))
+* **dr:** add DRCT.order_from_npc_result for wandering NPCs ([#2537](https://github.com/elanthia-online/lich-5/issues/2537)) ([818ec9a](https://github.com/elanthia-online/lich-5/commit/818ec9a38609e2e9ac502c825f64a09b28359e38))
+* **dr:** add until_repaired to own-tool repairs, repeating brush and oil until a tool is done ([#2622](https://github.com/elanthia-online/lich-5/issues/2622)) ([615f343](https://github.com/elanthia-online/lich-5/commit/615f3431d5ca858c6b2eaa976129abefdafc8386))
+* **dr:** common-items.rb - wear/remove replies from the player's gear entries ([#2397](https://github.com/elanthia-online/lich-5/issues/2397)) ([3612368](https://github.com/elanthia-online/lich-5/commit/36123685af78e662aed804ad6225bda13c35f3f7))
+* **dr:** let scripts pick a town's repairer by name with DRCT.town_repairer ([#2624](https://github.com/elanthia-online/lich-5/issues/2624)) ([1238d3c](https://github.com/elanthia-online/lich-5/commit/1238d3c7693e08546d07e103290d9570536d183d))
+* **dr:** opt-in room trash before the worn trash can in DRCI.dispose_trash ([#2538](https://github.com/elanthia-online/lich-5/issues/2538)) ([c24c4dd](https://github.com/elanthia-online/lich-5/commit/c24c4dd0a4b0d679406628702ba82d4548d1c9d5))
+* **dr:** share the private forge rental protocol in DRCC ([#2534](https://github.com/elanthia-online/lich-5/issues/2534)) ([c7494bb](https://github.com/elanthia-online/lich-5/commit/c7494bb428083249b2719e8896025fecfe8c76b4))
+* **gs:** make Shadow Dance waive Silent Strike, Cutthroat and Subdue cost ([#2613](https://github.com/elanthia-online/lich-5/issues/2613)) ([93649d1](https://github.com/elanthia-online/lich-5/commit/93649d1d8c9308535159fc0b4d78e939efeb91b8))
+
+
+### Bug Fixes
+
+* **all:** add PipeIO#flush so spawn works in --pipe mode ([#2530](https://github.com/elanthia-online/lich-5/issues/2530)) ([69a4221](https://github.com/elanthia-online/lich-5/commit/69a4221c2cb21ba649996a6f73bbda13d16af1b5))
+* **all:** fast-fail EAccess connect timeouts raised as IO::TimeoutError ([#2544](https://github.com/elanthia-online/lich-5/issues/2544)) ([b079a81](https://github.com/elanthia-online/lich-5/commit/b079a818a51cf759e89a9b2da3983ed1c4dadafe))
+* **all:** find Ruby's own gems in the native load check, and roll back plugin stubs ([#2549](https://github.com/elanthia-online/lich-5/issues/2549)) ([54936b7](https://github.com/elanthia-online/lich-5/commit/54936b7c1fddd6e3671b0a452a5af976c293d750))
+* **all:** ignore the header of an empty EAccess C reply ([#2557](https://github.com/elanthia-online/lich-5/issues/2557)) ([6926fd4](https://github.com/elanthia-online/lich-5/commit/6926fd466284b61de01b924e9b3d72bb7d798c6d))
+* **all:** keep a number field's whole selection through a redraw ([#2576](https://github.com/elanthia-online/lich-5/issues/2576)) ([4359bb3](https://github.com/elanthia-online/lich-5/commit/4359bb31c3b48ca0c0f88c57c852bbe43f675462))
+* **all:** keep a sent checkbox through a redraw built before the server applied it ([#2606](https://github.com/elanthia-online/lich-5/issues/2606)) ([2b7fd63](https://github.com/elanthia-online/lich-5/commit/2b7fd6301dcb9a6d71993c55e296df4950bd5a68))
+* **all:** keep viewer values, drafts and focus on their own control when IDs move ([#2611](https://github.com/elanthia-online/lich-5/issues/2611)) ([2d34cc1](https://github.com/elanthia-online/lich-5/commit/2d34cc17126da4124f1fe5b168d42708543be4e7))
+* **all:** leave gem copies outside the Ruby runtime in place during repair ([#2524](https://github.com/elanthia-online/lich-5/issues/2524)) ([7c8d706](https://github.com/elanthia-online/lich-5/commit/7c8d70607cbaca0acff23cfaa40913fd70ad8f1b))
+* **all:** make --hosts-file and --hosts-dir choose the hosts file Lich edits ([#2551](https://github.com/elanthia-online/lich-5/issues/2551)) ([cad1104](https://github.com/elanthia-online/lich-5/commit/cad110400d84ce31233f8b55c4d8bb9cbcea0dbc))
+* **all:** read the ARM64 gem manifest on native Windows ARM64 Ruby ([#2550](https://github.com/elanthia-online/lich-5/issues/2550)) ([0c375d6](https://github.com/elanthia-online/lich-5/commit/0c375d662f394e229ded063328fe63c786850271))
+* **all:** render a script's widget writes once, after its callback ([#2572](https://github.com/elanthia-online/lich-5/issues/2572)) ([be842bd](https://github.com/elanthia-online/lich-5/commit/be842bddfd547d93c9c7735ebc2f14f578ca73b9))
+* **all:** replace a viewer's queued, unsent render with the newer one ([#2573](https://github.com/elanthia-online/lich-5/issues/2573)) ([b40561a](https://github.com/elanthia-online/lich-5/commit/b40561a1d038ef401d09093f23bb8f4cdaa056c3))
+* **all:** retry a click refused as stale more than once ([#2574](https://github.com/elanthia-online/lich-5/issues/2574)) ([1e687f9](https://github.com/elanthia-online/lich-5/commit/1e687f9989411cb8c19660a04bf418baf9407afe))
+* **all:** retry a stale click only on the control the user clicked ([#2608](https://github.com/elanthia-online/lich-5/issues/2608)) ([59320ab](https://github.com/elanthia-online/lich-5/commit/59320ab4ce797b9716aa4959e772c06aada28f82))
+* **all:** say why a gem repair did not run, and tell version repairs from missing gems ([#2545](https://github.com/elanthia-online/lich-5/issues/2545)) ([837ff41](https://github.com/elanthia-online/lich-5/commit/837ff41254e590c6b77fce05b83f62b19a5df9f9))
+* **all:** stop resending the whole page with every stale refusal ([#2575](https://github.com/elanthia-online/lich-5/issues/2575)) ([fd05bba](https://github.com/elanthia-online/lich-5/commit/fd05bba6eb0a91594637c66aaa9398b1efce26d5))
+* **dr:** ADJUST the held tongs by id in get_adjust_tongs? ([#2532](https://github.com/elanthia-online/lich-5/issues/2532)) ([e1682af](https://github.com/elanthia-online/lich-5/commit/e1682aff7486d0ac6cabe7d48d1e7127f8093fbf))
+* **dr:** check the bank balance after a deposit-all ([#2526](https://github.com/elanthia-online/lich-5/issues/2526)) ([7ed0593](https://github.com/elanthia-online/lich-5/commit/7ed059373bcb696f2c712234ab25fb222ca4b097))
+* **dr:** common-items.rb - DRCI.remove_item? recognises yanking a sling off a belt ([#2396](https://github.com/elanthia-online/lich-5/issues/2396)) ([b6bc15f](https://github.com/elanthia-online/lich-5/commit/b6bc15f926f4eb07e46a25b74c718a4713be0204))
+* **dr:** recognize Knife Clan, Chyolvea and Hara'jaal as town names ([#2623](https://github.com/elanthia-online/lich-5/issues/2623)) ([b9926c6](https://github.com/elanthia-online/lich-5/commit/b9926c6ac6cfe8c83c5d023fbe7e6f53f3e47bee))
+* **dr:** return or stow the second hand when the first hand fails ([#2618](https://github.com/elanthia-online/lich-5/issues/2618)) ([a01206e](https://github.com/elanthia-online/lich-5/commit/a01206eeb142e6c891f4826b0f60239e583ed33a))
+* **dr:** stop a repair give waiting 35 seconds when the repairer wants more coin ([#2617](https://github.com/elanthia-online/lich-5/issues/2617)) ([40c7ed6](https://github.com/elanthia-online/lich-5/commit/40c7ed60d1201f574a2aeb767a99a03a74bc45d8))
+* **dr:** stop own-tool repairs leaving tools in hand after a timeout or a missing brush ([#2621](https://github.com/elanthia-online/lich-5/issues/2621)) ([74f0179](https://github.com/elanthia-online/lich-5/commit/74f0179ffe64ab6ce1ab1d9ee16ac1c576b3f1ac))
+* **dr:** take kept coins back from the bank teller after depositing, and say when that fails ([#2620](https://github.com/elanthia-online/lich-5/issues/2620)) ([30acd74](https://github.com/elanthia-online/lich-5/commit/30acd7432bf2c04efec91d5cf0e8aea433bdc6b1))
+* **dr:** use the bankbot only in your hometown and count its withdrawal only when the bot confirms it ([#2619](https://github.com/elanthia-online/lich-5/issues/2619)) ([e4c6e21](https://github.com/elanthia-online/lich-5/commit/e4c6e21f041360090c6e231bb10ae4010194d07d))
+
+
+### Refactoring
+
+* **all:** name MonitorGeometry's discovery timeout so its spec can shorten it ([#2599](https://github.com/elanthia-online/lich-5/issues/2599)) ([40642fd](https://github.com/elanthia-online/lich-5/commit/40642fdbbd76ef7fcbe7fd2519240582fd9db3a9))
+
+
+### Documentation
+
+* **dr:** document DRC::Item gear fields and deprecate its leather flag ([#2626](https://github.com/elanthia-online/lich-5/issues/2626)) ([fdcadce](https://github.com/elanthia-online/lich-5/commit/fdcadce4a20c4dc7c0a9bca7d95502f590e285ec))
+
 ## [5.25.1](https://github.com/elanthia-online/lich-5/compare/v5.25.0...v5.25.1) (2026-12-02)
 
 
