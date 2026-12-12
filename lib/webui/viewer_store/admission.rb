@@ -6,7 +6,8 @@ module Lich
       # Serializes event validation and queue admission with delivery/detachment.
       # The yielded runtime work may enqueue callbacks, but never runs script code.
       # Only unchanged transfer/release authority can outlive a paint generation;
-      # compressed epochs are retained per viewer, never a render history.
+      # compressed epochs and the last few generations' control identities are
+      # retained per viewer, never a render history.
       # @param attachment [Attachment] exact viewer/page association
       # @param message [Hash] validated event envelope with generation and optional request
       # @return [Object] runtime admission result, or :queued for a duplicate request
@@ -26,13 +27,14 @@ module Lich
                        generation.between?(attachment.widget_generation, current) &&
                        @clock.call - attachment.widget_started_at < WIDGET_ADMISSION_WINDOW &&
                        attachment.render.submissions.fetch(message[:cid], []).empty?
-          unless generation == current || compatible || stale_replayable?(attachment, message, current)
+          target = stale_target(attachment, message, current) unless generation == current || compatible
+          unless generation == current || compatible || target
             raise Protocol::Refusal.new(:stale_generation, 'stale generation', generation: current)
           end
           request = message[:request] if widget_drop && message[:request].is_a?(Integer)
           return :queued if request && attachment.widget_request && request <= attachment.widget_request
 
-          admission = Admission.new(widget_drop ? attachment.render : nil, attachment.widget_revision, @clock.call)
+          admission = Admission.new(widget_drop ? attachment.render : nil, attachment.widget_revision, @clock.call, target)
           result = yield admission
           attachment.widget_request = request if request && result == :queued
           result
@@ -66,8 +68,8 @@ module Lich
       private
 
       # A browser retries a stale toggle or plain button press against the newer
-      # tree, unchanged, as long as its control is still there (app.js
-      # replayRenderIntents). Doing that here instead keeps the user's order: a
+      # tree, on the control the user acted on wherever it now is (app.js
+      # replayRenderIntents, locateControl). Doing that here instead keeps the user's order: a
       # retry sent after the refusal could land behind the user's next action,
       # so a checkbox change followed by Close ran the Close first and lost the
       # change. The event then goes through the same validation against the
@@ -77,20 +79,30 @@ module Lich
       # @param attachment [Attachment] live viewer
       # @param message [Hash] validated event envelope
       # @param current [Integer] the viewer's delivered generation
-      # @return [Boolean]
+      # @return [String, nil] ID of the control to apply the event to, or nil to refuse it
       # @api private
-      def stale_replayable?(attachment, message, current)
+      def stale_target(attachment, message, current)
         generation = message[:generation]
-        return false unless generation.is_a?(Integer) && generation.positive? && generation < current
-        return false if message.key?(:submission)
+        return unless generation.is_a?(Integer) && generation.positive? && current && generation < current
+        return if message.key?(:submission)
 
-        component = attachment.render&.tree&.find(message[:cid])
-        return false unless component
+        # Follow the control the user acted on by aligning the trees, never by
+        # ID alone: an unkeyed sibling inserted or removed before it moves
+        # positional IDs, so a stale press of Save could otherwise run the Delete
+        # that took its ID. Strict: a vanished neighbour refuses it, since a
+        # per-row action could now be another row's.
+        sent = attachment.control_identities[generation]
+        shown = attachment.control_identities[current]
+        cid = sent && shown&.locate(sent, message[:cid], strict: true)
+        component = cid && attachment.render&.tree&.find(cid)
+        return unless component
+        # A control relabelled since (a keyed Start that became Stop) is not the
+        # button the user pressed.
+        return unless shown.sign_by_cid[cid] == sent.sign_by_cid[message[:cid]]
 
         case [component.type, message[:event].to_s]
-        when [:checkbox, 'change'], [:toggle, 'change'] then true
-        when [:button, 'activate'] then attachment.render.submissions.fetch(message[:cid], []).empty?
-        else false
+        when [:checkbox, 'change'], [:toggle, 'change'] then cid
+        when [:button, 'activate'] then cid if attachment.render.submissions.fetch(cid, []).empty?
         end
       end
 

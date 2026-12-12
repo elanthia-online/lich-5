@@ -27,7 +27,9 @@ module Lich
       # @return [Symbol] :queued after validation and dispatcher submission
       # @api private
       def dispatch_event(connection, attachment, message, admission)
-        component = find_component!(attachment, message[:cid])
+        # A stale toggle or button press goes to the control the user acted on,
+        # which may have moved to another ID; refusals still name the sent ID.
+        component = find_component!(attachment, admission.cid || message[:cid])
         payload = @validator.validate_event!(
           component.type, message[:event], message[:payload] || {}, props: component.props,
           owner: owner_label(attachment.page.owner), page_id: attachment.page.id, cid: component.cid

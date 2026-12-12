@@ -29,6 +29,7 @@ module Lich
           previous_components = attachment.render ? attachment.render.tree.each.to_h { |node| [node.cid, node] } : {}
           attachment.render = render
           attachment.delivered_generation = render.generation
+          record_control_identities!(attachment, render)
           previous = attachment_values(attachment).select { |(_cid, property), value| property == :checked && value }.keys
           seed_values!(attachment, render.tree, previous_components)
           live_inputs = render.tree.each.select { |node| acknowledged_input?(node) }.to_h { |node| [node.cid, true] }
@@ -44,6 +45,19 @@ module Lich
       end
 
       private
+
+      # Keeps the identity of every control in this render for the last few
+      # generations, so a stale event can follow the control the user acted on.
+      # Requires the store mutex.
+      # @param attachment [Attachment] viewer receiving the render
+      # @param render [Page::Render] render just recorded for the viewer
+      # @return [void]
+      # @api private
+      def record_control_identities!(attachment, render)
+        identities = attachment.control_identities
+        identities[render.generation] = control_identities(render.tree)
+        identities.delete(identities.keys.min) while identities.size > REPLAY_IDENTITY_GENERATIONS
+      end
 
       # Seeds only absent viewer fields and repairs removed select choices without fabricating events.
       # Requires the store mutex; existing unrelated viewer edits remain intact.

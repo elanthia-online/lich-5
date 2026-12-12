@@ -17,7 +17,12 @@ module Lich
       RETAINED_ATTACHMENT_LIMIT = 4096
       WIDGET_ADMISSION_WINDOW = 30
       RELEASE_ADMISSION_WINDOW = 30
-      Admission = Data.define(:render, :widget_revision, :accepted_at)
+      # Generations of tree shapes (ControlIdentities) kept per viewer for stale
+      # replay. An event older than this is refused, and the browser's own
+      # retry, which aligns the trees the same way, takes over.
+      REPLAY_IDENTITY_GENERATIONS = 8
+      # +cid+ names the control a stale event was redirected to, when its ID moved.
+      Admission = Data.define(:render, :widget_revision, :accepted_at, :cid)
       ReleaseAdmission = Data.define(:render, :epoch, :cid, :accepted_at)
       ReleaseEpoch = Struct.new(:signature, :generation, :started_at)
       Snapshot = Data.define(:page, :viewer_id, :render, :values, :input_requests)
@@ -30,6 +35,8 @@ module Lich
         attr_accessor :widget_signature, :widget_generation, :widget_started_at, :widget_revision, :widget_request
         attr_reader :viewer_id, :resume_token, :address, :page, :input_requests
         attr_reader :release_epochs
+        # @return [Hash{Integer => ControlIdentities}] tree shapes by delivered generation
+        attr_reader :control_identities
         attr_accessor :release_request
 
         # Creates independent viewer identity, resume capability, and local state for a page.
@@ -57,6 +64,7 @@ module Lich
           @widget_revision = 0
           @release_epochs = {}
           @release_request = nil
+          @control_identities = {}
           @suspension = nil
         end
 
@@ -286,6 +294,7 @@ module Lich
         @by_resume.delete(attachment.resume_token)
         attachment_values(attachment).clear
         attachment.input_requests.clear
+        attachment.control_identities.clear
         attachment_read_only(attachment).clear
         attachment.render = nil
         attachment.delivered_generation = nil
@@ -304,6 +313,7 @@ module Lich
   end
 end
 
+require_relative 'viewer_store/identities'
 require_relative 'viewer_store/admission'
 require_relative 'viewer_store/signatures'
 require_relative 'viewer_store/values'
