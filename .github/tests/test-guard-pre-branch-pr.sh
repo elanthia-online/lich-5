@@ -206,15 +206,23 @@ function expectClosed(result, number = 6) {
     'the ci.yml header must document exactly the IGNORES entries');
 
   // Behaviour, independent of how IGNORES is written: of every file under
-  // .github/tests, the preflight skips RSpec for exactly the ones workflow_guard runs.
+  // .github/tests, the preflight skips RSpec for exactly the ones workflow_guard
+  // runs. Markdown is the exception: the repo-wide '**/*.md' rule skips it, so it
+  // is checked against that rule instead. The synthetic README keeps that
+  // exception tested while no Markdown file is tracked here.
   const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? walk(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`]);
-  const testTree = walk('.github/tests').sort();
+  const testTree = [...new Set([...walk('.github/tests'), '.github/tests/README.md'])].sort();
   for (const test of guardTests) assert.ok(testTree.includes(test), `${test} is outside .github/tests`);
+  const markdownIgnored = ignores.includes('**/*.md');
   const skipped = [];
   for (const file of testTree) {
     const verdicts = [await shouldTest('pull_request', [file]), await shouldTest('push', [file])];
     assert.equal(verdicts[0], verdicts[1], `${file}: pull_request and push disagree`);
+    if (markdownIgnored && file.endsWith('.md')) {
+      assert.equal(verdicts[0], 'false', `${file}: the '**/*.md' rule must skip RSpec`);
+      continue;
+    }
     if (verdicts[0] === 'false') skipped.push(file);
   }
   assert.deepEqual(skipped, guardTests, 'the preflight must skip RSpec for exactly the workflow_guard tests');
