@@ -344,6 +344,50 @@ RSpec.describe Lich::DragonRealms::DRC do
       end
     end
 
+    # #leather and the leather: keyword are deprecated in YARD only: they must
+    # keep working unchanged until dr-scripts stops reading them.
+    describe '#leather (deprecated, still working)' do
+      # Built the way EquipmentManager#items builds them (equipmanager.rb:58),
+      # from the gear entries of dr-scripts profiles/Samples/SampleMoonMage-setup.yaml.
+      let(:gear) do
+        [
+          { adjective: 'rugged', name: 'gloves', is_leather: true, hinders_lockpicking: true, is_worn: true },
+          { adjective: 'target', name: 'shield', is_leather: false, hinders_lockpicking: true, is_worn: true },
+          { adjective: 'pine-handled', name: 'sledgehammer', hinders_lockpicking: false, is_worn: false }
+        ]
+      end
+      let(:items) do
+        gear.map do |entry|
+          described_class.new(name: entry[:name], adjective: entry[:adjective], leather: entry[:is_leather],
+                              hinders_locks: entry[:hinders_lockpicking], worn: entry[:is_worn])
+        end
+      end
+
+      it 'still takes leather: as a keyword of Item.new' do
+        expect(described_class.instance_method(:initialize).parameters).to include(%i[key leather])
+      end
+
+      it('returns true when built with leather: true') { expect(described_class.new(name: 'gloves', leather: true).leather).to be true }
+      it('returns false when built with leather: false') { expect(described_class.new(name: 'shield', leather: false).leather).to be false }
+      it('returns nil when leather: is left out') { expect(described_class.new(name: 'sledgehammer').leather).to be_nil }
+      it('returns nil for an item parsed from held-item text') { expect(described_class.from_text('rugged gloves').leather).to be_nil }
+
+      it 'still splits gear into leather and non-leather piles the way older crossing-repair copies do' do
+        expect(items.select(&:leather).map(&:short_name)).to eq(['rugged.gloves'])
+        expect(items.reject(&:leather).map(&:short_name)).to eq(['target.shield', 'pine-handled.sledgehammer'])
+      end
+
+      it 'leaves every other attribute of the gear entry as it was' do
+        gloves = items.first
+        expect([gloves.name, gloves.adjective, gloves.worn, gloves.hinders_lockpicking]).to eq(['gloves', 'rugged', true, true])
+      end
+
+      it 'prints nothing to the player when built with leather: or read back' do
+        described_class.new(name: 'gloves', leather: true).leather
+        expect(Lich::Messaging.messages).to be_empty
+      end
+    end
+
     describe '#short_name' do
       it('returns adjective.name when adjective is present') { expect(described_class.new(name: 'sword', adjective: 'steel').short_name).to eq('steel.sword') }
       it('returns name alone when no adjective') { expect(described_class.new(name: 'sword').short_name).to eq('sword') }
