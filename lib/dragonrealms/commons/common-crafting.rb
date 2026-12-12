@@ -336,6 +336,17 @@ module Lich
       REPAIR_ENGAGED = 'You cannot do that while engaged!'
       REPAIR_CONFUSED = 'cannot figure out how'
       REPAIR_POUR_WHAT = 'Pour what'
+      # The Flags key repair_own_tools adds for the Proper Forging Tool Care
+      # line while it runs, so the immunity is recorded whichever script
+      # calls it. Its own key leaves a caller's 'proper-repair' flag alone.
+      REPAIR_OWN_PROPER_FLAG = 'drcc-proper-repair'
+      # The start of the Proper Forging Tool Care line, anchored after any
+      # leading XML tags as dr-scripts workorders.lic adds it, so speech
+      # quoting the phrase does not match. Only this fragment is known (from
+      # workorders.lic and mining-buddy.lic); the rest of the line is unverified.
+      REPAIR_OWN_PROPER_CARE = /^(?:<[^>]+>)*Your excellent training in the ways of tool repair/i
+      # The supplies repair_own_tools uses on each tool, in order.
+      REPAIR_OWN_SUPPLIES = ['wire brush', 'oil'].freeze
 
       # Anchored so another player's speech can't start a trip to the shop.
       # The second form is the GET while invisible, from
@@ -1611,62 +1622,171 @@ module Lich
       # Repairs each tool with a wire brush and oil, stowing every item it takes out.
       # Stops at the first engaged reply and leaves the remaining tools for later.
       #
+      # Tools on the immune list (UserVars.immune_list, from an earlier
+      # Proper Forging Tool Care repair) are skipped and removed from
+      # +tools+ itself when it is an Array: taskmaster reads the Array back.
+      # A tool is worked on only when it is in hand after its GET; a GET
+      # that timed out while the tool was already held still counts.
+      #
+      # A rub or pour that gets no reply, or a brush or oil GET that times
+      # out, puts away what it took out, leaves that tool with a bold line
+      # and goes on to the next. A brush or oil that is missing (none left
+      # after check_consumables, or no free hand to get it) still stops the
+      # calling script, as before, but the tool and anything else in hand
+      # are put away first. A put-away that fails is reported.
+      #
+      # While it runs it adds its own Flags matcher for the Proper Forging
+      # Tool Care line ({REPAIR_OWN_PROPER_FLAG}), and removes it when done,
+      # so the 7000 s immunity is recorded for every caller. A caller's own
+      # 'proper-repair' flag is still reset after each tool, as before, and
+      # is not removed.
+      #
+      # @param info [Hash] crafting town data with 'finisher-room',
+      #   'finisher-number' and optionally 'wire-brush-number'
+      # @param tools [Array<String>, String] tool names; a single String is
+      #   one tool
+      # @param bag [String, Integer] container for tools off the belt, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings ('name', 'items')
       # @return [Symbol, nil] :engaged when repairs stopped because the character is engaged; nil otherwise
+      # @raise [SystemExit] when the wire brush or oil is missing (from
+      #   get_crafting_item), after the hands are put away
       def repair_own_tools(info, tools, bag, bag_items, belt)
         UserVars.immune_list ||= {} # declaring a hash unless hash already
-        tools = tools.to_a # Convert single tool string to array
+        tools = Array(tools) # a single tool String becomes an Array; an Array stays the caller's own object
         UserVars.immune_list.reject! { |_k, v| v < Time.now } # removing anything from the immune list that has an expired timer
         tools.reject! { |x| UserVars.immune_list[x] } # removing tools from the list of eligible repairs if they're still on the immune list
         return unless tools.size > 0 # skips the whole method if no tools are eligible for repairs
 
         DRCC.check_consumables('oil', info['finisher-room'], info['finisher-number'], bag, bag_items, belt, tools.size) # checks intelligently for enough oil uses to repair the number of tools eligible for repair
         DRCC.check_consumables('wire brush', info['finisher-room'], info['wire-brush-number'] || 10, bag, bag_items, belt, tools.size) # checks intelligently for enough brush uses to repair the number of tools eligible for repair
-        repair_tool = ['wire brush', 'oil']
-        tools.each do |tool_name| # begins repair cycle for each tool
-          DRCC.get_crafting_item(tool_name, bag, bag_items, belt, true) # attempts to fetch the next tool, with the option (true) to continue if fetch fails
-          next unless DRC.right_hand # if we don't get the next tool for whatever reason, we move on to the next tool.
+        Flags.add(REPAIR_OWN_PROPER_FLAG, REPAIR_OWN_PROPER_CARE)
+        begin
+          tools.each do |tool_name| # begins repair cycle for each tool
+            # The option (true) to continue if the fetch fails; a timed-out GET of a tool already held still counts.
+            next unless DRCC.get_crafting_item(tool_name, bag, bag_items, belt, true) || DRCI.in_hands?(tool_name)
 
-          stop_repairs = false # set when engaged: no further tool can be repaired right now
-          repair_tool.each do |x| # iterates once for each: wire brush, oil
-            DRCC.get_crafting_item(x, bag, bag_items, belt)
-            command = x == 'wire brush' ? "rub my #{tool_name} with my wire brush" : "pour my oil on my #{tool_name}" # changes the command based on the tool, instead of a second case statement, since it's just one of each
-
-            case DRC.bput(command, REPAIR_SUCCESS, REPAIR_NOT_NEEDED, REPAIR_ENGAGED, REPAIR_CONFUSED, REPAIR_POUR_WHAT)
-            when REPAIR_SUCCESS # successful partial repair (one brush or one oil)
-              DRCC.stow_crafting_item(x, bag, belt)
-              next # move to oil, or move out of loop
-            when REPAIR_NOT_NEEDED # doesn't require repair, leaving loop for the next tool
-              DRCC.stow_crafting_item(x, bag, belt)
-              break # leave brush/oil loop and choose next tool
-            when REPAIR_POUR_WHAT
-              DRCC.check_consumables('oil', info['finisher-room'], info['finisher-number'], bag, bag_items, belt) # somehow ran out of oil, fetching more
-              DRCC.get_crafting_item(x, bag, bag_items, belt)
-              retry_result = DRC.bput("pour my oil on my #{tool_name}", REPAIR_SUCCESS, REPAIR_ENGAGED)
-              DRCC.stow_crafting_item(x, bag, belt)
-              if retry_result == REPAIR_ENGAGED # engaged while fetching more oil: stop like the first reply would
-                Lich::Messaging.msg('bold', 'DRCC: Cannot repair in combat.')
-                stop_repairs = true
-                break
-              end
-              next # oil done, next tool
-            when REPAIR_ENGAGED
-              Lich::Messaging.msg('bold', 'DRCC: Cannot repair in combat.')
-              DRCC.stow_crafting_item(x, bag, belt) # the tool itself is stowed once, below
-              stop_repairs = true
-              break
-            when REPAIR_CONFUSED # this tool can't be repaired this way; the others may still be
-              Lich::Messaging.msg('bold', "DRCC: Cannot repair #{tool_name}, skipping it.")
-              DRCC.stow_crafting_item(x, bag, belt) # the tool itself is stowed once, below
-              break
-            end
+            outcome = repair_own_tool_pass(info, tool_name, bag, bag_items, belt)
+            UserVars.immune_list.store(tool_name, Time.now + 7000) if Flags[REPAIR_OWN_PROPER_FLAG] # a Proper Forging Tool Care repair: immune for now plus 7000 seconds (just shy of 2 hours)
+            Flags.reset(REPAIR_OWN_PROPER_FLAG)
+            Flags.reset('proper-repair') # a caller's own flag, reset after each tool as before
+            repair_own_stow(tool_name, tool_name, bag, belt)
+            return :engaged if outcome == :engaged # skip the remaining tools
           end
-          UserVars.immune_list.store(tool_name, Time.now + 7000) if Flags['proper-repair'] # if our flag picks up a Proper Forging Tool Care successful repair, we add that tool and a time of now plus 7000 seconds (just shy of 2 hours) to the list of immune tools
-          Flags.reset('proper-repair')
-          DRCC.stow_crafting_item(tool_name, bag, belt)
-          return :engaged if stop_repairs # skip the remaining tools
+        ensure
+          Flags.delete(REPAIR_OWN_PROPER_FLAG)
         end
         nil
       end
+
+      # One wire brush and oil pass on the tool in hand for repair_own_tools.
+      #
+      # @param info [Hash] crafting town data (see {.repair_own_tools})
+      # @param tool_name [String] the tool being repaired
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [Symbol] :repaired when both the rub and the pour gave
+      #   Roundtime; :done on not damaged enough; :engaged when engaged;
+      #   :skip when the tool can't be repaired this way or a reply or
+      #   supply GET timed out
+      # @raise [SystemExit] when the wire brush or oil is missing
+      # @api private
+      def repair_own_tool_pass(info, tool_name, bag, bag_items, belt)
+        REPAIR_OWN_SUPPLIES.each do |supply|
+          unless repair_own_get_supply(supply, tool_name, bag, bag_items, belt)
+            Lich::Messaging.msg('bold', "DRCC: Got no reply getting #{supply}. Leaving #{tool_name} for now.")
+            return :skip
+          end
+          outcome = repair_own_apply(info, supply, tool_name, bag, bag_items, belt)
+          return outcome unless outcome == :repaired
+        end
+        :repaired
+      end
+
+      # Rubs or pours the +supply+ in hand on the tool, puts the supply away
+      # and reads the reply. "Pour what" fetches more oil and pours once more.
+      #
+      # @param info [Hash] crafting town data (see {.repair_own_tools})
+      # @param supply [String] 'wire brush' or 'oil'
+      # @param tool_name [String] the tool being repaired
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [Symbol] :repaired, :done, :engaged or :skip, as
+      #   {.repair_own_tool_pass}
+      # @raise [SystemExit] when the oil to refill with is missing
+      # @api private
+      def repair_own_apply(info, supply, tool_name, bag, bag_items, belt)
+        command = supply == 'wire brush' ? "rub my #{tool_name} with my wire brush" : "pour my oil on my #{tool_name}"
+        reply = DRC.bput(command, REPAIR_SUCCESS, REPAIR_NOT_NEEDED, REPAIR_ENGAGED, REPAIR_CONFUSED, REPAIR_POUR_WHAT)
+        if reply == REPAIR_POUR_WHAT
+          DRCC.check_consumables('oil', info['finisher-room'], info['finisher-number'], bag, bag_items, belt) # somehow ran out of oil, fetching more
+          # One retry only: a second "Pour what" is not waited for.
+          reply = if repair_own_get_supply(supply, tool_name, bag, bag_items, belt)
+                    DRC.bput(command, REPAIR_SUCCESS, REPAIR_NOT_NEEDED, REPAIR_ENGAGED, REPAIR_CONFUSED)
+                  else
+                    :no_supply
+                  end
+        end
+        repair_own_stow(supply, tool_name, bag, belt)
+        case reply
+        when REPAIR_SUCCESS # successful partial repair (one brush or one oil)
+          :repaired
+        when REPAIR_NOT_NEEDED # doesn't require repair
+          :done
+        when REPAIR_ENGAGED
+          Lich::Messaging.msg('bold', 'DRCC: Cannot repair in combat.')
+          :engaged
+        when REPAIR_CONFUSED # this tool can't be repaired this way; the others may still be
+          Lich::Messaging.msg('bold', "DRCC: Cannot repair #{tool_name}, skipping it.")
+          :skip
+        when :no_supply
+          Lich::Messaging.msg('bold', "DRCC: Got no reply getting #{supply}. Leaving #{tool_name} for now.")
+          :skip
+        else # '' : the reply timed out
+          Lich::Messaging.msg('bold', "DRCC: No reply to '#{command}'. Leaving #{tool_name} for now.")
+          :skip
+        end
+      end
+
+      # Gets the wire brush or oil for repair_own_tools. A missing one stops
+      # the script inside get_crafting_item, as before; the tool and anything
+      # else in hand are put away before the stop goes on.
+      #
+      # @param supply [String] 'wire brush' or 'oil'
+      # @param tool_name [String] the tool being repaired
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [Boolean] true when the supply is in hand; false when the
+      #   GET timed out (get_crafting_item without skip_exit returns false
+      #   only then)
+      # @raise [SystemExit] when the supply is missing or there is no free
+      #   hand for it
+      # @api private
+      def repair_own_get_supply(supply, tool_name, bag, bag_items, belt)
+        DRCC.get_crafting_item(supply, bag, bag_items, belt)
+      rescue SystemExit
+        repair_own_stow(tool_name, tool_name, bag, belt)
+        DRCI.held_ids.each { |id| repair_own_stow("##{id}", tool_name, bag, belt) }
+        raise
+      end
+
+      # Puts +item+ away for repair_own_tools and says so when that fails.
+      #
+      # @param item [String] the item to put away, a name or "#<id>"
+      # @param tool_name [String] the tool being repaired, for the message
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [Boolean, nil] stow_crafting_item's result
+      # @api private
+      def repair_own_stow(item, tool_name, bag, belt)
+        stowed = DRCC.stow_crafting_item(item, bag, belt)
+        Lich::Messaging.msg('bold', "DRCC: Could not put away #{item} while repairing #{tool_name}.") if stowed == false
+        stowed
+      end
+      private_class_method :repair_own_tool_pass, :repair_own_apply, :repair_own_get_supply, :repair_own_stow
 
       # Makes sure +bag+ holds a consumable with at least +count+ uses. Gets
       # it from +bag+ and counts it; one with too few uses is disposed of and
