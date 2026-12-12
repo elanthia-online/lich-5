@@ -85,23 +85,27 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
   end
 
   # Runs the block on a thread while another thread holds the connection's
-  # Monitor for 0.3 s, and returns how long the block took.
-  def time_while_monitor_held(conn)
+  # Monitor for 0.3 s, and reports whether the block waited for it: a call
+  # that waits can only finish after the holder lets go, and one that does
+  # not finishes before. Ordering, not duration, so a slow runner cannot blur
+  # the two (a duration threshold did: the queue pop ate into the wait).
+  def waited_for_monitor?(conn)
     monitor = conn.instance_variable_get(:@lich_monitor)
     expect(monitor).to be_a(Monitor)
     held = Queue.new
+    released_at = nil
     blocker = Thread.new do
       monitor.synchronize do
         held << true
         sleep 0.3
+        released_at = monotonic
       end
     end
     expect(held.pop(timeout: 5)).to be(true)
-    started = monotonic
     yield
-    elapsed = monotonic - started
+    finished_at = monotonic
     blocker.join
-    elapsed
+    finished_at > released_at
   end
 
   before do
@@ -142,6 +146,7 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
   end
 
   it 'keeps other threads running while a writer waits for the lock' do
+    idle = ticks_during(0.5)
     db = open_db
     holder = hold_write_lock
     waiting = writer(db, 1)
@@ -150,7 +155,10 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
     still_waiting = waiting.alive?
     holder.execute('COMMIT')
 
-    expect(ticks).to be >= 20
+    # Against the same runner's idle count, so a slow runner lowers both. A
+    # wait that holds the GVL leaves no ticks, and one that spins without
+    # sleeping leaves one per thread time slice (about 5 of 50).
+    expect(ticks * 2).to be >= idle
     expect(still_waiting).to be(true)
     expect(waiting.value.first).to eq(:ok)
     expect(db[:rows].select_order_map(:n)).to eq([0, 1])
@@ -528,8 +536,9 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
   # Timeout delivered while it sleeps would unwind through SQLite and leave the
   # connection locked, so the next thread to use it would block forever with
   # the GVL held. Run in a child process so a regression hangs only the child.
-  # The holder commits 0.2 s after the interrupt, well inside the 5 s timeout;
-  # the interrupt must have ended the wait by then.
+  # The holder commits once the interrupted thread has ended, or after 1 s,
+  # well inside the 5 s timeout; the interrupt must have ended the wait while
+  # the lock was still held.
   describe 'interrupting a thread that is waiting for the lock' do
     let(:harness) do
       <<~'RUBY'
@@ -569,7 +578,10 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         when 'kill', 'kill_in_prepare', 'kill_in_batch2' then waiter.kill
         when 'raise' then waiter.raise(RuntimeError, 'interrupted')
         end
-        sleep 0.2
+        # Poll rather than sleep a fixed 0.2 s: on a slow runner the
+        # interrupted thread can take longer to unwind. The lock is still held.
+        settle_until = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1.0
+        sleep 0.01 while waiter.alive? && Process.clock_gettime(Process::CLOCK_MONOTONIC) < settle_until
         ended_while_locked = !waiter.alive?
         holder.execute('COMMIT')
         outcome = begin
@@ -581,7 +593,10 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         # Use every pooled connection, including the interrupted one.
         writers = (2..5).map { |n| Thread.new { db[:rows].insert(n: n) } }
         writers.each(&:join)
-        puts outcome, ended_while_locked, (elapsed < 1.5), db[:rows].select_order_map(:n).inspect
+        # ended_while_locked is what catches a missed interrupt: the holder
+        # commits after at most 1.2 s, and the waiter then writes. elapsed
+        # catches a waiter still stuck after COMMIT, as a lock left held is.
+        puts outcome, ended_while_locked, (elapsed < 3.0), db[:rows].select_order_map(:n).inspect
       RUBY
     end
 
@@ -817,19 +832,27 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
     end
 
     it 'gives a writer queued behind four waiting connections its own lock wait instead of a pool timeout' do
+      # A 1.5 s busy timeout keeps the shape of the 5 s default (pool timeout
+      # three busy timeouts) in about 1.5 s. COMMIT comes once the four
+      # writers holding connections have given up and handed them to queued
+      # writers, each of which has then just begun its own 1.5 s lock wait:
+      # no fixed sleep has to land between the two give-ups.
+      allow(Lich).to receive(:sqlite_busy_timeout_ms).and_return(1500)
       db = open_db
       holder = hold_write_lock
       threads = concurrent_writers(db, 10)
-      # Past the 5 s busy timeout: the four writers holding connections give up
-      # and hand them to queued writers, which must still be waiting for them.
-      sleep 5.6
+      deadline = monotonic + 10
+      sleep 0.01 until threads.count { |t| !t.alive? } >= 4 || monotonic > deadline
+      gave_up = threads.reject(&:alive?)
       holder.execute('COMMIT')
       outcomes = threads.map { |t| t.value.first }
 
+      # The four that held connections waited out the lock; every queued
+      # writer then got a connection and a lock wait of its own, and wrote.
       expect(outcomes).not_to include(Sequel::PoolTimeout)
-      expect(outcomes - [:ok]).to all(eq(Sequel::DatabaseError))
-      expect(outcomes.count(:ok)).to be >= 6
-      expect(db[:rows].count).to eq(1 + outcomes.count(:ok))
+      expect(gave_up.map { |t| t.value.first }).to eq([Sequel::DatabaseError] * 4)
+      expect(outcomes.count(:ok)).to eq(6)
+      expect(db[:rows].count).to eq(7)
     end
 
     # Boundary: a lock held past every waiter's budget. Each writer fails, and
@@ -912,9 +935,13 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         dead_after = monotonic - started
         holder.execute('COMMIT')
 
+        # The claim is the lower bound: the kill waits for the connection
+        # (0.3 s here) and then one full lock wait. The upper bound only rules
+        # out a hang past the pool wait and a lock wait.
+        lock_wait = Lich.sqlite_busy_timeout_ms / 1000.0
         expect(result).to be_nil
-        expect(dead_after).to be >= 0.3 + 0.2
-        expect(dead_after).to be < 0.6 + 0.2 + 0.4
+        expect(dead_after).to be >= 0.3 + lock_wait
+        expect(dead_after).to be < Lich.sqlite_pool_timeout_s + lock_wait + 2.0
         expect(db[:rows].select_order_map(:n)).to eq([0])
       end
     end
@@ -969,21 +996,21 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
       @raw << shared
       stmt = shared.prepare('SELECT n FROM rows WHERE n = ?')
       waits = {
-        changes: time_while_monitor_held(shared) { shared.changes },
-        prepare: time_while_monitor_held(shared) { shared.prepare('SELECT 1').close },
-        bind_param: time_while_monitor_held(shared) { stmt.bind_param(1, 1) },
-        step: time_while_monitor_held(shared) { stmt.step },
-        reset: time_while_monitor_held(shared) { stmt.reset! },
-        execute_batch2: time_while_monitor_held(shared) { shared.execute_batch2('SELECT 1') }
+        changes: waited_for_monitor?(shared) { shared.changes },
+        prepare: waited_for_monitor?(shared) { shared.prepare('SELECT 1').close },
+        bind_param: waited_for_monitor?(shared) { stmt.bind_param(1, 1) },
+        step: waited_for_monitor?(shared) { stmt.step },
+        reset: waited_for_monitor?(shared) { stmt.reset! },
+        execute_batch2: waited_for_monitor?(shared) { shared.execute_batch2('SELECT 1') }
       }
       free = {
-        interrupt: time_while_monitor_held(shared) { shared.interrupt },
-        closed: time_while_monitor_held(shared) { shared.closed? }
+        interrupt: waited_for_monitor?(shared) { shared.interrupt },
+        closed: waited_for_monitor?(shared) { shared.closed? }
       }
       stmt.close
 
-      expect(waits.values).to all(be >= 0.2)
-      expect(free.values).to all(be < 0.2)
+      expect(waits.values).to all(be(true))
+      expect(free.values).to all(be(false))
     end
 
     it 'leaves plain connections and their statements unserialized' do
@@ -1004,7 +1031,8 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
     # C busy timeout it would spin with the GVL held, and nothing else could
     # run until it gave up.
     it 'lets a pooled writer waiting at COMMIT and a reader on it both finish once the read lock goes' do
-      allow(Lich).to receive(:sqlite_busy_timeout_ms).and_return(1500)
+      # 3 s: the bounds below only have to stay under the give-up point.
+      allow(Lich).to receive(:sqlite_busy_timeout_ms).and_return(3000)
       db = open_db
       shared = Lich.open_sqlite_db(path)
       @raw << shared
@@ -1024,10 +1052,10 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
       reader_conn.execute('COMMIT')
       committed_at = monotonic - started
 
-      expect(committed_at).to be < 0.8
+      expect(committed_at).to be < 1.5
       expect(pooled.value.first).to eq(:ok)
       expect(shared_reader.value.first).to eq(1)
-      expect(shared_reader.value.last).to be < 1.2
+      expect(shared_reader.value.last).to be < 2.5
     end
   end
 
@@ -1041,7 +1069,7 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         module Lich; end
         require ARGV[0]
         path, how = ARGV[1], ARGV[2]
-        Lich.define_singleton_method(:sqlite_busy_timeout_ms) { 1500 }
+        Lich.define_singleton_method(:sqlite_busy_timeout_ms) { 3000 }
         mono = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
         setup = SQLite3::Database.new(path)
         setup.execute('CREATE TABLE rows (n INTEGER)')
@@ -1050,6 +1078,12 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         holder = SQLite3::Database.new(path)
         holder.execute('BEGIN IMMEDIATE')
         holder.execute('INSERT INTO rows (n) VALUES (0)')
+        idle = 0
+        idle_until = mono.call + 0.3
+        while mono.call < idle_until
+          sleep 0.01
+          idle += 1
+        end
         started = mono.call
         waiter = Thread.new do
           Thread.current.report_on_exception = false
@@ -1077,7 +1111,8 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         rescue Exception => e
           e.class.name
         end
-        puts ticks >= 10, waiter.status.inspect, waited, other.value.inspect, mono.call - started < 1.2
+        # At least half the idle count: a spinning wait leaves about 3 of 30.
+        puts ticks * 2 >= idle, waiter.status.inspect, waited, other.value.inspect, mono.call - started < 2.0
         shared.execute('INSERT INTO rows (n) VALUES (2)')
         puts shared.execute('SELECT n FROM rows ORDER BY n').flatten.inspect
       RUBY
@@ -1135,7 +1170,7 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         module Lich; end
         require ARGV[0]
         path, copy, how = ARGV[1], ARGV[2], ARGV[3]
-        Lich.define_singleton_method(:sqlite_busy_timeout_ms) { 1500 }
+        Lich.define_singleton_method(:sqlite_busy_timeout_ms) { 3000 }
         mono = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
         to_lich = how.start_with?('dst_')
         setup = SQLite3::Database.new(path)
@@ -1162,6 +1197,12 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
             end
           end
           to_lich ? pooled.synchronize { |conn| run.call(conn, plain) } : run.call(plain, shared)
+        end
+        idle = 0
+        idle_until = mono.call + 0.3
+        while mono.call < idle_until
+          sleep 0.01
+          idle += 1
         end
         holder = SQLite3::Database.new(path)
         holder.execute('BEGIN EXCLUSIVE')
@@ -1192,7 +1233,8 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         rescue Exception => e
           e.class.name
         end
-        puts ticks >= 10, ended, result, reader ? reader.value.inspect : 'none'
+        # At least half the idle count: a spinning wait leaves about 3 of 30.
+        puts ticks * 2 >= idle, ended, result, reader ? reader.value.inspect : 'none'
         # Every connection involved still works.
         puts backup.call
         puts SQLite3::Database.new(to_lich ? path : copy).get_first_value('SELECT group_concat(n) FROM rows')
@@ -1300,16 +1342,16 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
       dst = SQLite3::Database.new(':memory:')
       @raw << dst
       backup = nil
-      waits = { initialize: time_while_monitor_held(shared) { backup = SQLite3::Backup.new(dst, 'main', shared, 'main') } }
-      waits[:step] = time_while_monitor_held(shared) { backup.step(1) }
+      waits = { initialize: waited_for_monitor?(shared) { backup = SQLite3::Backup.new(dst, 'main', shared, 'main') } }
+      waits[:step] = waited_for_monitor?(shared) { backup.step(1) }
       free = {
-        remaining: time_while_monitor_held(shared) { backup.remaining },
-        pagecount: time_while_monitor_held(shared) { backup.pagecount }
+        remaining: waited_for_monitor?(shared) { backup.remaining },
+        pagecount: waited_for_monitor?(shared) { backup.pagecount }
       }
-      waits[:finish] = time_while_monitor_held(shared) { backup.finish }
+      waits[:finish] = waited_for_monitor?(shared) { backup.finish }
 
-      expect(waits.values).to all(be >= 0.2)
-      expect(free.values).to all(be < 0.2)
+      expect(waits.values).to all(be(true))
+      expect(free.values).to all(be(false))
     end
 
     # A kill that lands while #finish waits for the source's Monitor must not
@@ -1394,7 +1436,7 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
       @dbs << pooled
 
       result = pooled.synchronize do |conn|
-        waited = time_while_monitor_held(shared) do
+        waited = waited_for_monitor?(shared) do
           backup = SQLite3::Backup.new(conn, 'main', shared, 'main')
           begin
             backup.step(-1)
@@ -1405,7 +1447,7 @@ RSpec.describe 'Lich.open_sequel_sqlite lock waits' do
         [waited, conn.get_first_value('SELECT group_concat(n) FROM copied')]
       end
 
-      expect(result[0]).to be >= 0.2
+      expect(result[0]).to be(true)
       expect(result[1]).to eq('3')
     end
   end
