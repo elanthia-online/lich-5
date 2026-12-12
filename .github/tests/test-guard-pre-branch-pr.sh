@@ -156,12 +156,83 @@ function expectClosed(result, number = 6) {
   const ci = parseWorkflow(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
   const preflight = ci.jobs.test.steps.find(step => step.id === 'preflight').with.script;
   const classify = new vm.Script(`(async () => { ${preflight}\n})()`);
-  const guardFiles = ['.github/workflows/guard-pre-branch-pr.yaml',
-    '.github/workflows/ci.yml', '.github/tests/test-guard-pre-branch-pr.sh'];
+
+  // Run the real preflight on one change; returns should_test.
+  async function shouldTest(eventName, paths) {
+    const files = paths.map(filename => ({ filename, status: 'modified' }));
+    const outputs = {};
+    await classify.runInNewContext({
+      context: { repo: { owner: 'fixture', repo: 'fixture' }, eventName,
+        payload: { pull_request: { number: 6 }, before: 'before' }, sha: 'after' },
+      github: { paginate: async () => files, rest: {
+        pulls: { listFiles: () => {} },
+        repos: { compareCommits: async () => ({ data: { files } }) }
+      } },
+      core: { notice: () => {}, setOutput: (key, value) => { outputs[key] = value; } }
+    });
+    return outputs.should_test;
+  }
+
+  // The workflow tests that workflow_guard runs, the ones IGNORES skips and the
+  // ones the header documents must be the same set, so a new workflow test
+  // cannot silently trigger (or silently skip) the RSpec matrix.
+  // Every active line of the job's run blocks must be a plain
+  // `bash .github/tests/<path>.sh`, so a commented-out or reworded command is
+  // never counted as a running test; a new command form needs this parser updated.
+  const guardTests = [...new Set(ci.jobs.workflow_guard.steps
+    .flatMap(step => (step.run || '').split('\n'))
+    .map(line => line.trim())
+    .filter(line => line && !line.startsWith('#'))
+    .map(line => {
+      const match = line.match(/^bash (\.github\/tests\/[\w./-]+\.sh)$/);
+      assert.ok(match, `Unexpected workflow_guard command: ${line}`);
+      return match[1];
+    }))].sort();
+  assert.ok(guardTests.length >= 5, `workflow_guard runs ${guardTests.length} test(s)`);
+  for (const test of guardTests) assert.ok(fs.existsSync(test), `${test} is missing`);
+  // Evaluate the IGNORES literal itself, so quoting and comments read the way
+  // the preflight reads them.
+  const ignoresSource = preflight.match(/const IGNORES = \[([\s\S]*?)\];/);
+  assert.ok(ignoresSource, 'IGNORES array not found');
+  const ignores = Array.from(vm.runInNewContext(`[${ignoresSource[1]}]`, {}, { timeout: 1000 }));
+  assert.ok(ignores.length > 0 && ignores.every(p => typeof p === 'string'), 'IGNORES must be a list of strings');
+  assert.deepEqual(ignores.filter(p => p.startsWith('.github/tests/')).sort(), guardTests,
+    'IGNORES must list exactly the tests workflow_guard runs');
+  const ciSource = fs.readFileSync('.github/workflows/ci.yml', 'utf8').replace(/\r\n/g, '\n');
+  const header = ciSource.match(/small ignore set:\n([\s\S]*?)\n# - If ANY/);
+  assert.ok(header, 'ignore-set header not found');
+  const documented = [...header[1].matchAll(/^# {5}(\S+)/gm)].map(m => m[1]);
+  assert.deepEqual([...documented].sort(), [...ignores].sort(),
+    'the ci.yml header must document exactly the IGNORES entries');
+
+  // Behaviour, independent of how IGNORES is written: of every file under
+  // .github/tests, the preflight skips RSpec for exactly the ones workflow_guard
+  // runs. Markdown is the exception: the repo-wide '**/*.md' rule skips it, so it
+  // is checked against that rule instead. The synthetic README keeps that
+  // exception tested while no Markdown file is tracked here.
+  const walk = dir => fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
+    entry.isDirectory() ? walk(`${dir}/${entry.name}`) : [`${dir}/${entry.name}`]);
+  const testTree = [...new Set([...walk('.github/tests'), '.github/tests/README.md'])].sort();
+  for (const test of guardTests) assert.ok(testTree.includes(test), `${test} is outside .github/tests`);
+  const markdownIgnored = ignores.includes('**/*.md');
+  const skipped = [];
+  for (const file of testTree) {
+    const verdicts = [await shouldTest('pull_request', [file]), await shouldTest('push', [file])];
+    assert.equal(verdicts[0], verdicts[1], `${file}: pull_request and push disagree`);
+    if (markdownIgnored && file.endsWith('.md')) {
+      assert.equal(verdicts[0], 'false', `${file}: the '**/*.md' rule must skip RSpec`);
+      continue;
+    }
+    if (verdicts[0] === 'false') skipped.push(file);
+  }
+  assert.deepEqual(skipped, guardTests, 'the preflight must skip RSpec for exactly the workflow_guard tests');
+
+  const guardFiles = ['.github/workflows/guard-pre-branch-pr.yaml', '.github/workflows/ci.yml', ...guardTests];
   let preflightCases = 0;
   for (const eventName of ['pull_request', 'push']) {
     for (const [paths, expected] of [
       [guardFiles, 'false'],
+      ...guardTests.map(test => [[test], 'false']),
       [[...guardFiles, 'lib/lich.rb'], 'true'],
       [['spec/example_spec.rb'], 'true'],
       [['Gemfile'], 'true'],
