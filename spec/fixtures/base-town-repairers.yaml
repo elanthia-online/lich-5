@@ -1,0 +1,63 @@
+# Excerpt of dr-scripts data/base-town.yaml (main 6aeea48d), for
+# spec/lib/dragonrealms/commons/common_travel_town_repairer_spec.rb.
+# Each listed town keeps its currency and repairer keys, copied verbatim
+# with their YAML anchors; every other key and town is left out.
+---
+Arthe Dale:
+  currency: kronars
+Crossing:
+  currency: kronars
+  metal_repair: &catrox
+    id: 19093
+    name: Catrox
+  leather_repair: *catrox
+Riverhaven:
+  currency: lirums
+  leather_repair: &unspiek
+    id: 8737
+    name: Unspiek
+  metal_repair: *unspiek
+Rossman's Landing:
+  currency: lirums
+  leather_repair: *unspiek
+  metal_repair: *unspiek
+Therenborough:
+  currency: lirums
+  leather_repair: &theren_leather
+    id: 12209
+    name: Kamze
+  metal_repair: &theren_metal
+    id: 12218
+    name: Dagul
+Langenfirth:
+  currency: lirums
+  leather_repair: *theren_leather
+  metal_repair: *theren_metal
+Aesry:
+  currency: lirums
+  leather_repair:
+    id: 7229
+    name: Sefu
+  metal_repair:
+    id: 96
+    name: Shh'yris
+Fang Cove:
+  currency: dokoras
+  leather_repair:
+    id: 8391
+    name: Lakyan
+  metal_repair:
+    id: 8392
+    name: Osmandikar
+Muspar'i:
+  currency: lirums
+  metal_repair: &fekoeti
+    id: 11124
+    name: Fekoeti
+  leather_repair: *fekoeti # repairs both per game update; leather NPC was historically "on the Oasis"
+Hara'jaal:
+  currency: lirums
+  leather_repair: &ushei
+    id: 15313
+    name: Ushei
+  metal_repair: *ushei
