@@ -769,6 +769,36 @@ module Lich
         /Lucky for you!  That isn't damaged!/
       ].freeze
 
+      # What a repairer says when you can't pay. Matched only as the giver's
+      # own speech (see .give_item_reply_pattern), never on its own, so
+      # another player repeating it can't end a give.
+      # - Verrys: "Sorry, sir, but you don't have the coin for that." (log of
+      #   2026-12-11; dr-scripts crossing-repair.lic NO_COIN)
+      # - Catrox and Granzer: "You will need more coin if I am to be repairing
+      #   that!" (log of 2026-12-09; crossing-repair.lic NO_COIN). The shorter
+      #   prefix also covers the society clerks' "You will need more coin
+      #   before I'll repair that." (dr-scripts spec/workorders_spec.rb only;
+      #   unverified in a log), which comes on the first give.
+      GIVE_ITEM_NO_COIN_PHRASES = [
+        "you don't have the coin for that",
+        "You will need more coin"
+      ].freeze
+
+      # A repairer refusing the kind of item, matched as the giver's own
+      # speech. Source: dr-scripts crossing-repair.lic, data/base-crafting.yaml
+      # and spec/taskmaster_spec.rb ('Rangu says, "I don't work on those
+      # here."'); no dated log (unverified).
+      GIVE_ITEM_NOT_WORKED_PHRASES = [
+        "I don't work on those here"
+      ].freeze
+
+      # Handing over a holy weapon. Text from dr-scripts crossing-repair.lic
+      # (commit 5fd40f15, 2018, "Handle holy weapons"), no dated log. The ^
+      # assumes it is a game line with no speaker, so speech can't fake it;
+      # that framing is unverified. Should the line start otherwise, the give
+      # times out and returns nil, as it did before this pattern.
+      GIVE_ITEM_HOLY_WEAPON_PATTERN = /^You can't hand this weapon to another person!/.freeze
+
       #########################################
       # GEM POUCH FILL PATTERNS
       #########################################
@@ -2904,16 +2934,21 @@ module Lich
       #
       # Handles retry prompts, expired offers, and hand-swap scenarios.
       # Uses a 35-second timeout to allow the target time to accept.
+      # A repairer who wants more coin than you carry ends the give at once
+      # with one message; so do a repairer who won't work on the item and a
+      # holy weapon that can't be handed over (without a message).
       #
       # @param target [String] player name or NPC noun to give to
       # @param item [String, nil] item noun, or nil to give whatever is held
       # @param retries [Integer] remaining retry attempts before giving up (default 5)
-      # @return [Boolean, nil] true if accepted, false if declined/failed, nil on edge cases
+      # @return [Boolean, nil] true if accepted; false if declined, refused,
+      #   short of coin or failed; nil when no known reply came (timeout)
       #
       # @example Give to NPC for repair
       #   DRCI.give_item?("Ragge", "sword")
       #
       # @see .accept_item?
+      # @see GIVE_ITEM_NO_COIN_PHRASES
       def give_item?(target, item = nil, retries: 5)
         if retries <= 0
           Lich::Messaging.msg("bold", "DRCI: give_item? exceeded max retries")
@@ -2921,10 +2956,15 @@ module Lich
         end
 
         command = item ? "give #{item_ref(item)} to #{target}" : "give #{target}"
-        case DRC.bput(command, { 'timeout' => 35 }, /GIVE it again/, /give it to me again/, /^You don't need to specify the object/, /already has an outstanding offer/, GIVE_ITEM_SUCCESS_PATTERNS, GIVE_ITEM_FAILURE_PATTERNS)
+        no_coin = give_item_reply_pattern(target, GIVE_ITEM_NO_COIN_PHRASES)
+        not_worked = give_item_reply_pattern(target, GIVE_ITEM_NOT_WORKED_PHRASES)
+        case DRC.bput(command, { 'timeout' => 35 }, /GIVE it again/, /give it to me again/, /^You don't need to specify the object/, /already has an outstanding offer/, GIVE_ITEM_SUCCESS_PATTERNS, GIVE_ITEM_FAILURE_PATTERNS, no_coin, not_worked, GIVE_ITEM_HOLY_WEAPON_PATTERN)
         when *GIVE_ITEM_SUCCESS_PATTERNS
           true
-        when *GIVE_ITEM_FAILURE_PATTERNS
+        when no_coin
+          Lich::Messaging.msg("bold", "DRCI: #{target} wants more coin than you are carrying.")
+          false
+        when *GIVE_ITEM_FAILURE_PATTERNS, not_worked, GIVE_ITEM_HOLY_WEAPON_PATTERN
           false
         when /give it to me again/
           give_item?(target, item, retries: retries - 1)
@@ -2950,6 +2990,27 @@ module Lich
           end
         end
       end
+
+      # A line in which the giver itself says one of the phrases: it starts
+      # with the giver's name (after at most "A", "An" or "The" and one more
+      # word, then up to two capitalised title words: "A clerk", "The Crafty
+      # Lady Verrys", "Crafty Lady Verrys") and the phrase is inside the
+      # quote that follows. "Bob says, ...", "Kalak says to Verrys, ...",
+      # "Mallory asks Catrox, ..." and a name inside the quote don't match,
+      # so other players can't fake the reply. A blank or nil target names no
+      # one, so its pattern matches nothing.
+      #
+      # @param target [String, nil] the name the item is given to
+      # @param phrases [Array<String>] the reply texts, matched without regard to case
+      # @return [Regexp]
+      def give_item_reply_pattern(target, phrases)
+        return /(?!)/ if target.to_s.strip.empty?
+
+        name = Regexp.escape(target.to_s)
+        said = phrases.map { |phrase| Regexp.escape(phrase) }.join('|')
+        /^(?:(?i:an?|the)\s+(?:[\w'-]+\s+)?)?(?:[A-Z][\w'-]*\s+){0,2}(?i:#{name})\b[^"]*"[^"]*(?i:#{said})/
+      end
+      private_class_method :give_item_reply_pattern
 
       ACCEPT_SUCCESS_PATTERN = /You accept (?<name>\w+)'s offer and are now holding/.freeze
 
