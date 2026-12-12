@@ -19,7 +19,11 @@
 # - It classifies paths against a small ignore set:
 #     .github/workflows/**
 #     .github/actions/**
-#     .github/tests/test-guard-pre-branch-pr.sh (covered by workflow_guard)
+#     .github/tests/test-bundle-default-scripts.sh  (these five run in the
+#     .github/tests/test-curate-theirs.sh            workflow_guard job, not
+#     .github/tests/test-guard-pre-branch-pr.sh      in RSpec)
+#     .github/tests/test-next-beta-version.sh
+#     .github/tests/test-release-pr-guard.sh
 #     .gitattributes
 #     .gitignore
 #     .rubocop.yml
@@ -56,6 +60,9 @@
 # Maintenance
 # - To adjust what is considered "meta-only", edit the IGNORES array in the
 #   preflight script. Be conservative: do not add app code paths here.
+# - A test script added to workflow_guard goes in IGNORES and in the list
+#   above too. test-guard-pre-branch-pr.sh fails if the job, IGNORES and this
+#   list disagree.
 # ------------------------------------------------------------------------------
 #
 # The RSpec jobs below moved here unchanged from rspec_tests.yaml so ci-gate can
@@ -153,7 +160,12 @@ jobs:
             const IGNORES = [
               '.github/workflows/**',
               '.github/actions/**',
+              // Run by the workflow_guard job, not by RSpec.
+              '.github/tests/test-bundle-default-scripts.sh',
+              '.github/tests/test-curate-theirs.sh',
               '.github/tests/test-guard-pre-branch-pr.sh',
+              '.github/tests/test-next-beta-version.sh',
+              '.github/tests/test-release-pr-guard.sh',
               '.gitattributes',
               '.gitignore',
               '.rubocop.yml',
