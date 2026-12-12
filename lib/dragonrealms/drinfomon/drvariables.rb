@@ -233,6 +233,13 @@ module Lich
     # In those situations, we set use this value.
     UNKNOWN_DURATION = 1000 unless defined?(UNKNOWN_DURATION)
 
+    # Canonical town name => regex for what players type. Keys must match the
+    # town keys in dr-scripts data/base-town.yaml: DRC.get_town_name returns
+    # these names and scripts index town data with them. DRC.get_town_name
+    # keeps the first match, so no regex may accept another town's name, and
+    # scripts that take an item noun beside a town need multi-word towns to
+    # require their second word (Knife Clan needs "clan": a bare "knife" would
+    # be taken as the town).
     HOMETOWN_REGEX_MAP = {
       'Arthe Dale'        => /^(arthe( dale)?)$/i,
       'Crossing'          => /^(cross(ing)?)$/i,
@@ -260,7 +267,10 @@ module Lich
       'Boar Clan'         => /^(boar( clan)?)$/i,
       'Fang Cove'         => /^(fang( cove)?)$/i,
       "Muspar'i"          => /^(muspar'?i)$/i,
-      'Ain Ghazal'        => /^(ain( )?ghazal)$/i
+      'Ain Ghazal'        => /^(ain( )?ghazal)$/i,
+      'Knife Clan'        => /^(knife( )?clan)$/i,
+      'Chyolvea'          => /^(chyolvea( tayeu'?a)?)$/i,
+      "Hara'jaal"         => /^(hara'?jaal)$/i
     }.freeze
 
     # List of canonical town names, like 'Therenborough' and 'Langenfirth'.
