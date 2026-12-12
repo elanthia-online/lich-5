@@ -347,6 +347,9 @@ module Lich
       REPAIR_OWN_PROPER_CARE = /^(?:<[^>]+>)*Your excellent training in the ways of tool repair/i
       # The supplies repair_own_tools uses on each tool, in order.
       REPAIR_OWN_SUPPLIES = ['wire brush', 'oil'].freeze
+      # Most brush-and-oil passes repair_own_tools makes on one tool with
+      # until_repaired. How many passes a worn tool needs is not known.
+      REPAIR_OWN_MAX_PASSES = 10
 
       # Anchored so another player's speech can't start a trip to the shop.
       # The second form is the GET while invisible, from
@@ -1641,6 +1644,15 @@ module Lich
       # 'proper-repair' flag is still reset after each tool, as before, and
       # is not removed.
       #
+      # With +until_repaired+, each tool gets brush-and-oil passes until a
+      # rub or pour says "not damaged enough", or until
+      # {REPAIR_OWN_MAX_PASSES} passes, when a bold line says it stopped.
+      # Any other stop reply, timeout or missing supply ends the passes as
+      # above. The brush and oil are still checked for one use per tool;
+      # "Pour what" fetches more oil, but nothing fetches another brush
+      # partway through, so a brush that runs out stops the script as a
+      # missing brush does.
+      #
       # @param info [Hash] crafting town data with 'finisher-room',
       #   'finisher-number' and optionally 'wire-brush-number'
       # @param tools [Array<String>, String] tool names; a single String is
@@ -1648,10 +1660,23 @@ module Lich
       # @param bag [String, Integer] container for tools off the belt, or "#<id>"
       # @param bag_items [Array<String>, nil] items kept in +bag+
       # @param belt [Hash, nil] crafting belt settings ('name', 'items')
+      # @param until_repaired [Boolean] repeat the passes on each tool until
+      #   "not damaged enough" (or the cap); false (the default) makes one
+      #   pass per tool, as before
       # @return [Symbol, nil] :engaged when repairs stopped because the character is engaged; nil otherwise
       # @raise [SystemExit] when the wire brush or oil is missing (from
       #   get_crafting_item), after the hands are put away
-      def repair_own_tools(info, tools, bag, bag_items, belt)
+      # @note Unverified game behaviour: that each extra brush-and-oil pass
+      #   repairs more, and that "not damaged enough" means the tool is
+      #   fully repaired. Only the reply fragments matched here are known
+      #   (from dr-scripts repair.lic, which loops on them).
+      #
+      # @example One pass per tool (every caller today)
+      #   DRCC.repair_own_tools(info, %w[hammer tongs], 'backpack', [], belt)
+      #
+      # @example Repeat until the game says not damaged enough
+      #   DRCC.repair_own_tools(info, ['hammer'], 'backpack', [], nil, until_repaired: true)
+      def repair_own_tools(info, tools, bag, bag_items, belt, until_repaired: false)
         UserVars.immune_list ||= {} # declaring a hash unless hash already
         tools = Array(tools) # a single tool String becomes an Array; an Array stays the caller's own object
         UserVars.immune_list.reject! { |_k, v| v < Time.now } # removing anything from the immune list that has an expired timer
@@ -1666,7 +1691,7 @@ module Lich
             # The option (true) to continue if the fetch fails; a timed-out GET of a tool already held still counts.
             next unless DRCC.get_crafting_item(tool_name, bag, bag_items, belt, true) || DRCI.in_hands?(tool_name)
 
-            outcome = repair_own_tool_pass(info, tool_name, bag, bag_items, belt)
+            outcome = repair_own_tool(info, tool_name, bag, bag_items, belt, until_repaired)
             UserVars.immune_list.store(tool_name, Time.now + 7000) if Flags[REPAIR_OWN_PROPER_FLAG] # a Proper Forging Tool Care repair: immune for now plus 7000 seconds (just shy of 2 hours)
             Flags.reset(REPAIR_OWN_PROPER_FLAG)
             Flags.reset('proper-repair') # a caller's own flag, reset after each tool as before
@@ -1677,6 +1702,33 @@ module Lich
           Flags.delete(REPAIR_OWN_PROPER_FLAG)
         end
         nil
+      end
+
+      # Brush-and-oil passes on the tool in hand for repair_own_tools: one,
+      # or with +until_repaired+ more while each pass gives Roundtime for
+      # both, up to {REPAIR_OWN_MAX_PASSES}.
+      #
+      # @param info [Hash] crafting town data (see {.repair_own_tools})
+      # @param tool_name [String] the tool being repaired
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param bag_items [Array<String>, nil] items kept in +bag+
+      # @param belt [Hash, nil] crafting belt settings
+      # @param until_repaired [Boolean] repeat until "not damaged enough"
+      # @return [Symbol] the last pass's outcome, as {.repair_own_tool_pass}
+      # @raise [SystemExit] when the wire brush or oil is missing
+      # @api private
+      def repair_own_tool(info, tool_name, bag, bag_items, belt, until_repaired)
+        passes = 0
+        loop do
+          outcome = repair_own_tool_pass(info, tool_name, bag, bag_items, belt)
+          passes += 1
+          return outcome unless until_repaired && outcome == :repaired
+
+          if passes >= REPAIR_OWN_MAX_PASSES
+            Lich::Messaging.msg('bold', "DRCC: Stopped repairing #{tool_name} after #{passes} passes without a 'not damaged enough' reply.")
+            return outcome
+          end
+        end
       end
 
       # One wire brush and oil pass on the tool in hand for repair_own_tools.
@@ -1786,7 +1838,7 @@ module Lich
         Lich::Messaging.msg('bold', "DRCC: Could not put away #{item} while repairing #{tool_name}.") if stowed == false
         stowed
       end
-      private_class_method :repair_own_tool_pass, :repair_own_apply, :repair_own_get_supply, :repair_own_stow
+      private_class_method :repair_own_tool, :repair_own_tool_pass, :repair_own_apply, :repair_own_get_supply, :repair_own_stow
 
       # Makes sure +bag+ holds a consumable with at least +count+ uses. Gets
       # it from +bag+ and counts it; one with too few uses is disposed of and

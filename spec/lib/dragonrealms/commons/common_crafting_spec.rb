@@ -430,6 +430,20 @@ describe DRCC do
         expect(UserVars.immune_list.keys).to eq(['hammer'])
       end
 
+      it 'records the immunity when the line comes in a later pass with until_repaired' do
+        replies = { 'rub my hammer with my wire brush' => [DRCC::REPAIR_SUCCESS, DRCC::REPAIR_SUCCESS, DRCC::REPAIR_NOT_NEEDED] }
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          sent << command
+          game_line(proper_care_line) if command == 'pour my oil on my hammer' && sent.count(command) == 2
+          (replies[command] || []).shift || DRCC::REPAIR_SUCCESS
+        end
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt, until_repaired: true)
+
+        expect(sent.count('pour my oil on my hammer')).to eq(2)
+        expect(UserVars.immune_list.keys).to eq(['hammer'])
+      end
+
       it 'does not record the immunity when someone says the phrase, even past an unanchored caller flag' do
         flags.add('proper-repair', 'Your excellent training in the ways of tool repair') # as mining-buddy.lic:30 adds it
         stub_repair_lines('pour my oil on my hammer' => spoofed_line)
@@ -638,6 +652,96 @@ describe DRCC do
         DRCC.repair_own_tools(info, tools, bag, bag_items, belt)
 
         expect(tools).to eq(['mortar'])
+      end
+    end
+
+    context 'without until_repaired (the default)' do
+      before { stub_repair_replies }
+
+      it 'rubs and oils each tool once, even though the game never said not damaged enough' do
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(sent).to eq(['rub my hammer with my wire brush', 'pour my oil on my hammer'])
+      end
+    end
+
+    context 'with until_repaired: true' do
+      let(:rub) { 'rub my hammer with my wire brush' }
+      let(:pour) { 'pour my oil on my hammer' }
+
+      it 'repeats the rub and the pour until the game says not damaged enough' do
+        stub_repair_replies(rub => [DRCC::REPAIR_SUCCESS, DRCC::REPAIR_SUCCESS, DRCC::REPAIR_NOT_NEEDED])
+
+        result = DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt, until_repaired: true)
+
+        expect(sent).to eq([rub, pour, rub, pour, rub])
+        expect(stowed).to eq(['wire brush', 'oil', 'wire brush', 'oil', 'wire brush', 'hammer'])
+        expect(result).to be_nil
+      end
+
+      it 'stops when the oil says not damaged enough' do
+        stub_repair_replies(pour => [DRCC::REPAIR_SUCCESS, DRCC::REPAIR_NOT_NEEDED])
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt, until_repaired: true)
+
+        expect(sent).to eq([rub, pour, rub, pour])
+      end
+
+      it 'stops at REPAIR_OWN_MAX_PASSES passes, says so and goes on to the next tool' do
+        stub_repair_replies
+
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt, until_repaired: true)
+
+        expect(sent.count(rub)).to eq(DRCC::REPAIR_OWN_MAX_PASSES)
+        expect(sent.count(pour)).to eq(DRCC::REPAIR_OWN_MAX_PASSES)
+        expect(sent.count('rub my tongs with my wire brush')).to eq(DRCC::REPAIR_OWN_MAX_PASSES)
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to eq(["DRCC: Stopped repairing hammer after 10 passes without a 'not damaged enough' reply.",
+                  "DRCC: Stopped repairing tongs after 10 passes without a 'not damaged enough' reply."])
+      end
+
+      it 'caps the passes at 10' do
+        expect(DRCC::REPAIR_OWN_MAX_PASSES).to eq(10)
+      end
+
+      it 'stops all repairs on an engaged reply in a later pass and puts the tool away once' do
+        stub_repair_replies(rub => [DRCC::REPAIR_SUCCESS, DRCC::REPAIR_ENGAGED])
+
+        result = DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt, until_repaired: true)
+
+        expect(result).to eq(:engaged)
+        expect(sent).to eq([rub, pour, rub])
+        expect(stowed.count('hammer')).to eq(1)
+        expect(DRCC).not_to have_received(:get_crafting_item).with('tongs', any_args)
+      end
+
+      it 'leaves only that tool when a reply in a later pass times out' do
+        stub_repair_replies(pour                              => [DRCC::REPAIR_SUCCESS, ''],
+                            'rub my tongs with my wire brush' => DRCC::REPAIR_NOT_NEEDED)
+
+        DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt, until_repaired: true)
+
+        expect(sent).to eq([rub, pour, rub, pour, 'rub my tongs with my wire brush'])
+        expect(stowed).to eq(['wire brush', 'oil', 'wire brush', 'oil', 'hammer', 'wire brush', 'tongs'])
+      end
+
+      it 'fetches more oil on Pour what in a later pass and keeps going' do
+        stub_repair_replies(rub  => [DRCC::REPAIR_SUCCESS, DRCC::REPAIR_SUCCESS, DRCC::REPAIR_NOT_NEEDED],
+                            pour => [DRCC::REPAIR_SUCCESS, DRCC::REPAIR_POUR_WHAT, DRCC::REPAIR_SUCCESS])
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt, until_repaired: true)
+
+        expect(DRCC).to have_received(:check_consumables).with('oil', 8776, 6, bag, bag_items, belt)
+        expect(sent).to eq([rub, pour, rub, pour, pour, rub])
+      end
+
+      it 'checks the brush and the oil for one use per tool, as without it' do
+        stub_repair_replies(rub => DRCC::REPAIR_NOT_NEEDED)
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt, until_repaired: true)
+
+        expect(DRCC).to have_received(:check_consumables).with('oil', 8776, 6, bag, bag_items, belt, 1)
+        expect(DRCC).to have_received(:check_consumables).with('wire brush', 8776, 10, bag, bag_items, belt, 1)
       end
     end
 
