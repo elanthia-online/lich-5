@@ -156,12 +156,33 @@ function expectClosed(result, number = 6) {
   const ci = parseWorkflow(fs.readFileSync('.github/workflows/ci.yml', 'utf8'));
   const preflight = ci.jobs.test.steps.find(step => step.id === 'preflight').with.script;
   const classify = new vm.Script(`(async () => { ${preflight}\n})()`);
-  const guardFiles = ['.github/workflows/guard-pre-branch-pr.yaml',
-    '.github/workflows/ci.yml', '.github/tests/test-guard-pre-branch-pr.sh'];
+
+  // The workflow tests that workflow_guard runs, the ones IGNORES skips and the
+  // ones the header documents must be the same set, so a new workflow test
+  // cannot silently trigger (or silently skip) the RSpec matrix.
+  const testPath = /\.github\/tests\/[A-Za-z0-9_.-]+\.sh/g;
+  const guardTests = [...new Set(ci.jobs.workflow_guard.steps
+    .flatMap(step => (step.run || '').match(testPath) || []))].sort();
+  assert.ok(guardTests.length >= 5, `workflow_guard runs ${guardTests.length} test(s)`);
+  for (const test of guardTests) assert.ok(fs.existsSync(test), `${test} is missing`);
+  const ignoresSource = preflight.match(/const IGNORES = \[([\s\S]*?)\];/);
+  assert.ok(ignoresSource, 'IGNORES array not found');
+  const ignores = [...ignoresSource[1].matchAll(/'([^']+)'/g)].map(m => m[1]);
+  assert.deepEqual(ignores.filter(p => p.startsWith('.github/tests/')).sort(), guardTests,
+    'IGNORES must list exactly the tests workflow_guard runs');
+  const ciSource = fs.readFileSync('.github/workflows/ci.yml', 'utf8');
+  const header = ciSource.match(/small ignore set:\n([\s\S]*?)\n# - If ANY/);
+  assert.ok(header, 'ignore-set header not found');
+  const documented = [...header[1].matchAll(/^# {5}(\S+)/gm)].map(m => m[1]);
+  assert.deepEqual([...documented].sort(), [...ignores].sort(),
+    'the ci.yml header must document exactly the IGNORES entries');
+
+  const guardFiles = ['.github/workflows/guard-pre-branch-pr.yaml', '.github/workflows/ci.yml', ...guardTests];
   let preflightCases = 0;
   for (const eventName of ['pull_request', 'push']) {
     for (const [paths, expected] of [
       [guardFiles, 'false'],
+      ...guardTests.map(test => [[test], 'false']),
       [[...guardFiles, 'lib/lich.rb'], 'true'],
       [['spec/example_spec.rb'], 'true'],
       [['Gemfile'], 'true'],
