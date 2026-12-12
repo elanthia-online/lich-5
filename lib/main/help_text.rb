@@ -270,6 +270,11 @@ module Lich
             lich --script-dir=/my/scripts
             lich --data-dir=/my/data --temp-dir=/tmp/lich
             lich --temp-dir=/tmp/lich-Mychar --active-session-dir=/tmp/lich-sessions
+            lich --genie --dragonrealms --hosts-file=/tmp/lich/hosts
+
+          --hosts-file is the hosts file Lich edits while it waits for a front
+          end on the game port (no --login); --hosts-dir=DIR means DIR/hosts.
+          If the file does not exist, Lich changes no hosts file.
         TEXT
       end
 

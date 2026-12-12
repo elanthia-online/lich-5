@@ -1330,6 +1330,40 @@ test('a stale click is not retried when its panel is replaced while a status lin
   assert.equal(dom.window.document.querySelectorAll('.notification').length, 1);
 });
 
+// A held tick follows strictly and held text plainly, between the same two
+// trees. Whichever control the redraw visits first must not decide the other's
+// answer, so both DOM orders are checked.
+for (const fieldFirst of [false, true]) {
+  test(`a held tick and held text in a replaced panel each keep their own lookup (${fieldFirst ? 'field' : 'checkbox'} first)`, t => {
+    const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
+    const { document, Event } = dom.window;
+    receive({ type: 'hello', pages: [{ address: 'panel' }] });
+    const render = (generation, saved, name) => {
+      const cid = `root/stack:${saved ? 1 : 0}`;
+      const controls = [{ type: 'checkbox', props: { label: 'Done', checked: false } }, { type: 'text_input', props: { value: '', change_mode: 'input' } }];
+      if (fieldFirst) controls.reverse();
+      const children = [{ type: 'text', cid: `${cid}/text:0`, props: { content: name }, children: [] }]
+        .concat(controls.map((control, index) => ({ ...control, cid: `${cid}/${control.type}:${index + 1}`, children: [] })));
+      receive({ type: 'render', page: 'panel', generation, input_requests: {},
+        bindings: Object.fromEntries(children.slice(1).map(child => [child.cid, ['change']])),
+        tree: { type: 'page', cid: 'root', props: {}, children: (saved ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' }, children: [] }] : []).concat([
+          { type: 'stack', cid, props: {}, children }]) } });
+    };
+    const box = () => document.querySelector('input[type="checkbox"]');
+    const field = () => document.querySelector('input:not([type="checkbox"])');
+    render(1, false, 'A');
+    box().click();
+    field().value = 'note';
+    field().dispatchEvent(new Event('input'));
+    assert.deepEqual(sent.filter(message => message.event === 'change').map(message => message.cid).sort(),
+      ['root/stack:0/checkbox:' + (fieldFirst ? 2 : 1), 'root/stack:0/text_input:' + (fieldFirst ? 1 : 2)]);
+    // A status line appears and the panel's text changes, before either is applied.
+    render(2, true, 'X');
+    assert.equal(field().value, 'note', 'the unsent text follows its field');
+    assert.equal(box().checked, false, "the tick is not shown on X's Done");
+  });
+}
+
 test('a stale click is retried on its button when a disabled look-alike is appended after it', t => {
   const { dom, sent, receive } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'profile' }] });

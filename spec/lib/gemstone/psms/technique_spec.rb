@@ -38,6 +38,20 @@ RSpec.describe Lich::Gemstone::PSMS::Technique do
     end
   end
 
+  describe '.free_under' do
+    it 'raises on the first check under the buff when an only: name is not a technique in the category' do
+      category = Module.new do
+        extend Lich::Gemstone::PSMS::Technique
+        techniques({ 'test_strike' => { short_name: 'teststrike', type: :attack, cost: { stamina: 10 } } },
+                   type: 'TestCategory', verb: 'test')
+        free_under 'Shadow Dance', only: 'silent_strike', affects: :cost
+      end
+      expect(category.affordable?('teststrike')).to be(true) # buff down: the only: list is never read
+      effects('Buffs', 'Shadow Dance')
+      expect { category.affordable?('teststrike') }.to raise_error(ArgumentError)
+    end
+  end
+
   describe '.cost' do
     it 'prices a technique at its cooldown cost while its cooldown is active' do
       expect(cman.cost('burst')).to eq(stamina: 30)
