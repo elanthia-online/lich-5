@@ -1418,6 +1418,94 @@ test('a sent checkbox follows its control when a redraw moves its ID, and never 
   assert.deepEqual(sent.at(-1).submission, [false, true], 'Save submits B ticked and A as the server has it');
 });
 
+test('unsent drafts, a password and keyboard focus follow their controls when a redraw moves their IDs', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'form' }] });
+  // A status line inserted above unkeyed fields moves every ID below it by one.
+  const render = (generation, shifted) => {
+    const offset = shifted ? 1 : 0;
+    receive({ type: 'render', page: 'form', generation,
+      bindings: { [`root/button:${offset + 3}`]: ['activate'], [`root/button:${offset + 4}`]: ['activate'] },
+      tree: { type: 'page', cid: 'root', props: {}, children: (shifted ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat([
+        { type: 'text_input', cid: `root/text_input:${offset}`, props: { label: 'Name', value: '' } },
+        { type: 'text_input', cid: `root/text_input:${offset + 1}`, props: { label: 'Town', value: '' } },
+        { type: 'password_input', cid: `root/password_input:${offset + 2}`, props: { label: 'Password' } },
+        { type: 'button', cid: `root/button:${offset + 3}`, props: { label: 'Delete' }, children: [] },
+        { type: 'button', cid: `root/button:${offset + 4}`, props: { label: 'Save' }, children: [] }
+      ]) } });
+  };
+  const fields = () => [...document.querySelectorAll('input')].map(input => input.value);
+  render(1, false);
+  document.querySelectorAll('input')[1].value = 'Leth';
+  document.querySelectorAll('input')[2].value = 'hunter2';
+  [...document.querySelectorAll('button')].find(button => button.textContent === 'Save').focus();
+  render(2, true);
+  assert.deepEqual(fields(), ['', 'Leth', 'hunter2'], 'each draft stays in its own field');
+  assert.equal(document.activeElement?.textContent, 'Save', 'Enter must still press Save, not Delete, which took its ID');
+});
+
+test('focus on a per-row Delete never moves to another row when its row is deleted', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'focus' }] });
+  // Flat rows with a Delete on the selected one: deleting the last row selects
+  // the previous, whose Delete aligns where the deleted one was.
+  const render = (generation, names, selected) => {
+    const children = [];
+    names.forEach(name => {
+      children.push({ type: 'text', cid: `root/text:${children.length}`, props: { content: name } });
+      if (name === selected) children.push({ type: 'button', cid: `root/button:${children.length}`, props: { label: 'Delete' }, children: [] });
+    });
+    receive({ type: 'render', page: 'focus', generation, bindings: Object.fromEntries(children.filter(child => child.type === 'button').map(child => [child.cid, ['activate']])),
+      tree: { type: 'page', cid: 'root', props: {}, children } });
+  };
+  render(1, ['A', 'B'], 'B');
+  document.querySelector('button').focus();
+  assert.equal(document.activeElement?.dataset.cid, 'root/button:2');
+  render(2, ['A'], 'A');
+  assert.notEqual(document.activeElement?.tagName, 'BUTTON', "Enter must not delete A, whose Delete aligns where B's was");
+});
+
+test('unsent drafts survive a keyed field being relabelled and a status line changing above a nested form', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'nested' }] });
+  const render = (generation, count) => receive({ type: 'render', page: 'nested', generation, bindings: {},
+    tree: { type: 'page', cid: 'root', props: {}, children: [
+      { type: 'text', cid: 'root/text:0', props: { content: `Updated ${count}` } },
+      { type: 'text_input', cid: 'root/search', props: { key: 'search', label: `Search ${count} items`, value: '' } },
+      { type: 'stack', cid: 'root/stack:1', props: {}, children: ['Arrows', 'Bolts'].map((name, index) => ({
+        type: 'stack', cid: `root/stack:1/stack:${index}`, props: {}, children: [
+          { type: 'text', cid: `root/stack:1/stack:${index}/text:0`, props: { content: name } },
+          { type: 'text_input', cid: `root/stack:1/stack:${index}/text_input:1`, props: { label: 'Count', value: '' } }
+        ] })) }
+    ] } });
+  render(1, 4);
+  const inputs = () => [...document.querySelectorAll('input')];
+  inputs()[0].value = 'Mahtra';
+  inputs()[2].value = '20';
+  render(2, 5);
+  assert.deepEqual(inputs().map(input => input.value), ['Mahtra', '', '20']);
+});
+
+for (const [change, laterStatus, laterCount, expected] of [['kept while nothing around it changes', false, 2, ['', 'second']],
+  ['kept in its own field when a status line appears above both', true, 2, ['', 'second']],
+  ['dropped once one of the two is gone, never moved to the other', false, 1, ['']]]) {
+  test(`an unsent draft in one of two fields that look the same is ${change}`, t => {
+    const { dom, receive } = fixture(); t.after(() => dom.window.close());
+    const { document } = dom.window;
+    receive({ type: 'hello', pages: [{ address: 'pair' }] });
+    const render = (generation, status, count) => receive({ type: 'render', page: 'pair', generation, bindings: {},
+      tree: { type: 'page', cid: 'root', props: {}, children: (status ? [{ type: 'text', cid: 'root/text:0', props: { content: 'Saved' } }] : []).concat(
+        Array.from({ length: count }, (_unused, index) => ({ type: 'text_input', cid: `root/text_input:${index + (status ? 1 : 0)}`, props: { value: '' } }))) } });
+    render(1, false, 2);
+    document.querySelectorAll('input')[1].value = 'second';
+    render(2, laterStatus, laterCount);
+    assert.deepEqual([...document.querySelectorAll('input')].map(input => input.value), expected);
+  });
+}
+
 function refusalFixture(t) {
   const result = fixture();
   t.after(() => result.dom.window.close());
@@ -1960,6 +2048,37 @@ for (const opening of ['client', 'server']) {
     assert.equal(document.activeElement, trigger('inner'));
     assert.equal(trigger('inner').getAttribute('aria-expanded'), 'false');
     assert.equal(trigger('outer').getAttribute('aria-expanded'), 'true');
+  });
+}
+
+// A focused menu entry follows strictly, like a retry: when the line before
+// it vanished and another line of its kind moved up, the entry may now belong
+// to another row, so focus goes to the menu rather than to an entry the next
+// Enter would press.
+for (const withClose of [true, false]) {
+  test(`a focused menu entry is not kept when its row's line vanished (${withClose ? 'with' : 'without'} another entry)`, t => {
+    const { dom, receive, sent } = fixture();
+    t.after(() => dom.window.close());
+    const { document } = dom.window;
+    receive({ type: 'hello', pages: [{ address: 'menu-rows' }] });
+    const render = (generation, names) => receive({ type: 'render', page: 'menu-rows', generation,
+      bindings: { menu: ['dismiss'], close: ['activate'], [`menu/button:${names.length + 1}`]: ['activate'] }, submissions: {},
+      tree: { type: 'page', cid: 'root', props: {}, children: [
+        { type: 'group', cid: 'menu', props: { menu: 'context', key: 'actions', open: true }, children: [
+          ...(withClose ? [{ type: 'button', cid: 'close', props: { label: 'Close', key: 'close' } }] : []),
+          ...names.map((name, index) => ({ type: 'text', cid: `menu/text:${index + 1}`, props: { content: name } })),
+          { type: 'button', cid: `menu/button:${names.length + 1}`, props: { label: 'Delete' } }
+        ] }
+      ] } });
+    render(1, ['A', 'B']);
+    const del = document.querySelector('[data-cid="menu/button:3"]');
+    del.focus();
+    assert.equal(document.activeElement, del);
+    render(2, ['A']);
+    const now = document.querySelector('[data-cid="menu/button:2"]');
+    assert.notEqual(document.activeElement, now, "focus must not sit on the Delete that is now A's");
+    assert.equal(document.activeElement?.tagName === 'BUTTON', false);
+    assert.equal(sent.filter(message => message.type === 'event').length, 0);
   });
 }
 

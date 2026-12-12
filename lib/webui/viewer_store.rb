@@ -21,6 +21,10 @@ module Lich
       # replay. An event older than this is refused, and the browser's own
       # retry, which aligns the trees the same way, takes over.
       REPLAY_IDENTITY_GENERATIONS = 8
+      # Viewer values of vanished controls kept per viewer, by the control's
+      # place (ControlIdentities), until a control appears there. The oldest are
+      # forgotten first.
+      PARKED_VALUE_LIMIT = 256
       # +cid+ names the control a stale event was redirected to, when its ID moved.
       Admission = Data.define(:render, :widget_revision, :accepted_at, :cid)
       ReleaseAdmission = Data.define(:render, :epoch, :cid, :accepted_at)
@@ -37,6 +41,9 @@ module Lich
         attr_reader :release_epochs
         # @return [Hash{Integer => ControlIdentities}] tree shapes by delivered generation
         attr_reader :control_identities
+        # @return [Hash{Integer => Array(Hash{Symbol => Object}, Component)}] values of vanished
+        #   controls by place, with the component each was
+        attr_reader :parked_values
         attr_accessor :release_request
 
         # Creates independent viewer identity, resume capability, and local state for a page.
@@ -65,6 +72,7 @@ module Lich
           @release_epochs = {}
           @release_request = nil
           @control_identities = {}
+          @parked_values = {}
           @suspension = nil
         end
 
@@ -295,6 +303,7 @@ module Lich
         attachment_values(attachment).clear
         attachment.input_requests.clear
         attachment.control_identities.clear
+        attachment.parked_values.clear
         attachment_read_only(attachment).clear
         attachment.render = nil
         attachment.delivered_generation = nil

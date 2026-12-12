@@ -52,6 +52,26 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(rendered[:rows].map { |row| row[:expanded] }).to eq([false, true])
   end
 
+  it "keeps a viewer's collapsed tree row when a sibling inserted above moves the table's ID" do
+    state = { status: false }
+    rows = [{ key: 'old', cells: { name: 'Old' }, expanded: true }]
+    table_page = Lich::WebUI::Page.new(owner: owner, id: 'tree', title: 'Tree') do
+      text(content: 'Saved') if state[:status]
+      table(columns: [{ key: 'name', label: 'Name' }], rows: rows)
+    end
+    store = described_class.new
+    viewer = store.attach(connection_id: 'one', address: 'tree', page: table_page)
+    first = table_page.render
+    store.deliver(viewer, first)
+    component = first.tree.each.find { |node| node.type == :table }
+    store.update(viewer, component, :row_toggle, row: 'old', expanded: false)
+    state[:status] = true
+    store.deliver(viewer, table_page.render)
+    table = store.serialize(viewer)[:children].find { |child| child[:type].to_s == 'table' }
+    expect(table[:cid]).not_to eq(component.cid)
+    expect(table[:props][:expanded]).to eq([])
+  end
+
   it 'refuses repeated attachment without retaining unreachable viewers' do
     now = 100.0
     store = described_class.new(clock: -> { now })

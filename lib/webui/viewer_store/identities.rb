@@ -213,9 +213,13 @@ module Lich
       # The shape of one delivered tree, kept per generation to find a control
       # of one tree in a later one (#locate). It holds, for each component, its
       # parent, its children, a digest of its step (a keyed child's ID segment;
-      # an unkeyed child's whole visible content) and its type and label.
+      # an unkeyed child's whole visible content), its type and label, and its
+      # place: at every level from the page down, the steps of the siblings
+      # before it and the type, label and key of the container it is in, ending
+      # in its own step. A place is unique in its tree; a value set aside for a
+      # vanished control returns only to a control at the same place.
       ControlIdentities = Data.define(:root, :parent_by_cid, :children_by_cid, :index_by_cid, :step_by_cid, :sign_by_cid,
-                                      :keyed_by_cid) do
+                                      :keyed_by_cid, :place_by_cid, :cid_by_place) do
         # Finds where a control of an earlier tree is in this one, by aligning
         # its siblings, then its parent's siblings and so on up to the page
         # (SiblingAlignment.map). A keyed step is found by its key alone,
@@ -363,17 +367,28 @@ module Lich
         steps = {}
         signs = {}
         keyed = {}
+        # A container's part of its children's places: what came before it at
+        # every level, its type and label, and its key when keyed (another key is
+        # another item), not its whole content, so a line after a hidden field
+        # changing does not move the field's place.
+        anchors = { tree.cid => 0 }
+        places = { tree.cid => 0 }
         tree.each do |node|
           signs[node.cid] = [node.type, node.props[:label]].freeze
           children[node.cid] = node.children.map(&:cid).freeze
+          before = 0
           node.children.each_with_index do |child, index|
             parents[child.cid] = node.cid
             indexes[child.cid] = index
             keyed[child.cid] = true unless child.props[:key].nil?
             steps[child.cid] = keyed[child.cid] ? [:keyed, identity_segment(node, child)].hash : [:content, identity_digest(child, digests)].hash
+            places[child.cid] = [anchors[node.cid], before, steps[child.cid]].hash
+            anchors[child.cid] = [anchors[node.cid], before, child.type, child.props[:label], keyed[child.cid] && steps[child.cid]].hash
+            before = [before, steps[child.cid]].hash
           end
         end
-        ControlIdentities.new(tree.cid, parents.freeze, children.freeze, indexes.freeze, steps.freeze, signs.freeze, keyed.freeze)
+        ControlIdentities.new(tree.cid, parents.freeze, children.freeze, indexes.freeze, steps.freeze, signs.freeze, keyed.freeze,
+                              places.freeze, places.invert.freeze)
       end
 
       # A keyed step's own ID segment (its type and key, TreeBuilder#component),

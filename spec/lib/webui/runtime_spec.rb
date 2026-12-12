@@ -861,6 +861,404 @@ RSpec.describe Lich::WebUI::Runtime do
     expect(first_connection.sent.map { |message| message['reason'] }).to include('stale_generation', 'component_id')
   end
 
+  describe 'viewer values when an unkeyed sibling moves a control to another ID' do
+    let(:state) { { status: false, boxes: %w[A B], field: true } }
+    let(:page) do
+      shown = state
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: 'values', title: 'Values') do
+        text(content: 'Saved') if shown[:status]
+        shown[:boxes].each { |label| checkbox(label: label, checked: false, on: { change: ->(_event) {} }) }
+        text_input(label: 'Name', value: '', on: { change: ->(_event) {} }) if shown[:field]
+      end)
+    end
+
+    def drain
+      finished = Queue.new
+      runtime.dispatch(owner: owner) { finished << true }
+      expect(finished.pop(timeout: 2)).to be(true)
+    end
+
+    def change(address, render, cid, value, request)
+      result = runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: cid,
+                                                event: 'change', payload: { value: value }, request: request)
+      expect(result).to eq(:queued)
+      drain
+    end
+
+    # The newest delivered tree's components by label, with their delivered props.
+    def shown
+      tree = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+      tree.fetch('children').to_h { |child| [child.dig('props', 'label') || child.dig('props', 'content'), child] }
+    end
+
+    it "keeps a viewer's tick on its checkbox, not on the one that took its ID" do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(true)
+    end
+
+    it 'keeps typed text in its field when the field moves to another ID' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('Name')['cid'], 'Mahtra', 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      expect(shown.fetch('Name').dig('props', 'value')).to eq('Mahtra')
+    end
+
+    it 'keeps typed text in a keyed field whose label changes, and in a field whose placeholder changes' do
+      count = { n: 4 }
+      fields = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'search', title: 'Search') do
+        text_input(key: 'search', label: "Search #{count[:n]} items", value: '', on: { change: ->(_event) {} })
+        text_input(placeholder: "#{count[:n]} left", value: '', on: { change: ->(_event) {} })
+      end)
+      address, render = attach(first_connection, fields)
+      keyed, plain = render.fetch('tree').fetch('children').map { |child| child['cid'] }
+      change(address, render, keyed, 'Mahtra', 5)
+      change(address, first_connection.sent.reverse.find { |message| message['tree'] }, plain, 'Kvofe', 6)
+      count[:n] = 5
+      runtime.refresh(fields)
+
+      values = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'value') }
+      expect(values).to eq(%w[Mahtra Kvofe])
+    end
+
+    it 'keeps typed text in a nested form when a status line above it changes' do
+      tick = { n: 1 }
+      form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'nested', title: 'Nested') do
+        text(content: "Updated #{tick[:n]}")
+        stack do
+          %w[Arrows Bolts].each { |name| stack { text(content: name); text_input(label: 'Count', value: '', on: { change: ->(_event) {} }) } }
+        end
+      end)
+      address, render = attach(first_connection, form)
+      field = form.render.tree.each.find { |node| node.type == :text_input }.cid
+      change(address, render, field, '20', 5)
+      tick[:n] = 2
+      runtime.refresh(form)
+
+      tree = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+      found = []
+      walk = ->(component) { found << component.dig('props', 'value') if component['type'] == 'text_input'; (component['children'] || []).each(&walk) }
+      walk.call(tree)
+      expect(found).to eq(['20', ''])
+    end
+
+    it 'never gives a vanished row its tick back on a different row that appears later' do
+      rows = { names: %w[X] }
+      list = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'later', title: 'Later') do
+        rows[:names].each { |name| stack { text(content: name); checkbox(label: 'On', checked: false, on: { change: ->(_event) {} }) } }
+      end)
+      address, render = attach(first_connection, list)
+      change(address, render, list.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      rows[:names] = []
+      runtime.refresh(list)
+      rows[:names] = %w[Y]
+      runtime.refresh(list)
+
+      box = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').first.fetch('children').last
+      expect(box.dig('props', 'checked')).to be(false)
+    end
+
+    it 'gives a vanished control its value back when it reappears, and never to the control that took its ID' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      state[:status] = true
+      runtime.refresh(page)
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+
+      # B comes back where it was, after A and with nothing new above them.
+      state[:boxes] = %w[A B]
+      state[:status] = false
+      runtime.refresh(page)
+      expect(shown.fetch('A').dig('props', 'checked')).to be(false)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(true)
+    end
+
+    it 'seeds the declared value when a vanished control comes back somewhere else' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      runtime.refresh(page)
+      # Back with a status line above it: not the place it left, so not its tick.
+      state[:boxes] = %w[A B]
+      state[:status] = true
+      runtime.refresh(page)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(false)
+    end
+
+    it 'never lets a value set aside at a place overwrite the control that followed into it' do
+      address, render = attach(first_connection, page)
+      change(address, render, shown.fetch('B')['cid'], true, 5)
+      state[:boxes] = %w[A]
+      runtime.refresh(page)
+      # B comes back below a status line, so unticked, and then moves up into
+      # the place its tick was set aside at: the tick it shows now stays.
+      state[:boxes] = %w[A B]
+      state[:status] = true
+      runtime.refresh(page)
+      state[:status] = false
+      runtime.refresh(page)
+      expect(shown.fetch('B').dig('props', 'checked')).to be(false)
+    end
+
+    it 'gives a hidden field its typed text back when a line after it in its section changed meanwhile' do
+      state = { shown: true, synced: '10:01' }
+      form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'synced', title: 'Synced') do
+        stack do
+          text(content: 'Notes')
+          text_input(label: 'Note', value: '', on: { change: ->(_event) {} }) if state[:shown]
+          text(content: "Last synced #{state[:synced]}")
+        end
+      end)
+      address, render = attach(first_connection, form)
+      change(address, render, form.render.tree.each.find { |node| node.type == :text_input }.cid, 'half done', 5)
+      state[:shown] = false
+      runtime.refresh(form)
+      state[:synced] = '10:02'
+      state[:shown] = true
+      runtime.refresh(form)
+
+      field = form.render.tree.each.find { |node| node.type == :text_input }
+      expect(viewers.property(viewers.attachments_for(form).first, field, :value)).to eq('half done')
+    end
+
+    it 'never gives an editor opened for another item the text typed for the first' do
+      state = { editing: 'A' }
+      notes = { 'A' => 'note for A', 'B' => 'note for B' }
+      editor = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'editor', title: 'Editor') do
+        text(content: 'Items')
+        text_input(label: 'Note', value: notes[state[:editing]], on: { change: ->(_event) {} }) if state[:editing]
+      end)
+      address, render = attach(first_connection, editor)
+      change(address, render, editor.render.tree.each.find { |node| node.type == :text_input }.cid, 'half-typed for A', 5)
+      state[:editing] = nil
+      runtime.refresh(editor)
+      state[:editing] = 'B'
+      runtime.refresh(editor)
+
+      field = editor.render.tree.each.find { |node| node.type == :text_input }
+      expect(viewers.property(viewers.attachments_for(editor).first, field, :value)).to eq('note for B')
+    end
+
+    # The second review of this layer: keyed rows keep their values when the
+    # list reorders, a moved unkeyed row's value never goes to the row that
+    # took its place, and a parked value never crosses into another key.
+    def picks_page(id, state, keyed:)
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: id, title: id) do
+        state[:names].each { |name| stack(key: (name if keyed)) { text(content: name); checkbox(label: 'Pick', checked: false, on: { change: ->(_event) {} }) } }
+      end)
+    end
+
+    def pick_of(page, name) = page.render.tree.children.find { |row| row.children.first.props[:content] == name }.children.last
+    def ticked?(page, name) = viewers.property(viewers.attachments_for(page).first, pick_of(page, name), :checked)
+
+    { 'swap' => [%w[a b], %w[b a]], 'rotation' => [%w[a b c], %w[b c a]] }.each do |change, (from, to)|
+      it "keeps an unsent tick on a keyed row across a #{change} of the list" do
+        state = { names: from }
+        picks = picks_page("picks-#{change}", state, keyed: true)
+        address, render = attach(first_connection, picks)
+        change(address, render, pick_of(picks, 'a').cid, true, 5)
+        state[:names] = to
+        runtime.refresh(picks)
+        expect(ticked?(picks, 'a')).to be(true)
+        expect(to.reject { |name| name == 'a' }.map { |name| ticked?(picks, name) }).to all(be(false))
+      end
+    end
+
+    it "never gives a moved unkeyed row's tick to the row that took its old place" do
+      state = { names: %w[A B C] }
+      picks = picks_page('picks-moved', state, keyed: false)
+      address, render = attach(first_connection, picks)
+      change(address, render, pick_of(picks, 'A').cid, true, 5)
+      state[:names] = %w[X B C A]
+      runtime.refresh(picks)
+      expect(ticked?(picks, 'X')).to be(false)
+    end
+
+    it "never gives a keyed panel's parked tick to a panel with another key" do
+      state = { current: 'A' }
+      panel = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'panel', title: 'Panel') do
+        text(content: 'Details')
+        stack(key: state[:current]) { checkbox(label: 'Confirm', checked: false, on: { change: ->(_event) {} }) } if state[:current]
+      end)
+      address, render = attach(first_connection, panel)
+      change(address, render, panel.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      state[:current] = nil
+      runtime.refresh(panel)
+      state[:current] = 'B'
+      runtime.refresh(panel)
+      box = panel.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(panel).first, box, :checked)).to be(false)
+      # Panel A back with its own key: its own tick returns.
+      state[:current] = nil
+      runtime.refresh(panel)
+      state[:current] = 'A'
+      runtime.refresh(panel)
+      box = panel.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(panel).first, box, :checked)).to be(true)
+    end
+
+    it 'keeps typed text when a banner appears above its form while a line in the form changes' do
+      state = { banner: false, count: 1 }
+      form = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'banner', title: 'Banner') do
+        text(content: 'Banner') if state[:banner]
+        stack do
+          text(content: "Updated #{state[:count]}")
+          text_input(label: 'Name', value: '', on: { change: ->(_event) {} })
+        end
+      end)
+      address, render = attach(first_connection, form)
+      change(address, render, form.render.tree.each.find { |node| node.type == :text_input }.cid, 'typed', 5)
+      state[:banner] = true
+      state[:count] = 2
+      runtime.refresh(form)
+      field = form.render.tree.each.find { |node| node.type == :text_input }
+      expect(viewers.property(viewers.attachments_for(form).first, field, :value)).to eq('typed')
+    end
+
+    it 'keeps a collapsed row collapsed when a hidden table is shown again' do
+      state = { shown: true }
+      tree = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'rows', title: 'Rows') do
+        text(content: 'Inventory')
+        if state[:shown]
+          table(columns: [{ key: 'name', label: 'Name' }], expanded: ['a'], on: { row_toggle: ->(_event) {} },
+                rows: [{ key: 'a', cells: { name: 'A' } }, { key: 'a1', parent: 'a', cells: { name: 'A1' } }, { key: 'b', cells: { name: 'B' } }])
+        end
+      end)
+      address, render = attach(first_connection, tree)
+      table = tree.render.tree.each.find { |node| node.type == :table }
+      runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: table.cid,
+                                       event: 'row_toggle', payload: { row: 'a', expanded: false }, request: 5)
+      drain
+      state[:shown] = false
+      runtime.refresh(tree)
+      state[:shown] = true
+      runtime.refresh(tree)
+      table = tree.render.tree.each.find { |node| node.type == :table }
+      expect(viewers.property(viewers.attachments_for(tree).first, table, :expanded)).to eq([])
+    end
+
+    it "parks every property of a vanished table, not only the last, and gives them back when it is shown again" do
+      shown_table = { on: true }
+      inventory = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'inventory', title: 'Inventory') do
+        text(content: 'Inventory')
+        if shown_table[:on]
+          table(columns: [{ key: 'name', label: 'Name' }], rows: [{ key: 'a', cells: { name: 'A' } }, { key: 'b', cells: { name: 'B' } }],
+                selection: :single, on: { selection_change: ->(_event) {}, cursor_change: ->(_event) {} })
+        end
+      end)
+      address, render = attach(first_connection, inventory)
+      table = render.fetch('tree').fetch('children').last['cid']
+      runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'], cid: table,
+                                       event: 'selection_change', payload: { rows: ['b'] }, request: 5)
+      drain
+      latest = first_connection.sent.reverse.find { |message| message['tree'] }
+      runtime.handle(first_connection, type: 'event', page: address, generation: latest['generation'], cid: table,
+                                       event: 'cursor_change', payload: { row: 'b' }, request: 6)
+      drain
+      shown_table[:on] = false
+      runtime.refresh(inventory)
+      shown_table[:on] = true
+      runtime.refresh(inventory)
+
+      props = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').last['props']
+      expect(props['selected']).to eq(['b'])
+      expect(props['cursor']).to include('row' => 'b')
+    end
+
+    it 'keeps a tick on one of two checkboxes that look the same while nothing around them changes' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      change(address, render, render.fetch('tree').fetch('children').last['cid'], true, 5)
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false, true])
+    end
+
+    it 'keeps a tick on the second of two checkboxes that look the same when a status line appears above both' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      boxes = render.fetch('tree').fetch('children')
+      change(address, render, boxes.last['cid'], true, 5)
+      state[:status] = true
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children')
+                                .select { |child| child['type'] == 'checkbox' }.map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false, true])
+    end
+
+    it 'drops a tick on one of two checkboxes that look the same once one of them is gone, since it could land on the other' do
+      state[:boxes] = %w[On On]
+      state[:field] = false
+      address, render = attach(first_connection, page)
+      boxes = render.fetch('tree').fetch('children')
+      change(address, render, boxes.first['cid'], true, 5)
+      state[:boxes] = %w[On]
+      runtime.refresh(page)
+      runtime.refresh(page)
+
+      checked = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree').fetch('children').map { |child| child.dig('props', 'checked') }
+      expect(checked).to eq([false])
+    end
+
+    # The second review's cases: values follow their control only where the
+    # trees align, so a tick never moves to another row's control.
+    {
+      'flat'     => ->(name, box) { text(content: name); box&.call },
+      'in a row' => ->(name, box) { stack { text(content: name); box&.call } }
+    }.each do |layout, row|
+      it "keeps an unsent tick off the next row's checkbox when the selection moves (#{layout})" do
+        selection = { names: %w[A B], selected: 'A' }
+        rows = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'favourites', title: 'Favourites') do
+          selection[:names].each do |name|
+            box = -> { checkbox(label: 'Favourite', checked: false, on: { change: ->(_event) {} }) } if selection[:selected] == name
+            instance_exec(name, box, &row)
+          end
+        end)
+        address, render = attach(first_connection, rows)
+        change(address, render, rows.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+        selection[:selected] = 'B'
+        runtime.refresh(rows)
+        runtime.refresh(rows)
+
+        expect(rows.render.tree.each.find { |node| node.type == :checkbox }.then { |box| viewers.property(viewers.attachments_for(rows).first, box, :checked) }).to be(false)
+        latest = first_connection.sent.reverse.find { |message| message['tree'] }.fetch('tree')
+        found = []
+        walk = ->(component) { found << component.dig('props', 'checked') if component['type'] == 'checkbox'; (component['children'] || []).each(&walk) }
+        walk.call(latest)
+        expect(found).to eq([false])
+      end
+    end
+
+    it 'never gives a vanished nested row its tick back on a different row that appears later' do
+      rows = { names: %w[X], status: false }
+      list = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'deeper', title: 'Deeper') do
+        text(content: 'Status') if rows[:status]
+        rows[:names].each { |name| stack { text(content: name); stack { checkbox(label: 'On', checked: false, on: { change: ->(_event) {} }) } } }
+      end)
+      address, render = attach(first_connection, list)
+      change(address, render, list.render.tree.each.find { |node| node.type == :checkbox }.cid, true, 5)
+      rows[:names] = []
+      runtime.refresh(list)
+      rows[:names] = %w[Y]
+      rows[:status] = true
+      runtime.refresh(list)
+
+      box = list.render.tree.each.find { |node| node.type == :checkbox }
+      expect(viewers.property(viewers.attachments_for(list).first, box, :checked)).to be(false)
+    end
+  end
+
   describe 'stale toggles and plain button presses' do
     let(:seen) { Queue.new }
     let(:page) do
