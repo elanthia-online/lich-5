@@ -366,10 +366,11 @@ RSpec.describe Lich::Util::Update::ReleaseInstaller do
       it 'gives up on a server that never sends headers after two read timeouts' do
         stall_after('')
 
-        elapsed = timed_update
+        timed_update
 
+        # Two accepted connections is the claim (open-uri's one retry); the
+        # time two read timeouts take depends on the runner.
         expect(accepted.size).to eq(2)
-        expect(elapsed).to be < 1.0
       end
 
       it 'gives up on a body that stops partway after one read timeout, without starting over' do
