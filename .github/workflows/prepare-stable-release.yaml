@@ -186,6 +186,39 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
+      # Release Please opens no release PR while a merged one is still labelled
+      # 'autorelease: pending' ("There are untagged, merged release PRs
+      # outstanding - aborting"). release-on-push-stable swaps that label for
+      # 'autorelease: tagged' ~25 s after a release PR merges, so a commit pushed
+      # inside that window would get no release PR until the next push. This
+      # workflow is the only writer of the release PR, so wait it out here.
+      - name: "Wait: no merged release PR still awaiting its tag"
+        if: ${{ steps.classify.outputs.skip != 'true' && steps.guard.outputs.has_releasables == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WAIT_SECONDS: "600"
+        shell: bash
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY%/*}"
+          name="${GITHUB_REPOSITORY#*/}"
+          query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:MERGED,baseRefName:"main",labels:["autorelease: pending"],last:10){nodes{number}}}}'
+          deadline=$(( $(date +%s) + WAIT_SECONDS ))
+          while :; do
+            if ! pending="$(gh api graphql -f query="$query" -f owner="$owner" -f name="$name" \
+                --jq '[.data.repository.pullRequests.nodes[].number | "#\(.)"] | join(", ")')"; then
+              echo "::warning::Could not list merged release PRs; retrying."
+              pending="(lookup failed)"
+            fi
+            [ -z "$pending" ] && exit 0
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::Merged release PR ${pending} still has 'autorelease: pending' after ${WAIT_SECONDS}s, so Release Please would open no release PR. Let release-please (stable on push) tag it (rerun it if it failed), then rerun this workflow."
+              exit 1
+            fi
+            echo "Waiting for release-please (stable on push) to tag merged release PR ${pending}..."
+            sleep 10
+          done
+
       - name: Release Please (open/update Release PR)
         if: ${{ steps.classify.outputs.skip != 'true' && steps.guard.outputs.has_releasables == 'true' }}
         # Pinned to SHA for supply-chain safety
