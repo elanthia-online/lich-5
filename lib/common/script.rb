@@ -60,7 +60,10 @@ module Lich
       # are never held while invoking script code or cleanup callbacks.
       # A script's pause monitor (Script#pause, #unpause, child adoption and
       # removal) is taken before its child-list lock, and a parent's before
-      # its children's; no other lock is held while a pause monitor is taken.
+      # its children's. A dying child's kill and finalization locks may be
+      # held when its parent's monitor is taken (Script#kill cleanup ->
+      # __finalize_stop -> parent.unregister_child), so nothing under a pause
+      # monitor may kill or finalize a script.
 
       module ThreadGroupHandle
         def __attach_script(script)
