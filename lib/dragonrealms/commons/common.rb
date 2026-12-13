@@ -1336,12 +1336,13 @@ module Lich
           @pause_all_no_unpause << script
         end
 
+        # Pausing a parent pauses its children too; skip those.
         Script.running.find_all do |script|
           !script.paused? &&
             !script.no_pause_all &&
             script != Script.current
         end
-              .each(&:pause)
+              .each { |script| script.pause unless script.paused? }
 
         pause 1
         true
@@ -1354,7 +1355,7 @@ module Lich
           script.paused? &&
             !@pause_all_no_unpause.include?(script)
         end
-              .each(&:unpause)
+              .each { |script| script.unpause if script.paused? } # a parent's unpause restores its children
 
         @pause_all_no_unpause = []
         $pause_all_lock.unlock
@@ -1365,6 +1366,10 @@ module Lich
       def smart_pause_all
         paused_script_list = []
         Script.running.find_all { |s| !s.paused? && !s.no_pause_all && s.name != Script.self.name }.each do |s|
+          # A parent paused earlier in this loop has paused its children too;
+          # its unpause restores them, so they stay off the list.
+          next if s.paused?
+
           s.pause
           paused_script_list << s.name
         end
@@ -1377,7 +1382,7 @@ module Lich
           Lich::Messaging.msg("plain", "DRC: #{Script.self.name} has finished.")
         else
           Lich::Messaging.msg("plain", "DRC: Unpausing #{scripts_to_unpause}, #{Script.self.name} has finished.")
-          Script.running.find_all { |s| s.paused? && !s.no_pause_all && scripts_to_unpause.include?(s.name) }.each(&:unpause)
+          Script.running.find_all { |s| s.paused? && !s.no_pause_all && scripts_to_unpause.include?(s.name) }.each { |s| s.unpause if s.paused? }
         end
       end
 
@@ -1406,6 +1411,10 @@ module Lich
         # pause did.
         paused_scripts = []
         Script.running.find_all { |s| !s.paused? && !s.no_pause_all && s.name != Script.self.name }.each do |s|
+          # A parent paused earlier in this loop has paused its children too;
+          # its unpause restores them, so they stay off the list.
+          next if s.paused?
+
           s.pause
           paused_scripts << s
         end

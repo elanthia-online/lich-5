@@ -37,7 +37,11 @@ module Lich
         end
 
         command(/^u$|^unpause$/) do
-          if (s = Script.running.reverse.find(&:paused?))
+          # Skip a child its paused parent is holding: unpausing the parent
+          # restores the child, while unpausing the child alone would leave
+          # it running without its parent.
+          paused = Script.running.reverse.select(&:paused?)
+          if (s = paused.find { |s_check| !s_check.paused_by_parent? } || paused.first)
             s.unpause
           else
             respond '--- Lich: no scripts to unpause'
@@ -54,13 +58,15 @@ module Lich
 
         command(/^pa$|^pause\s?all$/) do
           targets = Script.running.find_all { |s| !s.paused? && !s.no_pause_all }
-          targets.each(&:pause)
+          # Pausing a parent pauses its children too; skip those.
+          targets.each { |s| s.pause unless s.paused? }
           respond('--- Lich: no scripts to pause') if targets.empty?
         end
 
         command(/^ua$|^unpause\s?all$/) do
           targets = Script.running.find_all { |s| s.paused? && !s.no_pause_all }
-          targets.each(&:unpause)
+          # Unpausing a parent unpauses the children it paused; skip those.
+          targets.each { |s| s.unpause if s.paused? }
           respond('--- Lich: no scripts to unpause') if targets.empty?
         end
 

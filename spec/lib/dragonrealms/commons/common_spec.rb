@@ -1949,6 +1949,57 @@ RSpec.describe Lich::DragonRealms::DRC do
     end
   end
 
+  # Script#pause passes a pause on to a script's children (issue #2646), so a
+  # child can already be paused by the time the loop reaches it.
+  describe 'pause helpers with a parent that pauses its child' do
+    let(:child) { Script.new.tap { |s| s.name = 'child'; s.paused = false; s.no_pause_all = false } }
+    let(:parent) { Script.new.tap { |s| s.name = 'parent'; s.paused = false; s.no_pause_all = false } }
+
+    before do
+      allow(Script).to receive(:current).and_return(nil)
+      allow(Script).to receive(:running).and_return([parent, child])
+      allow(described_class).to receive(:pause)
+      allow(parent).to receive(:pause) { parent.paused = true; child.paused = true }
+      allow(parent).to receive(:unpause) { parent.paused = false; child.paused = false }
+      allow(child).to receive(:pause)
+      allow(child).to receive(:unpause)
+    end
+
+    after do
+      $pause_all_lock.unlock if $pause_all_lock.owned?
+      $safe_pause_lock.unlock if $safe_pause_lock.owned?
+    end
+
+    it 'smart_pause_all leaves the child to its parent' do
+      expect(described_class.smart_pause_all).to eq(['parent'])
+      expect(child).not_to have_received(:pause)
+    end
+
+    it 'safe_pause_list leaves the child to its parent' do
+      expect(described_class.safe_pause_list).to eq([parent])
+      expect(child).not_to have_received(:pause)
+    end
+
+    it 'pause_all and unpause_all leave the child to its parent' do
+      described_class.pause_all
+      described_class.unpause_all
+
+      expect(child).not_to have_received(:pause)
+      expect(child).not_to have_received(:unpause)
+      expect(child.paused).to be(false)
+    end
+
+    it 'unpause_all_list leaves the child to its parent' do
+      parent.paused = true
+      child.paused = true
+
+      described_class.unpause_all_list(%w[parent child])
+
+      expect(parent).to have_received(:unpause)
+      expect(child).not_to have_received(:unpause)
+    end
+  end
+
   describe '.unpause_all_list' do
     let(:mock_script) { Script.new.tap { |s| s.name = 'other'; s.paused = true; s.no_pause_all = false } }
 
