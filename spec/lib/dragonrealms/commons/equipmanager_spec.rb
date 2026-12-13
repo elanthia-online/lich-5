@@ -685,9 +685,55 @@ RSpec.describe Lich::DragonRealms::EquipmentManager do
         .and_return('As you release the string, the arrow tumbles to the ground.')
       allow(DRC).to receive(:left_hand).and_return('longbow')
       expect(DRCI).to receive(:lower_item?).with('longbow').and_return(true)
-      expect(DRCI).to receive(:put_away_item?).with('arrow')
+      expect(DRCI).to receive(:put_away_item?).with('arrow').and_return(true)
       expect(em).to receive(:pick_up_lowered_item?).with('longbow', from_hand: 'left').and_return(true)
       em.unload_weapon('longbow')
+    end
+
+    context 'when the ammo falls to your feet' do
+      before do
+        allow(Lich::Messaging).to receive(:msg)
+        allow(DRC).to receive(:bput)
+          .with('unload my longbow', any_args)
+          .and_return('Your arrow falls from your longbow to your feet.')
+        allow(DRC).to receive(:right_hand).and_return('longbow')
+        allow(DRCI).to receive(:in_left_hand?).with('longbow').and_return(false)
+        allow(DRCI).to receive(:lower_item?).with('longbow').and_return(true)
+      end
+
+      it 'stows it and picks the weapon back up without a warning' do
+        expect(DRCI).to receive(:put_away_item?).with('arrow').and_return(true)
+        expect(em).to receive(:pick_up_lowered_item?).with('longbow', from_hand: 'right').and_return(true)
+
+        em.unload_weapon('longbow')
+
+        expect(Lich::Messaging).not_to have_received(:msg)
+      end
+
+      it 'warns once, naming the ammo, when the stow is refused, and still picks the weapon back up' do
+        expect(DRCI).to receive(:put_away_item?).with('arrow').and_return(false)
+        expect(em).to receive(:pick_up_lowered_item?).with('longbow', from_hand: 'right').and_return(true)
+
+        em.unload_weapon('longbow')
+
+        expect(Lich::Messaging).to have_received(:msg).once
+        expect(Lich::Messaging).to have_received(:msg)
+          .with('bold', 'EquipmentManager: Unable to stow arrow after unloading longbow; it may still be on the ground')
+      end
+
+      it 'keeps the pickup warning when both the stow and the pickup fail' do
+        messages = []
+        allow(Lich::Messaging).to receive(:msg) { |_style, text| messages << text }
+        allow(DRCI).to receive(:put_away_item?).with('arrow').and_return(false)
+        allow(em).to receive(:pick_up_lowered_item?).with('longbow', from_hand: 'right').and_return(false)
+
+        em.unload_weapon('longbow')
+
+        expect(messages).to eq([
+                                 'EquipmentManager: Unable to stow arrow after unloading longbow; it may still be on the ground',
+                                 'EquipmentManager: Unable to pick longbow back up after unloading'
+                               ])
+      end
     end
 
     # DRC.bput returns only the text the first matching pattern matched
@@ -706,7 +752,7 @@ RSpec.describe Lich::DragonRealms::EquipmentManager do
         allow(DRC).to receive(:left_hand).and_return('steel shield')
         allow(DRCI).to receive(:in_left_hand?).with('longbow').and_return(false)
         expect(DRCI).to receive(:lower_item?).with('longbow').and_return(true)
-        expect(DRCI).to receive(:put_away_item?).with('arrow')
+        expect(DRCI).to receive(:put_away_item?).with('arrow').and_return(true)
         expect(em).to receive(:pick_up_lowered_item?).with('longbow', from_hand: 'right').and_return(true)
         expect(DRCI).not_to receive(:stow_hand)
 
