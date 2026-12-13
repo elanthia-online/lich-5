@@ -168,6 +168,36 @@ RSpec.describe DRCT, '.town_repairers and .town_repairer' do
         expect(DRCT.town_repairers('A')).to eq([dagul])
       end
 
+      # town_repairers promises Integer room ids. YAML keeps a quoted id
+      # ('19093') as a String, and a quoted and a bare copy of one repairer
+      # (one under each old key) would otherwise both be listed.
+      it 'reads an id written as quoted digits as the Integer, and lists a quoted and a bare copy once' do
+        ship(<<~YAML)
+          Crossing:
+            repairers:
+              - id: '19093'
+                name: Catrox
+          Therenborough:
+            metal_repair:
+              id: '12218'
+              name: Dagul
+            leather_repair:
+              id: 12218
+              name: Dagul
+        YAML
+
+        expect(DRCT.town_repairers('Crossing')).to eq([catrox])
+        expect(DRCT.town_repairers('Crossing').first['id']).to be_an(Integer)
+        expect(DRCT.town_repairers('Therenborough')).to eq([dagul])
+        expect(DRCT.town_repairer('Crossing')).to eq(catrox)
+      end
+
+      it 'skips an id that is not a whole room number' do
+        stub_towns('A' => { 'repairers' => [{ 'id' => 'Catrox', 'name' => 'Catrox' }, { 'id' => '12 218', 'name' => 'Dagul' },
+                                            { 'id' => 1.5, 'name' => 'Kamze' }, { 'id' => -3, 'name' => 'Sefu' }, kamze] })
+        expect(DRCT.town_repairers('A')).to eq([kamze])
+      end
+
       it 'returns new hashes with only id and name, leaving the data untouched' do
         towns = { 'Crossing' => { 'repairers' => [{ 'id' => 19_093, 'name' => 'Catrox', 'note' => 'south of the bridge' }] } }
         stub_towns(towns)
