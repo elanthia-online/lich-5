@@ -419,6 +419,12 @@ module Lich
       # @param restart_on_fail [Boolean] retry navigation on failure
       # @param retry_depth [Integer] internal counter -- callers should not set this
       # @return [Boolean] true if the character is now in the target room
+      # @note Does not walk when called from the calling script's own
+      #   +before_dying+ or +at_exit+ handlers. go2 starts as a child of the
+      #   calling script (see #start_go2), and Lich admits no new children
+      #   once that script is being stopped, so go2 never starts there and
+      #   walk_to returns false (after MAX_WALK_TO_RETRIES retries, with
+      #   +restart_on_fail+).
       def walk_to(target_room, restart_on_fail = true, retry_depth: 0)
         target_room = tag_to_id(target_room) if map_tag?(target_room)
 
@@ -502,6 +508,7 @@ module Lich
       # @param room_num [Integer] destination room id
       # @param force [Boolean] start even if a go2 is already running
       # @return [Script, nil] the go2 script, or nil when it did not start
+      #   (including from the calling script's before_dying/at_exit handlers)
       # @api private
       def start_go2(room_num, force: false)
         Script.start_child('go2', room_num.to_s, force ? { force: true } : {})

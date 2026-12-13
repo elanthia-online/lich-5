@@ -707,6 +707,17 @@ RSpec.describe DRCT do
 
         expect(DRCT.walk_to(200, false)).to eq(false)
       end
+
+      # Script.start_child returns nil from the calling script's own
+      # before_dying/at_exit handlers (child admission is closed by then);
+      # the walk_to @note documents the result.
+      it 'gives up after its retries, returning false, when go2 is never admitted' do
+        allow(Script).to receive(:start_child).and_return(nil)
+        allow(Script).to receive(:running).and_return([])
+
+        expect(DRCT.walk_to(200)).to eq(false)
+        expect(Script).to have_received(:start_child).exactly(DRCT::MAX_WALK_TO_RETRIES + 1).times
+      end
     end
 
     it 'keeps its unresolved-room helpers private' do
