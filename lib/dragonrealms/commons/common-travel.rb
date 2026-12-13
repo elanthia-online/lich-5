@@ -776,7 +776,8 @@ module Lich
       # keeps the metal NPC first in Langenfirth (Dagul), while the shipped
       # list puts Kamze first. A repairer anchored under both old keys is
       # listed once. A +repairers:+ written as one entry rather than a list
-      # is taken as that one entry. Entries without an id and a String name
+      # is taken as that one entry. An id written as quoted digits ('19093')
+      # is read as the number; entries without such an id and a String name
       # are skipped.
       #
       # @param town [String, nil] town name exactly as base-town.yaml keys it;
@@ -857,9 +858,27 @@ module Lich
         list = data['repairers']
         list = [list] if list.is_a?(Hash)
         list = [data['metal_repair'], data['leather_repair']] unless list.is_a?(Array) && !list.empty?
-        list.select { |entry| entry.is_a?(Hash) && entry['id'] && entry['name'].is_a?(String) }
-            .uniq { |entry| [entry['id'], entry['name']] }
-            .map { |entry| entry.slice('id', 'name') }
+        list.filter_map { |entry| repairer_entry(entry) }
+            .uniq
+      end
+
+      # One +{id, name}+ entry as {.town_repairers} returns it, or nil when
+      # it has no usable id or no String name. A usable id is a positive
+      # Integer room id; one written as quoted digits ('19093') is
+      # converted, so a quoted and a bare copy of one repairer are listed
+      # once.
+      #
+      # @param entry [Object] one entry from base-town.yaml
+      # @return [Hash{String => Object}, nil] a new hash, or nil
+      # @api private
+      def repairer_entry(entry)
+        return nil unless entry.is_a?(Hash) && entry['name'].is_a?(String)
+
+        id = entry['id']
+        id = id.strip.to_i if id.is_a?(String) && id.strip.match?(/\A\d+\z/)
+        return nil unless id.is_a?(Integer) && id.positive?
+
+        { 'id' => id, 'name' => entry['name'] }
       end
 
       # The names in a +town_repairer+ setting, stripped, blanks dropped,
@@ -886,7 +905,7 @@ module Lich
         names.reject { |name| known.include?(name.downcase) }
       end
 
-      private_class_method :repairers_in, :repairer_names, :unknown_repairer_names
+      private_class_method :repairers_in, :repairer_entry, :repairer_names, :unknown_repairer_names
     end
   end
 end
