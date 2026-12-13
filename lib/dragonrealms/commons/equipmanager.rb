@@ -566,10 +566,11 @@ module Lich
       # @param gear_set [String] gear set name to check for wear-back items
       # @return [Boolean, nil] nil when both hands are empty (nothing is sent);
       #   true when every held item went back where the gear settings keep it
-      #   (worn, tied, sheathed, put in its container or stowed); false when
-      #   any held item is not in the gear list or its command failed. On
-      #   false, the items that could be returned still were and the rest
-      #   stay in hand.
+      #   (worn, tied, sheathed, put in its container or stowed), or, when its
+      #   sheath refused it or wounds hindered sheathing, was put away with a
+      #   plain STOW instead (see #stow_helper); false when any held item is
+      #   not in the gear list or its command failed. On false, the items
+      #   that could be returned still were and the rest stay in hand.
       def return_held_gear(gear_set = 'standard')
         return unless DRC.right_hand || DRC.left_hand
 

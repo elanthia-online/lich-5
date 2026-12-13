@@ -689,6 +689,38 @@ RSpec.describe Lich::DragonRealms::EquipmentManager do
       expect(em).to receive(:pick_up_lowered_item?).with('longbow', from_hand: 'left').and_return(true)
       em.unload_weapon('longbow')
     end
+
+    # DRC.bput returns only the text the first matching pattern matched
+    # (common.rb: result.to_a.first), not the whole line. The game line is
+    # the one the DRCI pattern docs give; it is not in any logged session.
+    context 'when DRC.bput returns only the matched text, as it does' do
+      def unload_line(line)
+        allow(DRC).to receive(:bput).with('unload my longbow', any_args) do |_command, *patterns|
+          patterns.lazy.map { |pattern| line.match(pattern) }.find(&:itself).to_a.first || ''
+        end
+      end
+
+      it 'still reads the ammo noun from the tumble line and recovers it, leaving the other hand alone' do
+        unload_line('As you release the string, the arrow tumbles to the ground.')
+        allow(DRC).to receive(:right_hand).and_return('longbow')
+        allow(DRC).to receive(:left_hand).and_return('steel shield')
+        allow(DRCI).to receive(:in_left_hand?).with('longbow').and_return(false)
+        expect(DRCI).to receive(:lower_item?).with('longbow').and_return(true)
+        expect(DRCI).to receive(:put_away_item?).with('arrow')
+        expect(em).to receive(:pick_up_lowered_item?).with('longbow', from_hand: 'right').and_return(true)
+        expect(DRCI).not_to receive(:stow_hand)
+
+        em.unload_weapon('longbow')
+      end
+
+      it 'still sees the energy-bow fade and does nothing more' do
+        unload_line('As you release the string, the glowing arrow fades and disappears.')
+        expect(DRCI).not_to receive(:lower_item?)
+        expect(DRCI).not_to receive(:stow_hand)
+
+        em.unload_weapon('longbow')
+      end
+    end
   end
 
   describe '#unload_weapon in-hand ammo' do
