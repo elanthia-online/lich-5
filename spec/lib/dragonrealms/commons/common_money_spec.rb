@@ -648,7 +648,7 @@ RSpec.describe Lich::DragonRealms::DRCM do
 
     it 'attempts withdrawal when not enough on hand' do
       allow(DRC).to receive(:bput).and_return('(100 copper kronars)')
-      allow(DRCT).to receive(:walk_to)
+      allow(DRCT).to receive(:walk_to).and_return(true)
       allow(DRC).to receive(:release_invisibility)
 
       # Need 900 more copper = 9 silver
@@ -680,7 +680,7 @@ RSpec.describe Lich::DragonRealms::DRCM do
       allow(described_class).to receive(:get_data).with('town').and_return({
         'Crossing' => { 'deposit' => { 'id' => 1 } }
       })
-      allow(DRCT).to receive(:walk_to)
+      allow(DRCT).to receive(:walk_to).and_return(true)
       allow(DRC).to receive(:release_invisibility)
     end
 
@@ -732,6 +732,20 @@ RSpec.describe Lich::DragonRealms::DRCM do
       described_class.get_money_from_bank('5 gold', settings, 'Shard')
       expect(DRCT).to have_received(:walk_to).with(99)
     end
+
+    # A failed walk can leave the character at another town's teller, which
+    # would pay out its own currency and answer "The clerk counts".
+    it 'withdraws nothing and returns false when the teller cannot be reached' do
+      Lich::Messaging.clear_messages!
+      allow(DRCT).to receive(:walk_to).and_return(false)
+      allow(DRC).to receive(:bput).and_return('The clerk counts')
+
+      expect(described_class.get_money_from_bank('5 gold', settings)).to be false
+      expect(DRC).not_to have_received(:bput)
+      expect(DRC).not_to have_received(:release_invisibility)
+      expect(Lich::Messaging.messages.map { |m| m[:message] })
+        .to contain_exactly('DRCM: Could not reach the Crossing bank teller. Not withdrawing 5 gold.')
+    end
   end
 
   # --- withdraw_exact_amount? -----------------------------------------
@@ -748,7 +762,7 @@ RSpec.describe Lich::DragonRealms::DRCM do
         'Crossing' => { 'currency' => 'kronars', 'deposit' => { 'id' => 1 } },
         'Shard'    => { 'currency' => 'dokoras', 'deposit' => { 'id' => 2 } }
       })
-      allow(DRCT).to receive(:walk_to)
+      allow(DRCT).to receive(:walk_to).and_return(true)
       allow(DRC).to receive(:release_invisibility)
     end
 
@@ -835,6 +849,14 @@ RSpec.describe Lich::DragonRealms::DRCM do
         expect(sent).to eq(['withdraw 5 gold'])
       end
 
+      it 'withdraws nothing when the walk to the other town fails, even standing at the bot town teller' do
+        allow(DRCT).to receive(:walk_to).with(2).and_return(false)
+        bot_replies(/^withdraw/ => 'The clerk counts')
+
+        expect(described_class.withdraw_exact_amount?('5 gold', bankbot_settings, 'Shard')).to be(false)
+        expect(sent).to be_empty
+      end
+
       it 'still uses the bot when the caller names the bot town itself' do
         bot_replies(/^whisper TestBot/ => 'offers you', 'accept tip' => 'Your current balance is')
 
@@ -868,7 +890,7 @@ RSpec.describe Lich::DragonRealms::DRCM do
       allow(described_class).to receive(:get_data).with('town').and_return({
         'Crossing' => { 'currency' => 'kronars', 'deposit' => { 'id' => 1 } }
       })
-      allow(DRCT).to receive(:walk_to)
+      allow(DRCT).to receive(:walk_to).and_return(true)
       allow(DRC).to receive(:release_invisibility)
     end
 
@@ -876,6 +898,16 @@ RSpec.describe Lich::DragonRealms::DRCM do
       skip_settings = double('settings', skip_bank: true, hometown: 'Crossing')
 
       expect(described_class.deposit_coins(0, skip_settings)).to be_nil
+    end
+
+    it 'deposits nothing and returns nil when the teller cannot be reached' do
+      allow(DRCT).to receive(:walk_to).and_return(false)
+      allow(DRC).to receive(:bput)
+
+      expect(described_class.deposit_coins(500, settings)).to be_nil
+      expect(DRC).not_to have_received(:bput)
+      expect(Lich::Messaging.messages.map { |m| m[:message] })
+        .to contain_exactly('DRCM: Could not reach the Crossing bank teller. Cannot deposit coins.')
     end
 
     it 'returns nil with messaging when no teller found' do
@@ -982,7 +1014,10 @@ RSpec.describe Lich::DragonRealms::DRCM do
       # Records walks and commands in order; withdraw_replies answers each
       # WITHDRAW in turn (a missing reply is a timeout, '').
       def at_the_teller(withdraw_replies: ['The clerk counts'], balance: 'current balance is 10 gold Kronars."')
-        allow(DRCT).to receive(:walk_to) { |room| events << [:walk, room] }
+        allow(DRCT).to receive(:walk_to) do |room|
+          events << [:walk, room]
+          true
+        end
         allow(DRC).to receive(:bput) do |cmd, *_patterns|
           events << [:bput, cmd]
           case cmd

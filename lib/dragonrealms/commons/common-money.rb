@@ -126,7 +126,8 @@ module Lich
       # @param settings [OpenStruct] character settings (hometown, bankbot_*)
       # @param hometown [String, nil] town to withdraw in; nil means settings.hometown
       # @return [Boolean] true when the coins were handed over; false when the
-      #   bank refused, the bot refused the whisper, or a reply timed out
+      #   bank's teller could not be reached, the bank refused, the bot
+      #   refused the whisper, or a reply timed out
       #
       # @example
       #   DRCM.withdraw_exact_amount?('5 silver', settings)
@@ -159,10 +160,28 @@ module Lich
         end
       end
 
+      # Withdraws one amount of coins at a town's bank teller.
+      #
+      # Nothing is withdrawn unless the character reaches that town's teller:
+      # after a failed walk the character may be standing at another town's
+      # teller, which would pay out its own currency and report success.
+      #
+      # @param amount_as_string [String] amount and denomination, e.g. "5 gold"
+      # @param settings [OpenStruct] character settings (hometown)
+      # @param hometown [String, nil] town whose bank to use; nil means settings.hometown
+      # @return [Boolean] true when the clerk counted the coins out; false when
+      #   the teller could not be reached, the bank refused, or the reply
+      #   timed out
+      #
+      # @example
+      #   DRCM.get_money_from_bank('5 gold', settings, 'Shard')
       def get_money_from_bank(amount_as_string, settings, hometown = nil)
         hometown = settings.hometown if hometown.nil?
 
-        DRCT.walk_to(get_data('town')[hometown]['deposit']['id'])
+        unless DRCT.walk_to(get_data('town')[hometown]['deposit']['id'])
+          Lich::Messaging.msg('bold', "DRCM: Could not reach the #{hometown} bank teller. Not withdrawing #{amount_as_string}.")
+          return false
+        end
         DRC.release_invisibility
         loop do
           case DRC.bput("withdraw #{amount_as_string}", 'The clerk counts', 'The clerk tells',
@@ -204,7 +223,9 @@ module Lich
       # @param hometown [String, nil] town whose bank to use; nil means settings.hometown
       # @return [Array(Integer, String), Array(nil, nil), nil] the bank balance in
       #   copper and its currency name (e.g. [5000, "Kronars"]); [nil, nil] when the
-      #   balance reply is not recognised; nil when skip_bank is set or there is no teller
+      #   balance reply is not recognised; nil when skip_bank is set, the
+      #   town's teller could not be reached (nothing is deposited), or there
+      #   is no teller
       #
       # @example
       #   balance, currency = DRCM.deposit_coins(500, settings)
@@ -213,7 +234,10 @@ module Lich
 
         hometown = settings.hometown if hometown.nil?
 
-        DRCT.walk_to(get_data('town')[hometown]['deposit']['id'])
+        unless DRCT.walk_to(get_data('town')[hometown]['deposit']['id'])
+          Lich::Messaging.msg('bold', "DRCM: Could not reach the #{hometown} bank teller. Cannot deposit coins.")
+          return
+        end
         DRC.release_invisibility
         DRC.bput('wealth', 'Wealth:')
         case DRC.bput('deposit all', 'you drop all your', 'You hand the clerk some coins', "You don't have any",
