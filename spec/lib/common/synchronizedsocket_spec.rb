@@ -943,6 +943,170 @@ RSpec.describe Lich::Common::SynchronizedSocket do
   end
 
   # ===========================================================================
+  # Script backpressure -- long script output waits instead of overflowing
+  # ===========================================================================
+  describe 'script backpressure' do
+    let(:script_thread_key) { :synchronizedsocket_spec_script }
+
+    # Stands in for Lich::Common::Script: threads flagged with the key count
+    # as script threads, everything else (the spec's main thread) does not.
+    before do
+      key = script_thread_key
+      script_class = Class.new do
+        define_singleton_method(:current_without_pause) { Thread.current[key] ? :script : nil }
+      end
+      stub_const('Lich::Common::Script', script_class)
+    end
+
+    def run_as_script(&block)
+      key = script_thread_key
+      Thread.new do
+        Thread.current[key] = true
+        block.call
+      end
+    end
+
+    def stalled_socket(capacity:)
+      write_started = Queue.new
+      release_write = Queue.new
+      written = Queue.new
+      bounded = described_class.new(delegate, role: :primary, write_queue_capacity: capacity)
+      allow(delegate).to receive(:write) do |arg|
+        write_started << true
+        release_write.pop if arg == 'blocker'
+        written << arg
+      end
+      bounded.write('blocker')
+      write_started.pop
+      [bounded, release_write, written]
+    end
+
+    it 'makes a script wait for the writer instead of ending the session on a prompt-free burst' do
+      bounded, release, written = stalled_socket(capacity: 8)
+      lines = Array.new(40) { |i| "line#{i}" }
+
+      script = run_as_script { lines.each { |line| bounded.write(line) } }
+      eventually { expect(script.status).to eq('sleep') }
+      expect(bounded.alive?).to be true
+
+      release << true
+      expect(script.join(5)).to eq(script)
+
+      delivered = Array.new(41) { written.pop }
+      expect(delivered).to eq(['blocker'] + lines)
+      expect(bounded.alive?).to be true
+      expect(Lich::Common::ShutdownCoordinator.current).to be_nil
+    ensure
+      release << true if release
+      script&.kill
+      bounded&.close rescue nil
+    end
+
+    it 'applies the same wait to script output sent through puts_main_stream' do
+      bounded, release, = stalled_socket(capacity: 8)
+      allow(delegate).to receive(:puts)
+
+      script = run_as_script { 40.times { |i| bounded.puts_main_stream("line#{i}") } }
+      eventually { expect(script.status).to eq('sleep') }
+
+      release << true
+      expect(script.join(5)).to eq(script)
+      expect(bounded.alive?).to be true
+      expect(delegate).to have_received(:puts).exactly(40).times
+    ensure
+      release << true if release
+      script&.kill
+      bounded&.close rescue nil
+    end
+
+    it 'leaves the top of the queue free for the parser while a script waits' do
+      bounded, release, = stalled_socket(capacity: 8)
+
+      script = run_as_script { 40.times { |i| bounded.write("script#{i}") } }
+      eventually { expect(script.status).to eq('sleep') }
+
+      # The spec's main thread is not a script, so it must not wait.
+      2.times { |i| bounded.write("parser#{i}") }
+      expect(bounded.alive?).to be true
+    ensure
+      release << true if release
+      script&.kill
+      bounded&.close rescue nil
+    end
+
+    it 'gives up once per stall, not once per write, when the frontend stops reading' do
+      stub_const("#{described_class}::SCRIPT_BACKPRESSURE_TIMEOUT", 0.2)
+      # Capacity 16 puts the wait limit at 12, leaving four writes between the
+      # limit and overflow. A per-write timeout would take 4 x 0.2s to get
+      # there; measuring from the writer's last progress takes one timeout.
+      bounded, release, = stalled_socket(capacity: 16)
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      script = run_as_script { 40.times { |i| bounded.write("line#{i}") } }
+      expect(script.join(5)).to eq(script)
+      elapsed = Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+
+      expect(elapsed).to be < 0.6
+      expect(bounded.alive?).to be false
+      expect(Lich::Common::ShutdownCoordinator.reason).to eq(:client_disconnect)
+    ensure
+      release << true if release
+      script&.kill
+      bounded&.close rescue nil
+    end
+
+    it 'does not make a script wait on a detachable client' do
+      write_started = Queue.new
+      release_write = Queue.new
+      detachable = described_class.new(delegate, role: :detachable, write_queue_capacity: 4)
+      allow(delegate).to receive(:write) do
+        write_started << true
+        release_write.pop
+      end
+      detachable.write('blocker')
+      write_started.pop
+
+      script = run_as_script { 10.times { |i| detachable.write("line#{i}") } }
+      expect(script.join(1)).to eq(script)
+
+      expect(detachable.alive?).to be false
+      expect(Lich::Common::ShutdownCoordinator.current).to be_nil
+    ensure
+      release_write << true if release_write
+      script&.kill
+      detachable&.close rescue nil
+    end
+
+    it 'does not make the game parser thread wait even while it carries a script identity' do
+      bounded, release, = stalled_socket(capacity: 4)
+
+      parser = run_as_script do
+        Thread.current.thread_variable_set(described_class::NO_BACKPRESSURE_THREAD_KEY, true)
+        10.times { |i| bounded.write("line#{i}") }
+      end
+      expect(parser.join(1)).to eq(parser)
+      expect(bounded.alive?).to be false
+    ensure
+      release << true if release
+      parser&.kill
+      bounded&.close rescue nil
+    end
+
+    it 'does not make non-script threads wait' do
+      bounded, release, = stalled_socket(capacity: 2)
+
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      3.times { |i| bounded.write("line#{i}") }
+
+      expect(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started).to be < 1
+      expect(bounded.alive?).to be false
+    ensure
+      release << true if release
+      bounded&.close rescue nil
+    end
+  end
+
+  # ===========================================================================
   # method_missing -- read-side passthrough
   # ===========================================================================
   describe '#method_missing' do
