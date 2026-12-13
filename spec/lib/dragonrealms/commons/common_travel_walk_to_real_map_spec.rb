@@ -91,8 +91,8 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
       true
     end
     # go2: walks straight to its target and exits at once.
-    allow(DRCT).to receive(:start_script) do |_name, args, **_opts|
-      place(args.first.to_i)
+    allow(DRCT).to receive(:start_go2) do |room, **_opts|
+      place(room.to_i)
       :go2_handle
     end
   end
@@ -204,7 +204,7 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
       end
 
       expect(DRCT.walk_to(3)).to be(true)
-      expect(DRCT).to have_received(:start_script).with('go2', ['3'], force: true).once
+      expect(DRCT).to have_received(:start_go2).with(3, force: true).once
       expect(sent).to be_empty
       expect(bold_messages).to be_empty
     end
@@ -219,7 +219,7 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
       end
 
       expect(DRCT.walk_to(3)).to be(true)
-      expect(DRCT).not_to have_received(:start_script)
+      expect(DRCT).not_to have_received(:start_go2)
       expect(bold_messages).to be_empty
     end
 
@@ -293,7 +293,7 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
       place(1)
 
       DRCT.walk_to(3)
-      expect(DRCT).not_to have_received(:start_script)
+      expect(DRCT).not_to have_received(:start_go2)
     end
   end
 
@@ -379,7 +379,7 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
       place(1)
 
       expect(DRCT.walk_to(3, false)).to be(false)
-      expect(DRCT).to have_received(:start_script).once
+      expect(DRCT).to have_received(:start_go2).once
       expect(bold_messages).to be_empty
     end
 
@@ -389,7 +389,7 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
       place(1)
 
       expect(DRCT.walk_to(3, true)).to be(false)
-      expect(DRCT).to have_received(:start_script).once
+      expect(DRCT).to have_received(:start_go2).once
       expect(DRCT).to have_received(:pause).with(DRCT::WALK_TO_UNRESOLVED_WAIT).once
       expect(bold_messages).to eq([unresolved_message(3)])
     end
@@ -404,7 +404,7 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
       end
 
       expect(DRCT.walk_to(3, true)).to be(true)
-      expect(DRCT).to have_received(:start_script).once
+      expect(DRCT).to have_received(:start_go2).once
       expect(bold_messages).to be_empty
     end
 
@@ -433,9 +433,9 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
     let(:go2_targets) { [] }
 
     before do
-      allow(DRCT).to receive(:start_script) do |_name, args, **_opts|
-        go2_targets << args.first
-        place(args.first.to_i)
+      allow(DRCT).to receive(:start_go2) do |room, **_opts|
+        go2_targets << room.to_s
+        place(room.to_i)
         :go2_handle
       end
     end
