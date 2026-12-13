@@ -619,6 +619,110 @@ describe DRCC do
       end
     end
 
+    # A lagging game answers commands in order, so a brush or oil whose GET
+    # timed out can land in hand while the tool goes back (#2320 shows a
+    # 3.5-minute stall followed by the replies in order). The GameObj hands
+    # are the real ones (DRCI.held_ids and held_id read them); the PUT of
+    # the tool is where the late supply arrives.
+    context 'when a timed-out supply lands in hand while the tool goes back' do
+      let(:hammer) { ['5100001', 'hammer', 'forging hammer'] }
+      let(:brush) { ['5100002', 'brush', 'wire brush'] }
+      let(:old_brush) { ['5100003', 'brush', 'stiff wire brush'] }
+      let(:oil) { ['5100004', 'oil', 'oil'] }
+
+      def hands(right: nil, left: nil)
+        Lich::Common::GameObj.new_right_hand(*(right || [nil, nil, 'Empty']))
+        Lich::Common::GameObj.new_left_hand(*(left || [nil, nil, 'Empty']))
+      end
+
+      # The tool comes into the right hand on its GET; +late+ lands in the
+      # left hand during the PUT of the tool.
+      def late_arrival(late, left_before: nil)
+        hands(left: left_before)
+        allow(DRCC).to receive(:get_crafting_item).with('hammer', any_args) do
+          hands(right: hammer, left: left_before)
+          true
+        end
+        allow(DRCC).to receive(:stow_crafting_item) do |name, *_rest|
+          stowed << name
+          hands(left: late) if name == 'hammer'
+          hands if name == "##{late[0]}"
+          true
+        end
+      end
+
+      after { hands }
+
+      it 'puts the brush away by id after the tool, without rubbing' do
+        stub_repair_replies
+        allow(DRCC).to receive(:get_crafting_item).with('wire brush', any_args).and_return(false)
+        late_arrival(brush)
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(sent).to be_empty
+        expect(stowed).to eq(['hammer', '#5100002'])
+        expect(DRCI.held_ids).to be_empty
+      end
+
+      it 'puts away oil whose re-GET after Pour what timed out' do
+        stub_repair_replies('pour my oil on my hammer' => [DRCC::REPAIR_POUR_WHAT])
+        oil_gets = [true, false]
+        allow(DRCC).to receive(:get_crafting_item).with('oil', any_args) { oil_gets.shift }
+        late_arrival(oil)
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(stowed).to eq(['wire brush', 'oil', 'hammer', '#5100004'])
+      end
+
+      it 'puts the late supply away before stopping for engagement' do
+        stub_repair_replies('rub my hammer with my wire brush' => DRCC::REPAIR_ENGAGED)
+        late_arrival(brush)
+
+        expect(DRCC.repair_own_tools(info, %w[hammer tongs], bag, bag_items, belt)).to eq(:engaged)
+        expect(stowed).to eq(['wire brush', 'hammer', '#5100002'])
+      end
+
+      it 'leaves a brush the caller already held when the tool was taken out' do
+        stub_repair_replies
+        allow(DRCC).to receive(:get_crafting_item).with('wire brush', any_args).and_return(false)
+        hands(left: old_brush)
+        allow(DRCC).to receive(:get_crafting_item).with('hammer', any_args) do
+          hands(right: hammer, left: old_brush)
+          true
+        end
+        allow(DRCC).to receive(:stow_crafting_item) do |name, *_rest|
+          stowed << name
+          hands(left: old_brush) if name == 'hammer'
+          true
+        end
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(stowed).to eq(['hammer'])
+      end
+
+      it 'sends nothing more when no supply arrived' do
+        stub_repair_replies
+        allow(DRCC).to receive(:get_crafting_item).with('wire brush', any_args).and_return(false)
+        hands
+        allow(DRCC).to receive(:get_crafting_item).with('hammer', any_args) do
+          hands(right: hammer)
+          true
+        end
+        allow(DRCC).to receive(:stow_crafting_item) do |name, *_rest|
+          stowed << name
+          hands
+          true
+        end
+
+        DRCC.repair_own_tools(info, %w[hammer], bag, bag_items, belt)
+
+        expect(stowed).to eq(['hammer'])
+      end
+    end
+
     context 'when putting the brush away fails' do
       before do
         stub_repair_replies

@@ -1640,7 +1640,8 @@ module Lich
       #
       # A rub or pour that gets no reply, or a brush or oil GET that times
       # out, puts away what it took out, leaves that tool with a bold line
-      # and goes on to the next. A brush or oil that is missing (none left
+      # and goes on to the next. A brush or oil whose GET timed out but
+      # that is in hand once the tool is back is put away too. A brush or oil that is missing (none left
       # after check_consumables, or no free hand to get it) still stops the
       # calling script, as before, but the tool and anything else in hand
       # are put away first. A put-away that fails is reported.
@@ -1698,11 +1699,13 @@ module Lich
             # The option (true) to continue if the fetch fails; a timed-out GET of a tool already held still counts.
             next unless DRCC.get_crafting_item(tool_name, bag, bag_items, belt, true) || DRCI.in_hands?(tool_name)
 
+            held = DRCI.held_ids # the tool and anything the caller already held
             outcome = repair_own_tool(info, tool_name, bag, bag_items, belt, until_repaired)
             UserVars.immune_list.store(tool_name, Time.now + 7000) if Flags[REPAIR_OWN_PROPER_FLAG] # a Proper Forging Tool Care repair: immune for now plus 7000 seconds (just shy of 2 hours)
             Flags.reset(REPAIR_OWN_PROPER_FLAG)
             Flags.reset('proper-repair') # a caller's own flag, reset after each tool as before
             repair_own_stow(tool_name, tool_name, bag, belt)
+            repair_own_stow_late_supplies(tool_name, held, bag, belt)
             return :engaged if outcome == :engaged # skip the remaining tools
           end
         ensure
@@ -1845,7 +1848,27 @@ module Lich
         Lich::Messaging.msg('bold', "DRCC: Could not put away #{item} while repairing #{tool_name}.") if stowed == false
         stowed
       end
-      private_class_method :repair_own_tool, :repair_own_tool_pass, :repair_own_apply, :repair_own_get_supply, :repair_own_stow
+
+      # Puts away a wire brush or oil that came into hand late, for
+      # repair_own_tools. A supply GET that timed out leaves the tool, but
+      # a lagging game still answers commands in order, so the supply can
+      # land in hand while the tool goes back. Only a supply that was not
+      # held when the tool was taken out is put away, by its id.
+      #
+      # @param tool_name [String] the tool being repaired, for the message
+      # @param held [Array<String>] ids held just after the tool was taken out
+      # @param bag [String, Integer] crafting container, or "#<id>"
+      # @param belt [Hash, nil] crafting belt settings
+      # @return [void]
+      # @api private
+      def repair_own_stow_late_supplies(tool_name, held, bag, belt)
+        REPAIR_OWN_SUPPLIES.each do |supply|
+          id = DRCI.held_id(supply, except: held)
+          repair_own_stow("##{id}", tool_name, bag, belt) if id
+        end
+      end
+      private_class_method :repair_own_tool, :repair_own_tool_pass, :repair_own_apply, :repair_own_get_supply, :repair_own_stow,
+                           :repair_own_stow_late_supplies
 
       # What repairers answer when handed a tool: the repair_replies of
       # get_data('crafting'), each of {REPAIR_REPLY_KEYS} present and usable.
