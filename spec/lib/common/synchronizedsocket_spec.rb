@@ -1055,6 +1055,26 @@ RSpec.describe Lich::Common::SynchronizedSocket do
       bounded&.close rescue nil
     end
 
+    it 'still waits when the burst starts after the writer has been idle longer than the timeout' do
+      stub_const("#{described_class}::SCRIPT_BACKPRESSURE_TIMEOUT", 0.2)
+      written = Queue.new
+      allow(delegate).to receive(:write) { |arg| written << arg }
+      bounded = described_class.new(delegate, role: :primary, write_queue_capacity: 8)
+      bounded.write('first')
+      written.pop
+      sleep 0.3 # no frontend output for longer than the timeout
+
+      lines = Array.new(40) { |i| "line#{i}" }
+      script = run_as_script { lines.each { |line| bounded.write(line) } }
+      expect(script.join(5)).to eq(script)
+
+      expect(bounded.alive?).to be true
+      expect(Array.new(40) { written.pop(timeout: 2) }).to eq(lines)
+    ensure
+      script&.kill
+      bounded&.close rescue nil
+    end
+
     it 'does not make a script wait on a detachable client' do
       write_started = Queue.new
       release_write = Queue.new

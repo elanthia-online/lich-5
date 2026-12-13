@@ -74,10 +74,12 @@ module Lich
       # Fraction of the queue capacity a script thread may fill before its
       # writes wait for the writer thread. The rest is left for the parser.
       SCRIPT_BACKPRESSURE_FILL_RATIO = 0.75
-      # How long the writer may go without finishing a write before waiting
-      # scripts give up and the usual compaction/overflow handling applies.
-      # Measured from the writer's last progress, not per write, so a frontend
-      # that has stopped reading is detected once rather than once per line.
+      # How long the writer may go without progress before waiting scripts
+      # give up and the usual compaction/overflow handling applies. Progress is
+      # the writer taking or finishing an item, or work being handed to an
+      # empty queue (see +writer_stalled?+). Measured from that last progress,
+      # not per write, so a frontend that has stopped reading is detected once
+      # rather than once per line.
       SCRIPT_BACKPRESSURE_TIMEOUT = 30
       # How often a waiting script rechecks the queue length.
       SCRIPT_BACKPRESSURE_POLL_INTERVAL = 0.01
@@ -351,12 +353,16 @@ module Lich
         end
       end
 
+      # Queue length at which script writes start waiting for the writer.
+      #
       # @api private
       # @return [Integer] pending writes at which script threads start waiting
       def script_backpressure_limit
         [(@write_queue_capacity * SCRIPT_BACKPRESSURE_FILL_RATIO).floor, 1].max
       end
 
+      # Restarts the stall clock that +writer_stalled?+ reads.
+      #
       # @api private
       # @return [void]
       def note_writer_progress
@@ -364,9 +370,16 @@ module Lich
       end
 
       # Whether the writer has gone +SCRIPT_BACKPRESSURE_TIMEOUT+ without
-      # starting or finishing a write. The writer stamps progress when it takes
-      # an item and when it finishes one, so an idle writer that has just been
-      # handed a burst is not mistaken for a stalled one.
+      # progress.
+      #
+      # The writer stamps progress when it takes an item and when it finishes
+      # one. +enqueue_item_locked+ also stamps it when it hands work to an
+      # empty queue, so the clock only runs while the writer has something to
+      # do. Without that stamp, a writer idle for longer than the timeout would
+      # look stalled the moment a burst arrived: the script can reach the wait
+      # limit before the writer is scheduled to take its first item. If the
+      # writer is stuck on the last item it took, the next write restarts the
+      # clock once, which still gives one timeout per stall.
       #
       # @api private
       # @return [Boolean]
@@ -377,6 +390,10 @@ module Lich
         monotonic_now - last >= SCRIPT_BACKPRESSURE_TIMEOUT
       end
 
+      # Current monotonic clock reading, in seconds.
+      #
+      # @api private
+      # @return [Float]
       def monotonic_now
         Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
@@ -627,6 +644,9 @@ module Lich
 
       def enqueue_item_locked(item)
         ensure_pending_capacity!
+        # Start the stall clock when an idle writer is handed work; see
+        # +writer_stalled?+.
+        note_writer_progress if @write_queue.empty?
         @write_queue.push(item, true)
       rescue ThreadError
         raise WriteQueueOverflow, "pending frontend writes exceeded #{@write_queue_capacity}"
