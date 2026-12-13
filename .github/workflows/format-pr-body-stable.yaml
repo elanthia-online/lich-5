@@ -45,7 +45,7 @@ jobs:
     #   - Prefer (>) for multi-line `if:`; (|) preserves newlines and is more fragile.
     name: Format PR Body on Pull Request
     # eo-release-bot[bot] is the GitHub App whose key is lich-5's APP_PRIVATE_KEY, which
-    # opens stable release PRs (release-on-push-stable / prepare-stable-release).
+    # opens stable release PRs (prepare-stable-release).
     # Renaming that App changes this login; update it here and below.
     # Keep the pull_request gate first so this job does not evaluate on workflow_run.
     if: >
