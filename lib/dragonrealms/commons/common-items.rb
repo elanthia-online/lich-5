@@ -629,10 +629,15 @@ module Lich
       #   "<dialogData id='AimTimerDialog'><timer id='firingTimer' value='0' /> </dialogData>You unload the shortbow."
       # The optional `(?:<dialogData.*?<\/dialogData>)?` prefix lets the patterns
       # match whether or not the tag is present, without assuming its inner values.
+      #
+      # DRC.bput returns only the text a pattern matched, and
+      # EquipmentManager#unload_weapon reads the ammo noun ("the arrow
+      # tumbles") and the energy-bow fade from that text, so the release
+      # pattern runs to the end of the line.
       UNLOAD_WEAPON_SUCCESS_PATTERNS = [
         /^(?:<dialogData.*?<\/dialogData>)?You unload/,
         /^Your .* fall.*to your feet\.$/,
-        /As you release the string(.* fades and disappears)?/,
+        /As you release the string.*/,
         /^(?:<dialogData.*?<\/dialogData>)?You .* unloading/
       ].freeze
 
