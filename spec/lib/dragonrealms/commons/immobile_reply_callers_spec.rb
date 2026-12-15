@@ -359,6 +359,44 @@ RSpec.describe 'Callers that list the immobile reply' do
       end
     end
 
+    # Not an immobile-reply caller: it is here for the real DRC that
+    # DRCI.held_hand's noun rule needs (spec_helper's stub DRC has no
+    # remove_flavor_text). Issue #2651's hands: "crossbow bolts" in the right
+    # hand is not the crossbow being there, so the crossbow already in the
+    # left needs no swap.
+    describe '#wield_weapon_offhand? and the offhand #wield_weapon?' do
+      it 'does not swap when the crossbow is in the left hand and crossbow bolts in the right' do
+        crossbow = Lich::DragonRealms::DRC::Item.new(name: 'crossbow')
+        allow(em).to receive(:item_by_desc).with('crossbow').and_return(crossbow)
+        allow(em).to receive(:get_item?).with(crossbow).and_return(true)
+        allow(drc).to receive(:left_hand).and_return('battle crossbow')
+        allow(drc).to receive(:right_hand).and_return('crossbow bolts')
+        allow(GameObj).to receive(:left_hand).and_return(MockGameObj.new(id: '41000001', noun: 'crossbow', name: 'battle crossbow'))
+        allow(GameObj).to receive(:right_hand).and_return(MockGameObj.new(id: '41000002', noun: 'bolts', name: 'crossbow bolts'))
+        game(default: 'unexpected')
+
+        expect(em.wield_weapon_offhand?('crossbow')).to be true
+        expect(sent).to be_empty
+      end
+
+      # wield_weapon? stows both hands first when either matches; this is the
+      # case where the bolts stay in hand (stow_weapon left them).
+      it 'is matched by wield_weapon? for the Offhand Weapon skill' do
+        crossbow = Lich::DragonRealms::DRC::Item.new(name: 'crossbow')
+        allow(em).to receive(:item_by_desc).with('crossbow').and_return(crossbow)
+        allow(em).to receive(:stow_weapon)
+        allow(em).to receive(:get_item?).with(crossbow).and_return(true)
+        allow(drc).to receive(:left_hand).and_return('battle crossbow')
+        allow(drc).to receive(:right_hand).and_return('crossbow bolts')
+        allow(GameObj).to receive(:left_hand).and_return(MockGameObj.new(id: '41000001', noun: 'crossbow', name: 'battle crossbow'))
+        allow(GameObj).to receive(:right_hand).and_return(MockGameObj.new(id: '41000002', noun: 'bolts', name: 'crossbow bolts'))
+        game(default: 'unexpected')
+
+        expect(em.wield_weapon?('crossbow', 'Offhand Weapon')).to be true
+        expect(sent).to be_empty
+      end
+    end
+
     describe '#unload_weapon' do
       let(:hands) { { 'left' => 'longbow', 'right' => 'shield' } }
 
@@ -400,6 +438,49 @@ RSpec.describe 'Callers that list the immobile reply' do
         em.unload_weapon('crossbow')
         expect(sent).to eq(['unload my crossbow', 'lower ground left', 'stow my bolt', 'get my crossbow'])
         expect(hands).to eq('left' => 'crossbow', 'right' => 'crossbow bolts')
+      end
+
+      # Issue #2651: the crossbow in the RIGHT hand and "crossbow bolts" in the
+      # left. The name check matches both hands; the GameObj noun picks the
+      # right one, for the lowering and for the hand the pick-up watches.
+      context 'with the crossbow in the right hand and crossbow bolts in the left' do
+        let(:objs) { { 'left' => ['41000002', 'bolts'], 'right' => ['41000001', 'crossbow'] } }
+
+        before do
+          hands.replace('left' => 'crossbow bolts', 'right' => 'battle crossbow')
+          %w[left right].each do |side|
+            allow(GameObj).to receive(:"#{side}_hand") do
+              id, noun = objs[side]
+              hands[side] ? MockGameObj.new(id: id, noun: noun, name: hands[side]) : MockGameObj.new
+            end
+          end
+        end
+
+        let(:replies) do
+          { 'unload my crossbow' => 'Your bolt falls from your crossbow to your feet.',
+            'lower ground right' => -> { hands['right'] = nil; 'You lower the battle crossbow.' },
+            'stow my bolt'       => 'You put your bolt in your quiver.',
+            'get my crossbow'    => -> { hands['right'] = 'battle crossbow'; 'You pick up the battle crossbow.' } }
+        end
+
+        it 'lowers the crossbow, not the bolts, and picks it up again' do
+          game(replies)
+          allow(em).to receive(:pick_up_lowered_item?).and_call_original
+          em.unload_weapon('crossbow')
+          expect(em).to have_received(:pick_up_lowered_item?).with('crossbow', from_hand: 'right')
+          expect(sent).to eq(['unload my crossbow', 'lower ground right', 'stow my bolt', 'get my crossbow'])
+          expect(hands).to eq('left' => 'crossbow bolts', 'right' => 'battle crossbow')
+          expect(messages.grep(/Unable to/)).to be_empty
+        end
+
+        it 'does the same through stow_weapon with a gear entry that has no adjective' do
+          gear = Lich::DragonRealms::DRC::Item.new(name: 'crossbow', container: 'pack')
+          allow(em).to receive(:items).and_return([gear])
+          game(replies.merge('put my crossbow in my pack' => -> { hands['right'] = nil; 'You put your crossbow in your pack.' }))
+          em.stow_weapon('battle crossbow')
+          expect(sent).to eq(['unload my crossbow', 'lower ground right', 'stow my bolt', 'get my crossbow', 'put my crossbow in my pack'])
+          expect(hands).to eq('left' => 'crossbow bolts', 'right' => nil)
+        end
       end
 
       # The other hand's "crossbow bolts" matches the noun before and after

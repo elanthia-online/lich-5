@@ -449,7 +449,10 @@ module Lich
         # We want the weapon in the LEFT (off) hand. If it landed in the right hand
         # (e.g. get placed it there), swap it over; if it's already in the left
         # hand, we're done -- previously this returned false in that case.
-        if DRCI.in_right_hand?(weapon)
+        # DRCI.held_hand, not a name check: "crossbow bolts" in the right hand
+        # must not count as the crossbow being there.
+        weapon_hand = DRCI.held_hand(weapon)
+        if weapon_hand == 'right'
           case DRC.bput('swap', *DRCI::SWAP_HANDS_SUCCESS_PATTERNS, *DRCI::SWAP_HANDS_FAILURE_PATTERNS)
           when *DRCI::SWAP_HANDS_SUCCESS_PATTERNS
             return true
@@ -458,7 +461,7 @@ module Lich
           end
         end
 
-        DRCI.in_left_hand?(weapon)
+        weapon_hand == 'left'
       end
 
       # @deprecated Use {#wield_weapon_offhand?} instead.
@@ -489,7 +492,7 @@ module Lich
         if get_item?(weapon)
           swap_to_skill?(weapon.name, skill) if skill && weapon.swappable
 
-          if offhand && DRCI.in_right_hand?(weapon)
+          if offhand && DRCI.held_hand(weapon) == 'right'
             case DRC.bput('swap', *DRCI::SWAP_HANDS_SUCCESS_PATTERNS, *DRCI::SWAP_HANDS_FAILURE_PATTERNS)
             when *DRCI::SWAP_HANDS_SUCCESS_PATTERNS
               return true
@@ -940,8 +943,9 @@ module Lich
           # Ammo ended up on the GROUND (hands were full, or it tumbled). Lower the
           # weapon, stow the ammo from your feet, then pick the weapon back up.
           ammo = (ammo_match || ground_match)[:ammo]
-          # The hand DRCI.lower_item? lowers from.
-          weapon_hand = DRCI.in_left_hand?(name) ? 'left' : 'right'
+          # The hand DRCI.lower_item? lowers from: the one DRCI.held_hand
+          # picks, so "crossbow bolts" in the other hand isn't taken for it.
+          weapon_hand = DRCI.held_hand(name)
           unless DRCI.lower_item?(name)
             Lich::Messaging.msg("bold", "EquipmentManager: Unable to lower #{name} to pick up ammo")
             return

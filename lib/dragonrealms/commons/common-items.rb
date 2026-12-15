@@ -1491,6 +1491,48 @@ module Lich
         in_hand?(item, 'right')
       end
 
+      # The hand that holds an item: "left", "right", or nil when neither
+      # does. Reads the hands only; sends no game command.
+      #
+      # A hand holds the item when {.in_hand?} says so. That check matches the
+      # name's first and last words as word starts, in order
+      # ({DRC::Item.from_text}), anywhere in the hand's name, so a bare
+      # "crossbow" is in both hands when one holds "crossbow bolts". When both
+      # hands match, the hand whose item the name means by the {.held_id} rule
+      # (the GameObj noun) holds it. When that rule can't pick exactly one
+      # hand (two crossbows, say), or both hands show the same name (a caller
+      # passing {DRC.left_hand} to mean that hand), +prefer+ does.
+      #
+      # @param item [String, DRC::Item] item noun, "#<id>", or Item object
+      # @param prefer [String] "left" or "right", the hand returned when both
+      #   hands match and neither the shown names nor the nouns tell them apart
+      # @return [String, nil] "left", "right", or nil if neither hand holds it
+      # @raise [ArgumentError] if +prefer+ is not "left" or "right"
+      #
+      # @example "crossbow bolts" in the left hand, "battle crossbow" in the right
+      #   DRCI.held_hand('crossbow') #=> "right"
+      #   DRCI.in_left_hand?('crossbow') #=> true
+      #
+      # @see .in_hand?
+      # @see .held_id
+      def held_hand(item, prefer: 'left')
+        raise ArgumentError, "prefer must be 'left' or 'right', not #{prefer.inspect}" unless %w[left right].include?(prefer)
+
+        left = in_left_hand?(item)
+        right = in_right_hand?(item)
+        return left ? 'left' : ('right' if right) unless left && right
+        return prefer if DRC.left_hand.to_s.casecmp?(DRC.right_hand.to_s)
+
+        phrase = item.is_a?(DRC::Item) ? item.short_name : item
+        # short_name joins an adjective with a dot ("battle.crossbow"); the
+        # held_id rule takes words. A nameless Item gives "", which matches
+        # no held item.
+        id = held_id(phrase.to_s.tr('.', ' '))
+        return prefer unless id
+
+        id_in_hand?(id, 'right') ? 'right' : 'left'
+      end
+
       # Checks if an item is in one or more hands.
       #
       # Accepts a string noun, a +"#<id>"+ reference, or a {DRC::Item}
@@ -2525,7 +2567,8 @@ module Lich
 
       # Lowers a held item to the ground (feet slot).
       #
-      # Determines which hand holds the item, then issues LOWER GROUND.
+      # Determines which hand holds the item ({.held_hand}), then issues
+      # LOWER GROUND for that hand.
       #
       # @param item [String] item noun or "#<id>" to lower
       # @return [Boolean] true if item was lowered successfully, false if not held or failed
@@ -2533,9 +2576,9 @@ module Lich
       # @example
       #   DRCI.lower_item?("sword")
       def lower_item?(item)
-        return false unless in_hands?(item)
+        hand = held_hand(item)
+        return false unless hand
 
-        hand = in_left_hand?(item) ? 'left' : 'right'
         case DRC.bput("lower ground #{hand}", *LOWER_SUCCESS_PATTERNS, *LOWER_FAILURE_PATTERNS)
         when *LOWER_SUCCESS_PATTERNS
           true
@@ -2982,9 +3025,10 @@ module Lich
           waitrt
           give_item?(target, item, retries: retries - 1)
         when /You don't need to specify the object/
-          if in_right_hand?(item)
+          case held_hand(item, prefer: 'right')
+          when 'right'
             give_item?(target, retries: retries - 1)
-          elsif in_left_hand?(item)
+          when 'left'
             case DRC.bput('swap', *SWAP_HANDS_SUCCESS_PATTERNS, *SWAP_HANDS_FAILURE_PATTERNS)
             when *SWAP_HANDS_SUCCESS_PATTERNS
               give_item?(target, retries: retries - 1)
