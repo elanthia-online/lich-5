@@ -16,15 +16,19 @@ module Lich
       @@matchers_lock = Mutex.new
       @@unique_seq = 0
 
-      # Returns a flag key that no other caller holds, for code that registers
-      # its own flags while another script may be running the same code. Flags
-      # are process-wide: two callers that add the same fixed key share one
-      # entry, the second add resets the first caller's pending match, and the
-      # first delete removes the key for both. Each call returns +base+ plus a
-      # sequence number that is never reused in this process.
+      # Returns a flag key that no other caller holds.
+      #
+      # For code that registers its own flags while another script may be
+      # running the same code. Flags are process-wide: two callers that add
+      # the same fixed key share one entry, the second add resets the first
+      # caller's pending match, and the first delete removes the key for
+      # both. Each call returns +base+ plus a sequence number that is never
+      # reused in this process.
+      #
       # @param base [String] readable prefix, e.g. 'travel-engaged'
       # @return [String] the key, e.g. 'travel-engaged#17'
-      # @example
+      #
+      # @example Register, poll and remove a flag only this caller owns
       #   key = Flags.unique_key('travel-engaged')
       #   begin
       #     Flags.add(key, 'You are engaged')
