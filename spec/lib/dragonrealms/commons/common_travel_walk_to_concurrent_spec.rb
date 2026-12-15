@@ -12,6 +12,23 @@ DRCT = Lich::DragonRealms::DRCT unless defined?(DRCT)
 # Two scripts can each be inside DRCT.walk_to at once. Each walk registers
 # its own recovery flags, so one walk ending, or a second walk starting,
 # never takes the other walk's flags away (issue #2653).
+module WalkToConcurrentSpec
+  # A go2 script: never paused, and gone from the go2 list once killed.
+  # A plain class, so each go2 equals only itself in the list.
+  class FakeGo2
+    def initialize(list, lock)
+      @list = list
+      @lock = lock
+    end
+
+    def paused? = false
+
+    def kill
+      @lock.synchronize { @list.delete(self) }
+    end
+  end
+end
+
 RSpec.describe DRCT, '.walk_to with two walks at once' do
   let(:flags) { Lich::DragonRealms::Flags }
 
@@ -79,10 +96,9 @@ RSpec.describe DRCT, '.walk_to with two walks at once' do
       Thread.current[:parked] = true
       sleep 0.005
     end
-    allow(DRCT).to receive(:kill_script) { |handle| @go2_lock.synchronize { @go2_running.delete(handle) } }
     allow(DRC).to receive(:retreat) { @retreats << Thread.current[:walker] }
     allow(DRCT).to receive(:start_go2) do |room, **_opts|
-      handle = Object.new
+      handle = WalkToConcurrentSpec::FakeGo2.new(@go2_running, @go2_lock)
       @go2_lock.synchronize { @go2_running << handle }
       Thread.current[:go2] = handle
       Thread.current[:go2_room] = room
