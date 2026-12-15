@@ -31,6 +31,14 @@ module Lich
     # slow frontend cannot block the game parser. Main-stream output is deferred
     # while a frontend stream is open and released after the matching popStream
     # or prompt has entered the queue.
+    #
+    # Script output to the primary client gets backpressure instead: once the
+    # queue is three-quarters full, a script's write waits for the writer to
+    # drain it (see +wait_for_script_backpressure+). A script can print
+    # thousands of lines with no prompt between them, and compaction can only
+    # drop whole prompt-delimited groups, so without the wait one long listing
+    # could end the session. The remaining quarter stays free for the game
+    # parser, which never waits.
     class SynchronizedSocket
       class WriteQueueOverflow < StandardError; end
 
@@ -63,6 +71,21 @@ module Lich
       # the full queue capacity.
       OVERFLOW_DUMP_EDGE_ENTRIES = 200
       ROLES = %i[primary detachable].freeze
+      # Fraction of the queue capacity a script thread may fill before its
+      # writes wait for the writer thread. The rest is left for the parser.
+      SCRIPT_BACKPRESSURE_FILL_RATIO = 0.75
+      # How long the writer may go without progress before waiting scripts
+      # give up and the usual compaction/overflow handling applies. Progress is
+      # the writer taking or finishing an item, or work being handed to an
+      # empty queue (see +writer_stalled?+). Measured from that last progress,
+      # not per write, so a frontend that has stopped reading is detected once
+      # rather than once per line.
+      SCRIPT_BACKPRESSURE_TIMEOUT = 30
+      # How often a waiting script rechecks the queue length.
+      SCRIPT_BACKPRESSURE_POLL_INTERVAL = 0.01
+      # Thread variable marking a thread that must never wait for the frontend.
+      # The game parser thread sets it (see GameBase::Game).
+      NO_BACKPRESSURE_THREAD_KEY = :lich_no_client_backpressure
       ATTACHMENT_STREAM_SENTINEL = Object.new.freeze
 
       # @param delegate [#puts, #write, #gets, #close] the underlying socket
@@ -111,6 +134,7 @@ module Lich
         return false unless @alive
 
         ensure_writer!
+        wait_for_script_backpressure
         queued_args = copy_args(args)
 
         @stream_mutex.synchronize do
@@ -258,6 +282,7 @@ module Lich
       def writer_loop
         loop do
           kind, args, block = @write_queue.pop
+          note_writer_progress
           begin
             @mutex.synchronize do
               return unless alive?
@@ -277,6 +302,7 @@ module Lich
           rescue StandardError => e
             log_writer_error('writer', e)
           end
+          note_writer_progress
         end
       end
 
@@ -284,6 +310,7 @@ module Lich
         return nil unless alive?
 
         ensure_writer!
+        wait_for_script_backpressure
         queued_args = copy_args(args)
 
         @stream_mutex.synchronize do
@@ -295,6 +322,101 @@ module Lich
       rescue StandardError => e
         handle_enqueue_error(kind, e)
         nil
+      end
+
+      # Makes a script thread wait while the primary queue is nearly full.
+      #
+      # Runs before +@stream_mutex+ is taken, so a waiting script never holds
+      # up the parser or another writer. The wait ends when the writer has
+      # drained the queue below the high-water mark, when the socket or its
+      # writer dies, or when the writer has made no progress for
+      # +SCRIPT_BACKPRESSURE_TIMEOUT+. In the last case the write goes ahead
+      # and the usual compaction/overflow handling applies.
+      #
+      # Only the primary client waits. A detachable client that falls behind is
+      # disconnected on overflow without ending the session, and one idle
+      # detachable client must not slow every script's output.
+      #
+      # @api private
+      # @return [void]
+      def wait_for_script_backpressure
+        return unless @role == :primary
+
+        limit = script_backpressure_limit
+        return if pending_length < limit
+        return unless script_caller?
+
+        while pending_length >= limit && alive? && writer_alive?
+          break if writer_stalled?
+
+          sleep SCRIPT_BACKPRESSURE_POLL_INTERVAL
+        end
+      end
+
+      # Queue length at which script writes start waiting for the writer.
+      #
+      # @api private
+      # @return [Integer] pending writes at which script threads start waiting
+      def script_backpressure_limit
+        [(@write_queue_capacity * SCRIPT_BACKPRESSURE_FILL_RATIO).floor, 1].max
+      end
+
+      # Restarts the stall clock that +writer_stalled?+ reads.
+      #
+      # @api private
+      # @return [void]
+      def note_writer_progress
+        @writer_progress_at = monotonic_now
+      end
+
+      # Whether the writer has gone +SCRIPT_BACKPRESSURE_TIMEOUT+ without
+      # progress.
+      #
+      # The writer stamps progress when it takes an item and when it finishes
+      # one. +enqueue_item_locked+ also stamps it when it hands work to an
+      # empty queue, so the clock only runs while the writer has something to
+      # do. Without that stamp, a writer idle for longer than the timeout would
+      # look stalled the moment a burst arrived: the script can reach the wait
+      # limit before the writer is scheduled to take its first item. If the
+      # writer is stuck on the last item it took, the next write restarts the
+      # clock once, which still gives one timeout per stall.
+      #
+      # @api private
+      # @return [Boolean]
+      def writer_stalled?
+        last = @writer_progress_at
+        return false unless last
+
+        monotonic_now - last >= SCRIPT_BACKPRESSURE_TIMEOUT
+      end
+
+      # Current monotonic clock reading, in seconds.
+      #
+      # @api private
+      # @return [Float]
+      def monotonic_now
+        Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      end
+
+      # Whether the calling thread belongs to a running script.
+      #
+      # Uses +Script.current_without_pause+ so a paused script is not held at
+      # a pause checkpoint here. Returns false when +Script+ is not loaded, and
+      # for threads marked with +NO_BACKPRESSURE_THREAD_KEY+: script cleanup
+      # can run inline on the thread that killed the script, so the game
+      # parser can briefly carry a script's identity.
+      #
+      # @api private
+      # @return [Boolean]
+      def script_caller?
+        return false if Thread.current.equal?(@writer_thread)
+        return false if Thread.current.thread_variable_get(NO_BACKPRESSURE_THREAD_KEY)
+        return false unless defined?(Lich::Common::Script) &&
+                            Lich::Common::Script.respond_to?(:current_without_pause)
+
+        !Lich::Common::Script.current_without_pause.nil?
+      rescue StandardError
+        false
       end
 
       def copy_args(args)
@@ -522,6 +644,9 @@ module Lich
 
       def enqueue_item_locked(item)
         ensure_pending_capacity!
+        # Start the stall clock when an idle writer is handed work; see
+        # +writer_stalled?+.
+        note_writer_progress if @write_queue.empty?
         @write_queue.push(item, true)
       rescue ThreadError
         raise WriteQueueOverflow, "pending frontend writes exceeded #{@write_queue_capacity}"
