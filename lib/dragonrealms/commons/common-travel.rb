@@ -419,6 +419,12 @@ module Lich
       # @param restart_on_fail [Boolean] retry navigation on failure
       # @param retry_depth [Integer] internal counter -- callers should not set this
       # @return [Boolean] true if the character is now in the target room
+      # @note Does not walk when called from the calling script's own
+      #   +before_dying+ or +at_exit+ handlers. go2 starts as a child of the
+      #   calling script (see #start_go2), and Lich admits no new children
+      #   once that script is being stopped, so go2 never starts there and
+      #   walk_to returns false (after MAX_WALK_TO_RETRIES retries, with
+      #   +restart_on_fail+).
       def walk_to(target_room, restart_on_fail = true, retry_depth: 0)
         target_room = tag_to_id(target_room) if map_tag?(target_room)
 
@@ -431,7 +437,7 @@ module Lich
 
         DRC.fix_standing
 
-        script_handle = start_script('go2', [room_num.to_s], force: true)
+        script_handle = start_go2(room_num, force: true)
 
         timer = Time.now
         prev_room = XMLData.room_description + XMLData.room_title
@@ -440,7 +446,7 @@ module Lich
         Flags.add('travel-engaged', 'You are engaged')
 
         begin
-          while Script.running.include?(script_handle)
+          while go2_active?(script_handle)
             if Flags['travel-closed-shop']
               Flags.reset('travel-closed-shop')
               kill_script(script_handle)
@@ -449,22 +455,22 @@ module Lich
                 break
               end
               timer = Time.now
-              script_handle = start_script('go2', [room_num.to_s])
+              script_handle = start_go2(room_num)
             end
             if Flags['travel-engaged']
               Flags.reset('travel-engaged')
               kill_script(script_handle)
               DRC.retreat
               timer = Time.now
-              script_handle = start_script('go2', [room_num.to_s])
+              script_handle = start_go2(room_num)
             end
             if (Time.now - timer) > 90
               kill_script(script_handle)
-              pause 0.5 while Script.running.include?(script_handle)
+              pause 0.5 while go2_active?(script_handle)
               break unless restart_on_fail
 
               timer = Time.now
-              script_handle = start_script('go2', [room_num.to_s])
+              script_handle = start_go2(room_num)
             end
             if Script.running?('escort') || Script.running?('bescort') || (XMLData.room_description + XMLData.room_title) != prev_room || XMLData.room_description =~ /The terrain constantly changes as you travel along on your journey/
               timer = Time.now
@@ -490,6 +496,35 @@ module Lich
           return walk_to(room_num, true, retry_depth: retry_depth + 1)
         end
         arrived
+      end
+
+      # Starts go2 to +room_num+ as a child of the calling script
+      # (Script.start_child), so Lich stops it when that script dies. Started
+      # with start_script, go2 was unparented: a caller killed mid-walk (for
+      # example hunting-buddy on its way to a hunting room) left go2 walking
+      # the character on with nothing in charge. Outside a script it starts go2
+      # the old way (Script.start_child falls back to Script.start).
+      #
+      # @param room_num [Integer] destination room id
+      # @param force [Boolean] start even if a go2 is already running
+      # @return [Script, nil] the go2 script, or nil when it did not start
+      #   (including from the calling script's before_dying/at_exit handlers)
+      # @api private
+      def start_go2(room_num, force: false)
+        Script.start_child('go2', room_num.to_s, force ? { force: true } : {})
+      end
+
+      # Whether +script_handle+ (a go2 from #start_go2) is still running.
+      # Script.running leaves out hidden scripts, and the child of a hidden
+      # caller is hidden, so Script.hidden is checked too.
+      #
+      # @param script_handle [Script, nil]
+      # @return [Boolean]
+      # @api private
+      def go2_active?(script_handle)
+        return false unless script_handle
+
+        Script.running.include?(script_handle) || Script.hidden.include?(script_handle)
       end
 
       # The room Room.current resolves, or nil when it still cannot resolve
@@ -520,6 +555,7 @@ module Lich
         Lich::Messaging.msg('bold', "DRCT: Unable to resolve the current room, #{consequence}.")
       end
 
+      private_class_method :start_go2, :go2_active?
       private_class_method :walk_to_current_room, :walk_to_current_room_id,
                            :walk_to_unresolved_failure, :walk_to_unresolved_message
 

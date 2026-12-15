@@ -377,7 +377,7 @@ RSpec.describe DRCT do
           before(:each) do
             allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
             allow(DRC).to receive(:fix_standing)
-            allow(DRCT).to receive(:start_script).and_return(:go2_handle)
+            allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
             allow(Script).to receive(:running).and_return([])
             allow(Script).to receive(:running?).and_return(false)
             allow(XMLData).to receive(:room_description).and_return('A room')
@@ -387,7 +387,7 @@ RSpec.describe DRCT do
           it 'gives up on the walk and sends nothing to the game' do
             expect(call.call(999)).to equal(failed_value)
             expect(DRC).not_to have_received(:bput)
-            expect(DRCT).to have_received(:start_script).exactly(DRCT::MAX_WALK_TO_RETRIES + 1).times
+            expect(DRCT).to have_received(:start_go2).exactly(DRCT::MAX_WALK_TO_RETRIES + 1).times
           end
         end
 
@@ -397,7 +397,7 @@ RSpec.describe DRCT do
           before(:each) do
             allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
             allow(DRC).to receive(:fix_standing)
-            allow(DRCT).to receive(:start_script).and_return(:go2_handle)
+            allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
             allow(DRCT).to receive(:kill_script)
             allow(Script).to receive(:running).and_return([:go2_handle])
             allow(Script).to receive(:running?).and_return(false)
@@ -434,7 +434,7 @@ RSpec.describe DRCT do
         allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
         allow(DRCT).to receive(:tag_to_id)
         allow(DRC).to receive(:fix_standing)
-        allow(DRCT).to receive(:start_script).and_return(:go2_handle)
+        allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
         allow(Script).to receive(:running).and_return([])
         allow(Script).to receive(:running?).and_return(false)
         allow(XMLData).to receive(:room_description).and_return('A room')
@@ -615,6 +615,7 @@ RSpec.describe DRCT do
     end
 
     it 'calls DRC.fix_standing before navigating' do
+      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
       allow(DRC).to receive(:fix_standing)
       allow(Script).to receive(:running).and_return([])
@@ -623,6 +624,7 @@ RSpec.describe DRCT do
     end
 
     it 'ensures flags are deleted even if an error occurs' do
+      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
       allow(DRC).to receive(:fix_standing)
       allow(Script).to receive(:running).and_raise(RuntimeError, 'test error')
@@ -634,6 +636,7 @@ RSpec.describe DRCT do
     end
 
     it 'uses Lich::Messaging.msg instead of echo for failure' do
+      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
       call_count = 0
       allow(Room).to receive(:current) do
         call_count += 1
@@ -650,8 +653,75 @@ RSpec.describe DRCT do
       expect(bold_msgs.any? { |m| m[:message].include?('DRCT:') && m[:message].include?('Failed to navigate') }).to eq(true)
     end
 
+    # go2 is started as a child of the walking script, so a caller killed
+    # mid-walk does not leave go2 walking the character on by itself.
+    describe 'go2 as a child of the calling script' do
+      before do
+        allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
+        allow(DRC).to receive(:fix_standing)
+      end
+
+      it 'starts go2 with Script.start_child, forced, toward the target room' do
+        allow(Script).to receive(:start_child).and_return(:go2_handle)
+        allow(Script).to receive(:running).and_return([])
+
+        DRCT.walk_to(200, false)
+
+        expect(Script).to have_received(:start_child).with('go2', '200', { force: true }).once
+      end
+
+      it 'restarts go2 with Script.start_child, not forced, after an engaged retreat' do
+        handles = %i[first second]
+        allow(Script).to receive(:start_child) { handles.shift }
+        allow(DRC).to receive(:retreat)
+        allow(DRCT).to receive(:kill_script)
+        engaged_once = [true]
+        allow(Flags).to receive(:[]).and_call_original
+        allow(Flags).to receive(:[]).with('travel-engaged') { engaged_once.shift }
+        # One loop with the first go2 (engaged: killed and restarted), one with the second, then done.
+        running_answers = [[:first], [:second]]
+        allow(Script).to receive(:running) { running_answers.shift || [] }
+
+        DRCT.walk_to(200, false)
+
+        expect(Script).to have_received(:start_child).with('go2', '200', { force: true }).ordered
+        expect(Script).to have_received(:start_child).with('go2', '200', {}).ordered
+      end
+
+      it 'waits while go2 is hidden (the child of a hidden caller), not only while it is listed as running' do
+        allow(Script).to receive(:start_child).and_return(:go2_handle)
+        allow(Script).to receive(:running).and_return([])
+        hidden_checks = 0
+        allow(Script).to receive(:hidden) { (hidden_checks += 1) <= 3 ? [:go2_handle] : [] }
+        allow(DRCT).to receive(:pause)
+
+        DRCT.walk_to(200, false)
+
+        expect(hidden_checks).to eq(4)
+        expect(DRCT).to have_received(:pause).with(0.5).exactly(3).times
+      end
+
+      it 'treats a go2 that did not start (nil) as not running' do
+        allow(Script).to receive(:start_child).and_return(nil)
+        allow(Script).to receive(:running).and_return([nil])
+
+        expect(DRCT.walk_to(200, false)).to eq(false)
+      end
+
+      # Script.start_child returns nil from the calling script's own
+      # before_dying/at_exit handlers (child admission is closed by then);
+      # the walk_to @note documents the result.
+      it 'gives up after its retries, returning false, when go2 is never admitted' do
+        allow(Script).to receive(:start_child).and_return(nil)
+        allow(Script).to receive(:running).and_return([])
+
+        expect(DRCT.walk_to(200)).to eq(false)
+        expect(Script).to have_received(:start_child).exactly(DRCT::MAX_WALK_TO_RETRIES + 1).times
+      end
+    end
+
     it 'keeps its unresolved-room helpers private' do
-      %i[walk_to_current_room walk_to_current_room_id walk_to_unresolved_failure walk_to_unresolved_message].each do |helper|
+      %i[walk_to_current_room walk_to_current_room_id walk_to_unresolved_failure walk_to_unresolved_message start_go2 go2_active?].each do |helper|
         expect(DRCT.respond_to?(helper)).to eq(false), "DRCT.#{helper} is public"
         expect(DRCT.respond_to?(helper, true)).to eq(true), "DRCT.#{helper} is missing"
       end
