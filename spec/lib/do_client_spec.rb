@@ -151,14 +151,26 @@ RSpec.describe 'do_client command dispatch' do
   # builds a fake script whose every interesting method announces itself.
   def fake_script_helper
     <<~RUBY
-      def fake_script(name, paused: false, no_pause_all: false)
+      # children: scripts this one pauses and unpauses with itself, the way
+      # Script#pause passes a pause on to child scripts.
+      def fake_script(name, paused: false, no_pause_all: false, paused_by_parent: false, children: [])
+        state = { paused: paused }
         s = Object.new
         s.define_singleton_method(:name) { name }
-        s.define_singleton_method(:paused?) { paused }
+        s.define_singleton_method(:paused?) { state[:paused] }
+        s.define_singleton_method(:paused_by_parent?) { paused_by_parent }
         s.define_singleton_method(:no_pause_all) { no_pause_all }
         s.define_singleton_method(:kill) { puts "KILL \#{name}" }
-        s.define_singleton_method(:pause) { puts "PAUSE \#{name}" }
-        s.define_singleton_method(:unpause) { puts "UNPAUSE \#{name}" }
+        s.define_singleton_method(:pause) do
+          puts "PAUSE \#{name}"
+          state[:paused] = true
+          children.each { |child| child.pause unless child.paused? }
+        end
+        s.define_singleton_method(:unpause) do
+          puts "UNPAUSE \#{name}"
+          state[:paused] = false
+          children.each { |child| child.unpause if child.paused? }
+        end
         s.define_singleton_method(:want_downstream) { true }
         s.define_singleton_method(:downstream_buffer) { @buf ||= [] }
         s.define_singleton_method(:unique_buffer) { @ubuf ||= [] }
@@ -194,6 +206,40 @@ RSpec.describe 'do_client command dispatch' do
       RUBY
       expect(out).to include('PAUSE a')
       expect(out).to include('UNPAUSE b')
+    end
+
+    it 'unpauses a paused parent rather than the child it is holding for ;u' do
+      out = probe(<<~RUBY)
+        #{fake_script_helper}
+        Script.define_singleton_method(:running) do
+          [fake_script('parent', paused: true), fake_script('child', paused: true, paused_by_parent: true)]
+        end
+        do_client(';u')
+      RUBY
+      expect(out).to include('UNPAUSE parent')
+      expect(out).not_to include('UNPAUSE child')
+    end
+
+    it 'falls back to a held child for ;u when no other script is paused' do
+      out = probe(<<~RUBY)
+        #{fake_script_helper}
+        Script.define_singleton_method(:running) { [fake_script('child', paused: true, paused_by_parent: true)] }
+        do_client(';u')
+      RUBY
+      expect(out).to include('UNPAUSE child')
+    end
+
+    it 'pauses and unpauses a child once for ;pa and ;ua when its parent passes the pause on' do
+      out = probe(<<~RUBY)
+        #{fake_script_helper}
+        child = fake_script('child')
+        running = [fake_script('parent', children: [child]), child]
+        Script.define_singleton_method(:running) { running }
+        do_client(';pa')
+        do_client(';ua')
+      RUBY
+      expect(out.scan(/^PAUSE child$/).length).to eq(1)
+      expect(out.scan(/^UNPAUSE child$/).length).to eq(1)
     end
 
     it 'reports when there is nothing to pause or unpause' do
@@ -1103,6 +1149,7 @@ RSpec.describe 'do_client command dispatch' do
       expect(out).to include('built-in commands:')
       expect(out).to include(';kd')
       expect(out).to include(';display scriptwindow      toggle the Lich Scripts window')
+      expect(out).to include(';unpause                   resume the newest paused script, skipping children held by a parent')
     end
   end
 
