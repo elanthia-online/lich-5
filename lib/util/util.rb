@@ -129,8 +129,9 @@ module Lich
       %r{<#{name}\b[^>]*/>|<#{name}\b(?:[^>]*[^/>])?>.*?</#{name}>}m
     end.freeze
 
-    # Combines QUIET_STATE_TAGS into a single alternation, scanned once per
-    # chunk. Scanning each pattern separately and concatenating the results
+    # Combines QUIET_STATE_TAGS and QUIET_STATE_ELEMENTS into a single
+    # alternation, scanned once per chunk. Scanning each pattern separately
+    # and concatenating the results
     # (the original approach) groups matches by pattern rather than by where
     # they actually appear -- invisible with a single pattern, but as soon as
     # a second entry is added, two tags from different patterns on the same
@@ -187,7 +188,7 @@ module Lich
       "#{tags.join}\n"
     end
 
-    # @param tag [String] one QUIET_STATE_TAGS match from a hidden chunk
+    # @param tag [String] one QUIET_STATE_TAG_PATTERN match from a hidden chunk
     # @param hidden_streams [Array<String, true>] see preserve_quiet_state_tags
     # @return [Boolean] whether the frontend should still get +tag+
     # @api private
