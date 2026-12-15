@@ -1428,8 +1428,8 @@ RSpec.describe Lich::DragonRealms::DRCI do
 
     it 'adds and deletes flag properly' do
       stub_bput('You fill your pouch.')
-      expect(Flags).to receive(:add).with('pouch-full', anything)
-      expect(Flags).to receive(:delete).with('pouch-full')
+      expect(Flags).to receive(:add).with(described_class::FILL_POUCH_FULL_FLAG, anything)
+      expect(Flags).to receive(:delete).with(described_class::FILL_POUCH_FULL_FLAG)
       described_class.fill_gem_pouch_with_container(adj, noun, source)
     end
 
@@ -1437,9 +1437,82 @@ RSpec.describe Lich::DragonRealms::DRCI do
       it 'logs message and returns' do
         stub_bput('Please rephrase that command')
         expect(Lich::Messaging).to receive(:msg).with('bold', /Fill failed/)
-        expect(Flags).to receive(:delete).with('pouch-full')
+        expect(Flags).to receive(:delete).with(described_class::FILL_POUCH_FULL_FLAG)
         described_class.fill_gem_pouch_with_container(adj, noun, source)
       end
+    end
+  end
+
+  # Another script (a hunting script that autoloots gems, say) can keep its own
+  # 'pouch-full' flag registered for its whole run and call this method in the
+  # middle of it. These examples leave Flags unstubbed, so adds, resets and
+  # deletes really change the registry.
+  describe '#fill_gem_pouch_with_container alongside another script\'s pouch-full flag' do
+    # Real lines from a 2026-12-11 hunting log (soft gem pouch, cloth lootsack).
+    let(:fill_reply) { 'You fill your soft gem pouch with 2 gems from your cloth lootsack.' }
+    let(:pouch_full_line) { 'You think the soft gem pouch is too full to fit another gem into.' }
+    let(:other_scripts_pattern) { /You think the .* is too full to fit another gem into/i }
+
+    before do
+      # spec_helper stubs these two readers to return {}; the registry is real here.
+      allow(Flags).to receive(:matchers).and_call_original
+      allow(Flags).to receive(:flags).and_call_original
+      allow(described_class).to receive(:tie_gem_pouch?).and_return(true)
+    end
+
+    # Stands in for DRParser.check_events on the game thread: every registered
+    # flag whose patterns match the line records the match.
+    def game_sends(line)
+      Flags.matchers.each do |key, regexes|
+        match = regexes.lazy.filter_map { |regex| line.match(regex) }.first
+        Flags.record_match(key, regexes, match) if match
+      end
+    end
+
+    it 'leaves the other script\'s pouch-full flag registered with its own pattern' do
+      Flags.add('pouch-full', other_scripts_pattern)
+      allow(DRC).to receive(:bput).and_return(fill_reply)
+
+      described_class.fill_gem_pouch_with_container('soft gem', 'pouch', 'cloth lootsack')
+
+      expect(Flags.matchers['pouch-full']).to eq([other_scripts_pattern])
+      expect(Flags['pouch-full']).to be_falsey
+    end
+
+    it 'leaves the other script\'s pouch-full flag set when it was already set' do
+      Flags.add('pouch-full', other_scripts_pattern)
+      game_sends(pouch_full_line)
+      allow(DRC).to receive(:bput).and_return(fill_reply)
+
+      described_class.fill_gem_pouch_with_container('soft gem', 'pouch', 'cloth lootsack')
+
+      expect(Flags['pouch-full']).to be_a(MatchData)
+      expect(Flags['pouch-full'].string).to eq(pouch_full_line)
+    end
+
+    it 'swaps its pouch on a full line during the fill and the other script sees that line too' do
+      Flags.add('pouch-full', other_scripts_pattern)
+      fills = 0
+      allow(DRC).to receive(:bput) do
+        fills += 1
+        game_sends(pouch_full_line) if fills == 1
+        fill_reply
+      end
+      expect(described_class).to receive(:swap_out_full_gempouch?)
+        .with('soft gem', 'pouch', nil, 'backpack', false).once.and_return(true)
+
+      described_class.fill_gem_pouch_with_container('soft gem', 'pouch', 'cloth lootsack', nil, 'backpack')
+
+      expect(Flags['pouch-full']).to be_a(MatchData)
+      expect(Flags.matchers['pouch-full']).to eq([other_scripts_pattern])
+    end
+
+    it 'removes its own flag when it returns' do
+      allow(DRC).to receive(:bput).and_return(fill_reply)
+
+      described_class.fill_gem_pouch_with_container('soft gem', 'pouch', 'cloth lootsack')
+
+      expect(Flags.matchers.keys).to be_empty
     end
   end
 
@@ -2183,13 +2256,13 @@ RSpec.describe Lich::DragonRealms::DRCI do
 
     it 'adds flag with FILL_POUCH_FULL_PATTERN constant' do
       stub_bput('You fill your pouch.')
-      expect(Flags).to receive(:add).with('pouch-full', described_class::FILL_POUCH_FULL_PATTERN)
+      expect(Flags).to receive(:add).with(described_class::FILL_POUCH_FULL_FLAG, described_class::FILL_POUCH_FULL_PATTERN)
       described_class.fill_gem_pouch_with_container(adj, noun, source)
     end
 
     it 'always deletes flag in ensure block' do
       allow(DRC).to receive(:bput).and_raise(StandardError)
-      expect(Flags).to receive(:delete).with('pouch-full')
+      expect(Flags).to receive(:delete).with(described_class::FILL_POUCH_FULL_FLAG)
       expect { described_class.fill_gem_pouch_with_container(adj, noun, source) }.to raise_error(StandardError)
     end
 
@@ -2262,8 +2335,8 @@ RSpec.describe Lich::DragonRealms::DRCI do
           call_count += 1
           'You fill your pouch.'
         end
-        allow(Flags).to receive(:[]).with('pouch-full').and_return(true, false)
-        expect(Flags).to receive(:reset).with('pouch-full')
+        allow(Flags).to receive(:[]).with(described_class::FILL_POUCH_FULL_FLAG).and_return(true, false)
+        expect(Flags).to receive(:reset).with(described_class::FILL_POUCH_FULL_FLAG)
         expect(described_class).to receive(:swap_out_full_gempouch?).and_return(true)
         described_class.fill_gem_pouch_with_container(adj, noun, source, nil, 'spare', false)
       end

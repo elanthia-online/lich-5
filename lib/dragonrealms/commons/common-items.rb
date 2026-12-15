@@ -820,6 +820,13 @@ module Lich
       ].freeze
 
       FILL_POUCH_FULL_PATTERN = /is too full to fit/.freeze
+      # The Flags key fill_gem_pouch_with_container adds for FILL_POUCH_FULL_PATTERN
+      # while it runs, to catch a pouch that fills up partway through a fill.
+      # The method resets and, when it returns, deletes this flag, so it has
+      # its own key: under a common name such as 'pouch-full' it would remove
+      # another script's flag of that name, and that script would stop seeing
+      # its pouch fill up.
+      FILL_POUCH_FULL_FLAG = 'drci-pouch-full'
 
       FILL_POUCH_FAILURE_PATTERNS = [
         /^Please rephrase that command/,
@@ -3165,6 +3172,9 @@ module Lich
       # @param should_tie_gem_pouches [Boolean] whether to tie pouches after filling
       # @param retries [Integer] remaining retry attempts before giving up (default 10)
       # @return [void]
+      # @note Sends FILL commands and registers the {FILL_POUCH_FULL_FLAG} Flags
+      #   key for the length of the call, deleting it on return. Flags other
+      #   scripts registered, such as one named 'pouch-full', are left alone.
       #
       # @example
       #   DRCI.fill_gem_pouch_with_container("black", "pouch", "lootbag",
@@ -3175,7 +3185,7 @@ module Lich
           return
         end
 
-        Flags.add("pouch-full", FILL_POUCH_FULL_PATTERN)
+        Flags.add(FILL_POUCH_FULL_FLAG, FILL_POUCH_FULL_PATTERN)
         begin
           pouch = "#{gem_pouch_adjective} #{gem_pouch_noun}"
           result = DRC.bput(
@@ -3217,8 +3227,8 @@ module Lich
           end
 
           # Check flag for mid-fill full pouch (when pouch fills up during the fill operation)
-          if Flags["pouch-full"]
-            Flags.reset("pouch-full")
+          if Flags[FILL_POUCH_FULL_FLAG]
+            Flags.reset(FILL_POUCH_FULL_FLAG)
             unless swap_out_full_gempouch?(gem_pouch_adjective, gem_pouch_noun, full_pouch_container, spare_gem_pouch_container, should_tie_gem_pouches)
               Lich::Messaging.msg("bold", "DRCI: Could not swap gem pouches.")
               return
@@ -3229,7 +3239,7 @@ module Lich
           # Optionally tie the pouch after successful fill
           tie_gem_pouch?(gem_pouch_adjective, gem_pouch_noun) if should_tie_gem_pouches
         ensure
-          Flags.delete("pouch-full")
+          Flags.delete(FILL_POUCH_FULL_FLAG)
         end
       end
     end
