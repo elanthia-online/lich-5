@@ -42,14 +42,14 @@ RSpec.describe DRCT, '.walk_to with two walks at once' do
   end
 
   # Starts a walk in its own thread, the way a second script would, and
-  # returns once its go2 is running and its flags are registered.
+  # returns once it is inside its wait loop: its go2 is running, its flags
+  # are registered and it has checked them once.
   def start_walk(room, name)
-    keys_before = travel_keys.size
     thread = Thread.new do
       Thread.current[:walker] = name
       DRCT.walk_to(room, false)
     end
-    wait_for { thread[:go2] && travel_keys.size == keys_before + 2 }
+    wait_for { thread[:parked] }
     thread
   end
 
@@ -75,7 +75,10 @@ RSpec.describe DRCT, '.walk_to with two walks at once' do
     allow(Script).to receive(:running?).and_return(false)
     allow(Script).to receive(:running) { @go2_lock.synchronize { @go2_running.dup } }
     allow(Script).to receive(:hidden).and_return([])
-    allow(DRCT).to receive(:pause) { sleep 0.005 }
+    allow(DRCT).to receive(:pause) do
+      Thread.current[:parked] = true
+      sleep 0.005
+    end
     allow(DRCT).to receive(:kill_script) { |handle| @go2_lock.synchronize { @go2_running.delete(handle) } }
     allow(DRC).to receive(:retreat) { @retreats << Thread.current[:walker] }
     allow(DRCT).to receive(:start_go2) do |room, **_opts|
@@ -117,9 +120,9 @@ RSpec.describe DRCT, '.walk_to with two walks at once' do
       Thread.current[:parked] = true
       sleep 0.005 until Thread.current[:let_poll]
     end
+    # start_walk returns once the first walk has checked its flags and is
+    # waiting to check again, so the reply lands before it looks.
     first = start_walk(200, :first)
-    # The first walk has checked its flags once and is waiting to check again.
-    wait_for { first[:parked] }
     deliver('You are engaged to a musk hog!')
     second = start_walk(300, :second)
 
