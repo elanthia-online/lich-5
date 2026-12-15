@@ -406,6 +406,17 @@ module Lich
       # result retries from such a room.
       WALK_TO_UNRESOLVED_WAIT = 1
 
+      # Seconds of travel without progress (no room change, no escort, no
+      # moving terrain) after which walk_to treats go2 as stuck and replaces
+      # it. Only time go2 spends unpaused counts.
+      WALK_TO_STALL_SECONDS = 90
+
+      # Most seconds one pass of walk_to's travel loop adds to the stall time.
+      # A pass takes about half a second; a longer gap means the calling
+      # script itself was paused (for example ;pause all), and that time is
+      # not go2 being stuck.
+      WALK_TO_MAX_TICK_SECONDS = 5
+
       # Navigate to +target_room+ using the go2 script.
       #
       # Room.current (the map's resolver, Map.current) is the only rule for
@@ -425,6 +436,10 @@ module Lich
       #   once that script is being stopped, so go2 never starts there and
       #   walk_to returns false (after MAX_WALK_TO_RETRIES retries, with
       #   +restart_on_fail+).
+      # @note A paused go2 is left alone: walk_to does not replace, stop or
+      #   restart it, and does not count the paused time toward
+      #   WALK_TO_STALL_SECONDS, so walk_to waits for as long as the player
+      #   keeps go2 paused.
       def walk_to(target_room, restart_on_fail = true, retry_depth: 0)
         target_room = tag_to_id(target_room) if map_tag?(target_room)
 
@@ -439,7 +454,8 @@ module Lich
 
         script_handle = start_go2(room_num, force: true)
 
-        timer = Time.now
+        stalled_for = 0.0
+        last_tick = walk_to_clock
         prev_room = XMLData.room_description + XMLData.room_title
 
         Flags.add('travel-closed-shop', 'The door is locked up tightly for the night', 'You smash your nose', '^A servant (blocks|stops)')
@@ -447,33 +463,44 @@ module Lich
 
         begin
           while go2_active?(script_handle)
-            if Flags['travel-closed-shop']
-              Flags.reset('travel-closed-shop')
-              kill_script(script_handle)
-              if /You open/ !~ DRC.bput('open door', 'It is locked', 'You .+', 'What were')
-                restart_on_fail = false
-                break
-              end
-              timer = Time.now
-              script_handle = start_go2(room_num)
-            end
-            if Flags['travel-engaged']
-              Flags.reset('travel-engaged')
-              kill_script(script_handle)
-              DRC.retreat
-              timer = Time.now
-              script_handle = start_go2(room_num)
-            end
-            if (Time.now - timer) > 90
-              kill_script(script_handle)
-              pause 0.5 while go2_active?(script_handle)
-              break unless restart_on_fail
+            now = walk_to_clock
+            elapsed = [now - last_tick, WALK_TO_MAX_TICK_SECONDS].min
+            last_tick = now
 
-              timer = Time.now
-              script_handle = start_go2(room_num)
+            if go2_paused?(script_handle)
+              # The player paused go2. Leave it alone and drop what it ran
+              # into; the game says it again once go2 moves.
+              Flags.reset('travel-closed-shop')
+              Flags.reset('travel-engaged')
+            else
+              stalled_for += elapsed
+              if Flags['travel-closed-shop']
+                Flags.reset('travel-closed-shop')
+                stop_go2(script_handle)
+                if /You open/ !~ DRC.bput('open door', 'It is locked', 'You .+', 'What were')
+                  restart_on_fail = false
+                  break
+                end
+                stalled_for = 0.0
+                script_handle = start_go2(room_num, force: true)
+              end
+              if Flags['travel-engaged']
+                Flags.reset('travel-engaged')
+                stop_go2(script_handle)
+                DRC.retreat
+                stalled_for = 0.0
+                script_handle = start_go2(room_num, force: true)
+              end
+              if stalled_for > WALK_TO_STALL_SECONDS
+                stop_go2(script_handle)
+                break unless restart_on_fail
+
+                stalled_for = 0.0
+                script_handle = start_go2(room_num, force: true)
+              end
             end
             if Script.running?('escort') || Script.running?('bescort') || (XMLData.room_description + XMLData.room_title) != prev_room || XMLData.room_description =~ /The terrain constantly changes as you travel along on your journey/
-              timer = Time.now
+              stalled_for = 0.0
             end
             prev_room = XMLData.room_description + XMLData.room_title
             pause 0.5
@@ -527,6 +554,38 @@ module Lich
         Script.running.include?(script_handle) || Script.hidden.include?(script_handle)
       end
 
+      # Whether +script_handle+ (a go2 from #start_go2) is paused, as by
+      # ;pause go2 or a bare ;pause.
+      #
+      # @param script_handle [Script, nil]
+      # @return [Boolean]
+      # @api private
+      def go2_paused?(script_handle)
+        script_handle&.paused? == true
+      end
+
+      # Stops +script_handle+ (a go2 from #start_go2) and waits until it has
+      # left the script registry, so a go2 started next is not refused as a
+      # duplicate. Stops that script object itself, never another go2 the
+      # player or another script started (kill_script picks by name).
+      #
+      # @param script_handle [Script, nil]
+      # @return [void]
+      # @api private
+      def stop_go2(script_handle)
+        script_handle&.kill
+        pause 0.5 while go2_active?(script_handle)
+      end
+
+      # Monotonic seconds for walk_to's stall time, unaffected by wall-clock
+      # changes.
+      #
+      # @return [Float]
+      # @api private
+      def walk_to_clock
+        Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      end
+
       # The room Room.current resolves, or nil when it still cannot resolve
       # the room after waiting WALK_TO_UNRESOLVED_WAIT seconds. Room.current
       # is nil for an unresolved room, and nil is falsy with or without Lich's
@@ -555,7 +614,7 @@ module Lich
         Lich::Messaging.msg('bold', "DRCT: Unable to resolve the current room, #{consequence}.")
       end
 
-      private_class_method :start_go2, :go2_active?
+      private_class_method :start_go2, :go2_active?, :go2_paused?, :stop_go2, :walk_to_clock
       private_class_method :walk_to_current_room, :walk_to_current_room_id,
                            :walk_to_unresolved_failure, :walk_to_unresolved_message
 
