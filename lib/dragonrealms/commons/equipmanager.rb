@@ -946,7 +946,11 @@ module Lich
             Lich::Messaging.msg("bold", "EquipmentManager: Unable to lower #{name} to pick up ammo")
             return
           end
-          DRCI.put_away_item?(ammo)
+          # A refused stow (a full quiver, say) leaves the ammo on the ground;
+          # warn, but still pick the weapon back up.
+          unless DRCI.put_away_item?(ammo)
+            Lich::Messaging.msg("bold", "EquipmentManager: Unable to stow #{ammo} after unloading #{name}; it may still be on the ground")
+          end
           unless pick_up_lowered_item?(name, from_hand: weapon_hand)
             Lich::Messaging.msg("bold", "EquipmentManager: Unable to pick #{name} back up after unloading")
           end
