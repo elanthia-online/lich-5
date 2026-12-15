@@ -167,6 +167,17 @@ RSpec.describe 'Lich::Common::Script pause and child scripts' do
       expect(responses).to eq(['--- Lich: parent is already paused.'])
     end
 
+    it 'does not announce a child that was already paused on its own' do
+      parent = build_script('parent')
+      child = build_script('child', paused: true)
+      run_family(parent, child, links: { child => parent })
+      capture_responses(parent, child)
+
+      expect(parent.pause).to be(true)
+
+      expect(responses).to eq(['--- Lich: parent paused.'])
+    end
+
     it 'announces each script it pauses' do
       parent = build_script('parent')
       child = build_script('child')
@@ -241,6 +252,25 @@ RSpec.describe 'Lich::Common::Script pause and child scripts' do
       parent.pause
 
       expect(child).to be_paused
+    end
+
+    it 'announces an unnamed subscript once it has its name, not before' do
+      allow(script_class).to receive(:current_without_pause).and_call_original
+      announced = Queue.new
+      allow_any_instance_of(subscript_class).to receive(:respond) { |script, message| announced << [script, message] }
+      parent = build_script('parent')
+      run_family(parent)
+      parent.pause
+
+      child = subscript_class.start(parent: parent) { nil }
+      sleep 0.2
+      messages = []
+      messages << announced.pop until announced.empty?
+
+      expect(messages).to eq([[child, "--- Lich: #{child.name} paused."]])
+      expect(child.name).to match(/\Asubscript\d+\z/)
+      parent.unpause
+      expect(child.join(2)).to equal(child)
     end
 
     it 'does not run a real subscript body until the parent is unpaused' do
@@ -340,6 +370,21 @@ RSpec.describe 'Lich::Common::Script pause and child scripts' do
       expect(first).not_to be_paused
     end
 
+    it 'drops its hold on a child removed while still running' do
+      parent = build_script('parent')
+      child = build_script('child')
+      run_family(parent, child, links: { child => parent })
+      parent.pause
+
+      parent.unregister_child(child)
+      expect(child.paused_by_parent?).to be(false)
+      child.unpause
+      child.pause
+      parent.unpause
+
+      expect(child).to be_paused
+    end
+
     it 'makes unregister_child wait until a pause has passed through the children' do
       parent = build_script('parent')
       child = build_script('child')
@@ -347,10 +392,10 @@ RSpec.describe 'Lich::Common::Script pause and child scripts' do
       run_family(parent, child, other, links: { child => parent, other => parent })
       entered = Queue.new
       release = Queue.new
-      allow(child).to receive(:__pause).and_wrap_original do |original, *args|
+      allow(child).to receive(:__pause).and_wrap_original do |original, *args, **kwargs|
         entered << true
         release.pop
-        original.call(*args)
+        original.call(*args, **kwargs)
       end
 
       pauser = Thread.new { parent.pause }
@@ -392,10 +437,10 @@ RSpec.describe 'Lich::Common::Script pause and child scripts' do
       run_family(parent, child, links: { child => parent })
       entered = Queue.new
       release = Queue.new
-      allow(child).to receive(:__pause).and_wrap_original do |original, *args|
+      allow(child).to receive(:__pause).and_wrap_original do |original, *args, **kwargs|
         entered << true
         release.pop
-        original.call(*args)
+        original.call(*args, **kwargs)
       end
 
       pauser = Thread.new { parent.pause }

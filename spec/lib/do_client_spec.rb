@@ -1149,6 +1149,7 @@ RSpec.describe 'do_client command dispatch' do
       expect(out).to include('built-in commands:')
       expect(out).to include(';kd')
       expect(out).to include(';display scriptwindow      toggle the Lich Scripts window')
+      expect(out).to include(';unpause                   resume the newest paused script, skipping children held by a parent')
     end
   end
 

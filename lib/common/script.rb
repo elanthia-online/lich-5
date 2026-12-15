@@ -2166,8 +2166,11 @@ module Lich
       def unregister_child(script)
         # Under the pause monitor, so a child cannot be removed (and perhaps
         # re-adopted the other way round) while a pause is passing through it.
+        # The hold goes too: a removed child that is still running must not
+        # be unpaused later by this script's {#unpause}.
         pause_monitor.synchronize do
           child_scripts_mutex.synchronize { __unregister_child_locked(script) }
+          @paused_children&.delete(script)
         end
         script
       end
@@ -2565,15 +2568,17 @@ module Lich
       #
       # @param caller_script [Script, nil] the script making the call; never
       #   paused by the cascade
+      # @param cascade [Boolean] true when a parent's pause is passing
+      #   through; a child already paused on its own is then skipped quietly
       # @return [Boolean] true when this call paused the script
-      def __pause(caller_script)
+      def __pause(caller_script, cascade: false)
         pause_monitor.synchronize do
           if @paused == true
-            respond "--- Lich: #{@name} is already paused."
+            respond "--- Lich: #{@name} is already paused." unless cascade
             return false
           end
 
-          respond "--- Lich: #{@name} paused."
+          __announce_pause_change('paused')
           @paused = true
           ScriptListFeed.changed!
           # Recorded one at a time, so a cascade cut short (its thread
@@ -2582,7 +2587,7 @@ module Lich
           child_scripts.each do |child|
             next if child.equal?(caller_script) || __exempt_from_pause?(child)
 
-            @paused_children << child if child.__send__(:__pause, caller_script)
+            @paused_children << child if child.__send__(:__pause, caller_script, cascade: true)
           end
         end
         true
@@ -2600,7 +2605,7 @@ module Lich
             return false
           end
 
-          respond "--- Lich: #{@name} unpaused."
+          __announce_pause_change('unpaused')
           @paused = false
           ScriptListFeed.changed!
           held = Array(@paused_children)
@@ -2624,11 +2629,42 @@ module Lich
         return unless @paused == true
         return if Array(@paused_children).any? { |held| held.equal?(child) }
         return if child.equal?(Script.current_without_pause) || __exempt_from_pause?(child)
-        return unless child.__send__(:__pause, nil)
+        return unless child.__send__(:__pause, nil, cascade: true)
 
         (@paused_children ||= []) << child
       end
       private :__hold_adopted_child
+
+      # Announces a pause state change. A subscript adopted before it is
+      # published has no name yet, so its notice waits for
+      # {#__announce_deferred_pause}, which runs once the name is assigned.
+      # Called under {#pause_monitor}.
+      #
+      # @param change [String] 'paused' or 'unpaused'
+      # @return [void]
+      def __announce_pause_change(change)
+        if @name.to_s.empty?
+          @pause_notice_deferred = (change == 'paused')
+        else
+          respond "--- Lich: #{@name} #{change}."
+        end
+      end
+      private :__announce_pause_change
+
+      # Gives the notice {#__announce_pause_change} held back for an unnamed
+      # script, if it is still paused. Called once the script has its name,
+      # with no registry lock held.
+      #
+      # @return [void]
+      def __announce_deferred_pause
+        pause_monitor.synchronize do
+          next unless @pause_notice_deferred
+
+          @pause_notice_deferred = false
+          respond "--- Lich: #{@name} paused." if @paused == true
+        end
+      end
+      private :__announce_deferred_pause
 
       # A child that set +no_pause_all+ itself (its parent did not) has opted
       # out of being paused along with other scripts, so a parent's pause
@@ -2863,6 +2899,7 @@ module Lich
             @@running.push(self)
           end
         end
+        __announce_deferred_pause
         ScriptListFeed.changed!
         self
       end
@@ -3093,7 +3130,8 @@ module Lich
       # Unpauses this script and the children its {#pause} paused.
       #
       # A child that was unpaused on its own in the meantime (even if paused
-      # again since), or has stopped, is skipped. A child that was already
+      # again since), has stopped, or was removed with {#unregister_child},
+      # is skipped. A child that was already
       # paused before this script was paused stays paused.
       #
       # @return [Boolean] true when this call unpaused the script, false when
