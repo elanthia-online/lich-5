@@ -97,15 +97,61 @@ jobs:
             -f new_name="$lbl" -f color='ededed' -f description='release-please token self-test' >/dev/null
           gh api -X DELETE "/repos/$repo/labels/$lbl"
 
+      # Release Please opens no release PR while a merged one is still labelled
+      # 'autorelease: pending' ("There are untagged, merged release PRs
+      # outstanding - aborting"). release-on-push-stable tags the release and
+      # swaps that label for 'autorelease: tagged' ~25 s after a release PR
+      # merges, so a commit pushed inside that window would get no release PR
+      # until the next push. This workflow is the only writer of the release PR,
+      # so wait it out here. It runs before the releasables guard so the guard
+      # measures from the new tag, not the one before it.
+      - name: "Wait: no merged release PR still awaiting its tag"
+        if: ${{ steps.classify.outputs.skip != 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          WAIT_SECONDS: "600"
+        shell: bash
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY%/*}"
+          name="${GITHUB_REPOSITORY#*/}"
+          query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(states:MERGED,baseRefName:"main",labels:["autorelease: pending"],last:10){nodes{number}}}}'
+          deadline=$(( $(date +%s) + WAIT_SECONDS ))
+          while :; do
+            if ! pending="$(gh api graphql -f query="$query" -f owner="$owner" -f name="$name" \
+                --jq '[.data.repository.pullRequests.nodes[].number | "#\(.)"] | join(", ")')"; then
+              if [ "$(date +%s)" -ge "$deadline" ]; then
+                echo "::error::Could not list merged release PRs for ${WAIT_SECONDS}s, so it is unknown whether one still awaits its tag. Check GitHub API access, then rerun this workflow."
+                exit 1
+              fi
+              echo "::warning::Could not list merged release PRs; retrying."
+              sleep 10
+              continue
+            fi
+            [ -z "$pending" ] && exit 0
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::Merged release PR ${pending} still has 'autorelease: pending' after ${WAIT_SECONDS}s, so Release Please would open no release PR. Let release-please (stable on push) tag it (rerun it if it failed), then rerun this workflow."
+              exit 1
+            fi
+            echo "Waiting for release-please (stable on push) to tag merged release PR ${pending}..."
+            sleep 10
+          done
+
       # Only proceed if releasable units exist since last stable tag.
       # Releasable units for this repo: feat|fix with scope (all|dr|gs).
+      # The last stable tag is the newest vX.Y.Z (no prerelease suffix) in
+      # HEAD's history, the rule in .github/scripts/next-beta-version.sh. A beta
+      # tag sorts above that stable tag and, because pre/beta branches from main,
+      # would otherwise hide every main commit in the beta's history.
       - name: "Guard: detect releasable units since last stable tag"
         id: guard
         shell: bash
         run: |
           set -euo pipefail
           git fetch --tags --force
-          last="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-version:refname | head -n1 || true)"
+          # awk reads every line so git never writes to a closed pipe.
+          last="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --merged HEAD --sort=-version:refname |
+            awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found { print; found = 1 }')"
           range="${last:+$last..}HEAD"
           echo "Last stable tag: ${last:-<none>}"
           if [ -n "$last" ]; then

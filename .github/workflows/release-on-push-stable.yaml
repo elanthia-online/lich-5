@@ -12,6 +12,9 @@
 # - Draft release body lookup is an optional fallback; PR body lookup must keep the
 #   packaging path alive when GitHub briefly cannot resolve a draft by tag.
 # - PR labels 'skip-installer' or 'no-installer' gate installer attachment (case-insensitive).
+# - Never opens or updates the release PR. prepare-stable-release.yaml owns it, on
+#   the same push. Two writers on release-please--branches--main raced: both
+#   force-moved the ref within ~15 ms and the loser failed (run 49094471827).
 #
 # OUTPUTS (selected)
 # - release: steps.rp.outputs.release_created, steps.rp.outputs.tag_name
@@ -87,35 +90,6 @@ jobs:
           set -euo pipefail
           # Convert the release to draft immediately (invisible until human publishes)
           gh release edit -R "$GITHUB_REPOSITORY" "$TAG" --draft
-
-      # 2b) Open/update the release PR with the org GitHub App's token instead. When
-      #     the built-in token opens or updates a PR, its CI runs wait for a
-      #     maintainer to approve them; with the App token, CI (and the required
-      #     ci-gate check) runs on the release PR without that step.
-      - name: Mint a release-please token from the org GitHub App
-        id: app-token
-        # Refreshing the release PR must never stop a release that was just created.
-        continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          # `app-id` is deprecated in create-github-app-token v3. The Client ID
-          # is public (GET /apps/eo-release-bot), so it needs no secret.
-          client-id: Iv23liwDrHUabLQrygXq # eo-release-bot
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
-          permission-contents: write
-          permission-pull-requests: write
-
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
-        id: rp-pr
-        if: ${{ steps.app-token.outcome == 'success' }}
-        continue-on-error: true
-        with:
-          token: ${{ steps.app-token.outputs.token }}
-          skip-github-release: true
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-          target-branch: ${{ github.ref_name }}
-          skip-github-pull-request: false
 
       # --- FAST-PATH: finalize title/body before packaging ---
       - name: Derive release vars from tag (no REST)
