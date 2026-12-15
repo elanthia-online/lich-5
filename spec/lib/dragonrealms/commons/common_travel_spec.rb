@@ -397,9 +397,11 @@ RSpec.describe DRCT do
           before(:each) do
             allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
             allow(DRC).to receive(:fix_standing)
-            allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
-            allow(DRCT).to receive(:kill_script)
-            allow(Script).to receive(:running).and_return([:go2_handle])
+            go2 = double('go2', paused?: false)
+            running = [go2]
+            allow(go2).to receive(:kill) { running.delete(go2) }
+            allow(DRCT).to receive(:start_go2).and_return(go2)
+            allow(Script).to receive(:running) { running.dup }
             allow(Script).to receive(:running?).and_return(false)
             allow(XMLData).to receive(:room_description).and_return('A room')
             allow(XMLData).to receive(:room_title).and_return('[Room]')
@@ -670,29 +672,34 @@ RSpec.describe DRCT do
         expect(Script).to have_received(:start_child).with('go2', '200', { force: true }).once
       end
 
-      it 'restarts go2 with Script.start_child, not forced, after an engaged retreat' do
-        handles = %i[first second]
-        allow(Script).to receive(:start_child) { handles.shift }
+      it 'stops its own go2, retreats and starts go2 again, forced, when engaged' do
+        first = double('first go2', paused?: false)
+        second = double('second go2', paused?: false)
+        running = []
+        handles = [first, second]
+        allow(Script).to receive(:start_child) { handles.shift.tap { |h| running << h } }
+        allow(first).to receive(:kill) { running.delete(first) }
+        allow(Script).to receive(:running) { running.dup }
         allow(DRC).to receive(:retreat)
-        allow(DRCT).to receive(:kill_script)
         engaged_once = [true]
         allow(Flags).to receive(:[]).and_call_original
         allow(Flags).to receive(:[]).with('travel-engaged') { engaged_once.shift }
-        # One loop with the first go2 (engaged: killed and restarted), one with the second, then done.
-        running_answers = [[:first], [:second]]
-        allow(Script).to receive(:running) { running_answers.shift || [] }
+        # The second go2 finishes after one pass.
+        allow(DRCT).to receive(:pause) { running.delete(second) }
 
         DRCT.walk_to(200, false)
 
-        expect(Script).to have_received(:start_child).with('go2', '200', { force: true }).ordered
-        expect(Script).to have_received(:start_child).with('go2', '200', {}).ordered
+        expect(first).to have_received(:kill).ordered
+        expect(DRC).to have_received(:retreat).ordered
+        expect(Script).to have_received(:start_child).with('go2', '200', { force: true }).twice
       end
 
       it 'waits while go2 is hidden (the child of a hidden caller), not only while it is listed as running' do
-        allow(Script).to receive(:start_child).and_return(:go2_handle)
+        go2 = double('go2', paused?: false)
+        allow(Script).to receive(:start_child).and_return(go2)
         allow(Script).to receive(:running).and_return([])
         hidden_checks = 0
-        allow(Script).to receive(:hidden) { (hidden_checks += 1) <= 3 ? [:go2_handle] : [] }
+        allow(Script).to receive(:hidden) { (hidden_checks += 1) <= 3 ? [go2] : [] }
         allow(DRCT).to receive(:pause)
 
         DRCT.walk_to(200, false)
@@ -721,7 +728,7 @@ RSpec.describe DRCT do
     end
 
     it 'keeps its unresolved-room helpers private' do
-      %i[walk_to_current_room walk_to_current_room_id walk_to_unresolved_failure walk_to_unresolved_message start_go2 go2_active?].each do |helper|
+      %i[walk_to_current_room walk_to_current_room_id walk_to_unresolved_failure walk_to_unresolved_message start_go2 go2_active? go2_paused? stop_go2 walk_to_clock].each do |helper|
         expect(DRCT.respond_to?(helper)).to eq(false), "DRCT.#{helper} is public"
         expect(DRCT.respond_to?(helper, true)).to eq(true), "DRCT.#{helper} is missing"
       end
