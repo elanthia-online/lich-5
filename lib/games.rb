@@ -930,6 +930,9 @@ module Lich
 
         def start_server_processor_thread
           @thread = Thread.new do
+            # The parser must never wait on a slow frontend; script output
+            # written from here (e.g. by a hook) skips client backpressure.
+            Thread.current.thread_variable_set(Lich::Common::SynchronizedSocket::NO_BACKPRESSURE_THREAD_KEY, true)
             begin
               loop do
                 item = @server_queue.pop
