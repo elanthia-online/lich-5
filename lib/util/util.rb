@@ -104,11 +104,30 @@ module Lich
     # any, which would silently change what preserve_quiet_state_tags
     # returns), so a scan can't accidentally absorb surrounding text or
     # change shape.
+    #
+    # The game-state elements in QUIET_STATE_ELEMENTS are forwarded the same way.
     QUIET_STATE_TAGS = [
       /<output class="[^"]*"\s*\/>/, # mono/formatting state toggle
       /<pushStream\b[^>]*\/>/,         # opens a stream window
       /<popStream\b[^>]*\/>/,          # closes it
     ].freeze
+
+    # Game-state elements that update a frontend panel or bar rather than
+    # print text. The server bundles them onto text lines and prompts (in
+    # GemStone logs, <prompt> lines carry <compass> and <dialogData>, such as
+    # the vitals bars, millions of times), so a quiet capture whose end
+    # prompt carries one used to drop the update, and the frontend showed
+    # stale vitals, exits, indicators or roundtime until the next one.
+    # Forwarding them changes nothing the frontend shows in its text windows.
+    # Dialog opening and closing (openDialog, closeDialog) are left hidden,
+    # so a quiet command cannot pop up a window.
+    #
+    # Each name matches the self-closing form or the whole element, start
+    # tag through end tag, never a start tag on its own. Like
+    # QUIET_STATE_TAGS, the patterns have no capturing groups.
+    QUIET_STATE_ELEMENTS = %w[dialogData compass indicator roundTime castTime left right spell].map do |name|
+      %r{<#{name}\b[^>]*/>|<#{name}\b(?:[^>]*[^/>])?>.*?</#{name}>}m
+    end.freeze
 
     # Combines QUIET_STATE_TAGS into a single alternation, scanned once per
     # chunk. Scanning each pattern separately and concatenating the results
@@ -119,9 +138,9 @@ module Lich
     # matters when the tags are an open/close pair. A single combined scan
     # preserves the chunk's real left-to-right order regardless of how many
     # patterns are registered.
-    QUIET_STATE_TAG_PATTERN = Regexp.union(QUIET_STATE_TAGS).freeze
+    QUIET_STATE_TAG_PATTERN = Regexp.union(QUIET_STATE_TAGS + QUIET_STATE_ELEMENTS).freeze
 
-    # Pulls any QUIET_STATE_TAGS matches out of a chunk that quiet: true is
+    # Pulls any QUIET_STATE_TAG_PATTERN matches out of a chunk that quiet: true is
     # about to drop, so callers can forward just the tags instead of the
     # whole chunk.
     #
@@ -283,8 +302,9 @@ module Lich
     #   (nil: unchanged)
     # @param usexml [Boolean] match and return raw XML (true) or stripped text
     # @param quiet [Boolean] hide the reply, start through end line, from the
-    #   frontend (formatting tags on hidden lines are still forwarded, and
-    #   stream tags where needed to keep the frontend's stream nesting matched)
+    #   frontend (formatting tags and game-state elements such as dialogData
+    #   and compass on hidden lines are still forwarded, and stream tags where
+    #   needed to keep the frontend's stream nesting matched)
     # @param use_fput [Boolean] send with fput (true) or put
     # @return [CommandCapture]
     def self.capture_command(command, start_pattern, end_pattern = /<prompt/, include_end: true, timeout: 5, silent: nil, usexml: true, quiet: false, use_fput: true)
@@ -568,8 +588,9 @@ module Lich
     #   (nil: unchanged)
     # @param usexml [Boolean] match and return raw XML (true) or stripped text
     # @param quiet [Boolean] hide the reply, start through end line, from the
-    #   frontend (formatting tags on hidden lines are still forwarded, and
-    #   stream tags where needed to keep the frontend's stream nesting matched)
+    #   frontend (formatting tags and game-state elements such as dialogData
+    #   and compass on hidden lines are still forwarded, and stream tags where
+    #   needed to keep the frontend's stream nesting matched)
     # @param use_fput [Boolean] send with fput (true) or put
     # @return [Array<String>] the captured lines (partial or empty on timeout)
     def self.issue_command(command, start_pattern, end_pattern = /<prompt/, include_end: true, timeout: 5, silent: nil, usexml: true, quiet: false, use_fput: true)

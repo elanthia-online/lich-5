@@ -47,11 +47,12 @@ module Lich
       # An <a> start tag or end tag, and the start tag of a game object link.
       LINK_TAG           = %r{<a(?:\s[^>]*)?>|</a>}.freeze
       GAME_LINK          = /<a\s[^>]*\bexist=/.freeze
-      # A bare LF straight after a stream or output state tag. The game ends
+      # A bare LF straight after a stream or output state tag, or after a
+      # game-state element (Lich::Util::QUIET_STATE_ELEMENTS). The game ends
       # its lines with CRLF; a quiet DownstreamHook forwards the state tags of
       # a line it hides as "<tag/>\n" (Lich::Util.preserve_quiet_state_tags),
       # and that LF is framing, not text the Wizard should print.
-      QUIET_TAG_LF       = %r{(<(?:pushStream|popStream|output)\b[^>]*/>)\n}.freeze
+      QUIET_TAG_LF       = %r{(<(?:pushStream|popStream|output|dialogData|compass|indicator|roundTime|castTime|left|right|spell)\b[^>]*/>|</(?:dialogData|compass|indicator|roundTime|castTime|left|right|spell)>)\n}.freeze
       DOUBLE_PUSH_BOLD   = '<pushBold/><pushBold/>'
       DOUBLE_POP_BOLD    = '<popBold/><popBold/>'
       # A single bold pair around nothing but an optional article and one
