@@ -65,7 +65,7 @@ RSpec.describe Lich::Util do
       push = %(<right>Empty</right><clearStream id='inv' ifClosed=''/><pushStream id='inv'/>Your worn items are:)
       pop = %(<popStream/>\r\n)
 
-      expect(described_class.preserve_quiet_state_tags(push)).to eq(%(<pushStream id='inv'/>\n))
+      expect(described_class.preserve_quiet_state_tags(push)).to eq(%(<right>Empty</right><pushStream id='inv'/>\n))
       expect(described_class.preserve_quiet_state_tags(pop)).to eq(%(<popStream/>\n))
       expect(described_class.preserve_quiet_state_tags(%(<compDef id='sprite'></compDef><popStream id='room'/>)))
         .to eq(%(<popStream id='room'/>\n))
@@ -90,7 +90,8 @@ RSpec.describe Lich::Util do
         # The recorded room update: two room pushes, one pop, then a prompt.
         expect(preserve(%(<nav rm='7199'/><streamWindow id='room'/><pushStream id='room'/><compDef id='room desc'/>\r\n))).to be_nil
         expect(preserve(%(<pushStream id='room'/><compDef id='room exits'/><popStream id='room'/>\r\n))).to be_nil
-        expect(preserve(%(<compass><dir value="out"/></compass><prompt time="1">&gt;</prompt>\r\n))).to be_nil
+        expect(preserve(%(<compass><dir value="out"/></compass><prompt time="1">&gt;</prompt>\r\n)))
+          .to eq(%(<compass><dir value="out"/></compass>\n))
         expect(hidden_streams).to eq(['room'])
       end
 
@@ -102,6 +103,56 @@ RSpec.describe Lich::Util do
 
       it 'keeps output state tags while dropping hidden stream tags' do
         expect(preserve(%(<pushStream id='inv'/><output class="mono"/>x<popStream/>\r\n))).to eq(%(<output class="mono"/>\n))
+      end
+    end
+
+    context 'with game-state elements' do
+      it 'forwards a dialogData update bundled onto a prompt' do
+        chunk = %(<dialogData id='minivitals'><progressBar id='mana' value='98' text='mana 500/508'/></dialogData><prompt time="1">&gt;</prompt>\r\n)
+
+        expect(described_class.preserve_quiet_state_tags(chunk))
+          .to eq(%(<dialogData id='minivitals'><progressBar id='mana' value='98' text='mana 500/508'/></dialogData>\n))
+      end
+
+      it 'forwards the dialogData that starts a GST resource reply, but not the reply text' do
+        chunk = %(<dialogData id='resources' clear='t'><label id='profPoints' value="Vitality: 0/50,000 (Weekly)"/></dialogData><output class="mono"/>\r\n)
+
+        expect(described_class.preserve_quiet_state_tags(chunk))
+          .to eq(%(<dialogData id='resources' clear='t'><label id='profPoints' value="Vitality: 0/50,000 (Weekly)"/></dialogData><output class="mono"/>\n))
+      end
+
+      it 'forwards self-closing indicator, roundTime and castTime tags' do
+        chunk = %(<roundTime value='1797284775'/><castTime value='1797284772'/>You search around.<indicator id="IconKNEELING" visible="y"/>\r\n)
+
+        expect(described_class.preserve_quiet_state_tags(chunk))
+          .to eq(%(<roundTime value='1797284775'/><castTime value='1797284772'/><indicator id="IconKNEELING" visible="y"/>\n))
+      end
+
+      it 'forwards hand and spell updates without the text around them' do
+        chunk = %(You put a flask in your pack.<right exist="5" noun="flask">rose flask</right><spell>None</spell>\r\n)
+
+        expect(described_class.preserve_quiet_state_tags(chunk)).to eq(%(<right exist="5" noun="flask">rose flask</right><spell>None</spell>\n))
+      end
+
+      it 'keeps a self-closing dialogData from absorbing the element after it' do
+        chunk = %(<dialogData id='a'/>text<dialogData id='b'><label id='x' value='y'/></dialogData>more)
+
+        expect(described_class.preserve_quiet_state_tags(chunk))
+          .to eq(%(<dialogData id='a'/><dialogData id='b'><label id='x' value='y'/></dialogData>\n))
+      end
+
+      it 'forwards nothing for an element whose end tag is not in the chunk' do
+        expect(described_class.preserve_quiet_state_tags(%(<dialogData id='x'><label id='y' value='z'/>\r\n))).to be_nil
+      end
+
+      it 'does not take a longer tag name for a state element' do
+        expect(described_class.preserve_quiet_state_tags(%(<image id='leftArm' name='leftArm'/><rightHand/>\r\n))).to be_nil
+      end
+
+      it 'keeps opening and closing dialogs hidden' do
+        chunk = %(<closeDialog id='bank'/><openDialog id='bank' title='Bank'><dialogData id='bank'></dialogData></openDialog>\r\n)
+
+        expect(described_class.preserve_quiet_state_tags(chunk)).to eq(%(<dialogData id='bank'></dialogData>\n))
       end
     end
 
@@ -158,6 +209,16 @@ RSpec.describe Lich::Util do
 
       it 'sends no channel controls for a wholly hidden death notice' do
         chunks = [[%(<pushStream id="death"/>Bob just bit the dust!<popStream/>\r\n), true], next_line]
+
+        expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
+      end
+
+      it 'prints nothing for hidden game-state elements, adding no blank line' do
+        chunks = [[%(<dialogData id='minivitals'><progressBar id='mana' value='98' text='mana 500/508'/></dialogData>\r\n), true],
+                  [%(<compass><dir value="out"/></compass><prompt time="1">&gt;</prompt>\r\n), true],
+                  [%(<roundTime value='1'/><castTime value='1'/><indicator id="IconKNEELING" visible="y"/>Text\r\n), true],
+                  [%(<right exist="5" noun="flask">rose flask</right><left>Empty</left><spell>None</spell>\r\n), true],
+                  [%(<dialogData id='a'/>\r\n), true], next_line]
 
         expect(wizard_output(chunks)).to eq(["You see Bob.\r\n"])
       end
@@ -845,6 +906,15 @@ RSpec.describe Lich::Util do
         capture('spell active', /You currently have the following/, quiet: true)
 
         expect(frontend).to eq([%(<output class="mono"/>\n)])
+      end
+
+      it 'forwards a game-state update bundled on the end prompt while hiding the reply' do
+        vitals = %(<dialogData id='minivitals'><progressBar id='mana' value='98' text='mana 500/508'/></dialogData>)
+        reply_with(["Your flags:\r\n", "MonsterBold ON\r\n", %(#{vitals}<prompt time="1787075465">H&gt;</prompt>\r\n)])
+        result = capture('flag', /^Your flags/, quiet: true)
+
+        expect(result).to be_complete
+        expect(frontend).to eq(["#{vitals}\n"])
       end
 
       it 'leaves lines outside the reply alone' do
