@@ -1490,8 +1490,13 @@ GameObj = Lich::Common::GameObj unless defined?(GameObj)
 class Flags
   @@flags = {}
   @@matchers = {}
+  @@unique_seq = 0
 
   class << self
+    def unique_key(base)
+      "#{base}##{@@unique_seq += 1}"
+    end
+
     def add(name, *patterns)
       @@flags[name] = nil
       @@matchers[name] = patterns.map { |p| p.is_a?(Regexp) ? p : /#{p}/i }

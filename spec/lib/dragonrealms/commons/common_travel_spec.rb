@@ -404,7 +404,7 @@ RSpec.describe DRCT do
             allow(XMLData).to receive(:room_description).and_return('A room')
             allow(XMLData).to receive(:room_title).and_return('[Room]')
             allow(Flags).to receive(:[]).and_call_original
-            allow(Flags).to receive(:[]).with('travel-closed-shop').and_return(true)
+            allow(Flags).to receive(:[]).with(/\Atravel-closed-shop#\d+\z/).and_return(true)
             allow(DRC).to receive(:bput).with('open door', any_args).and_return('It is locked')
           end
 
@@ -629,8 +629,8 @@ RSpec.describe DRCT do
       allow(DRC).to receive(:fix_standing)
       allow(Script).to receive(:running).and_raise(RuntimeError, 'test error')
 
-      expect(Flags).to receive(:delete).with('travel-closed-shop')
-      expect(Flags).to receive(:delete).with('travel-engaged')
+      expect(Flags).to receive(:delete).with(/\Atravel-closed-shop#\d+\z/)
+      expect(Flags).to receive(:delete).with(/\Atravel-engaged#\d+\z/)
 
       expect { DRCT.walk_to(200) }.to raise_error(RuntimeError, 'test error')
     end
@@ -677,7 +677,7 @@ RSpec.describe DRCT do
         allow(DRCT).to receive(:kill_script)
         engaged_once = [true]
         allow(Flags).to receive(:[]).and_call_original
-        allow(Flags).to receive(:[]).with('travel-engaged') { engaged_once.shift }
+        allow(Flags).to receive(:[]).with(/\Atravel-engaged#\d+\z/) { engaged_once.shift }
         # One loop with the first go2 (engaged: killed and restarted), one with the second, then done.
         running_answers = [[:first], [:second]]
         allow(Script).to receive(:running) { running_answers.shift || [] }

@@ -187,8 +187,8 @@ RSpec.describe DRCT, '.walk_to retry depth limiting' do
     end
 
     it 'deletes travel flags even when retries are exhausted' do
-      expect(Flags).to receive(:delete).with('travel-closed-shop').at_least(:once)
-      expect(Flags).to receive(:delete).with('travel-engaged').at_least(:once)
+      expect(Flags).to receive(:delete).with(/\Atravel-closed-shop#\d+\z/).at_least(:once)
+      expect(Flags).to receive(:delete).with(/\Atravel-engaged#\d+\z/).at_least(:once)
 
       DRCT.walk_to(999)
     end
