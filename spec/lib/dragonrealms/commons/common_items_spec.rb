@@ -1015,16 +1015,18 @@ RSpec.describe Lich::DragonRealms::DRCI do
   end
 
   describe '#lower_item?' do
+    before { allow(DRC).to receive(:right_hand).and_return(nil) }
+
     context 'when item not in hands' do
       it 'returns false when item not held' do
-        allow(described_class).to receive(:in_hands?).and_return(false)
+        allow(DRC).to receive(:left_hand).and_return(nil)
+        expect(DRC).not_to receive(:bput)
         expect(described_class.lower_item?('sword')).to be false
       end
     end
 
     context 'when lower succeeds' do
       it 'returns true when item lowered to ground' do
-        allow(described_class).to receive(:in_hands?).and_return(true)
         allow(DRC).to receive(:left_hand).and_return('sword')
         stub_bput('You lower your sword to the ground.')
         expect(described_class.lower_item?('sword')).to be true
@@ -1033,7 +1035,6 @@ RSpec.describe Lich::DragonRealms::DRCI do
 
     context 'when lower fails' do
       it 'returns false when not holding anything' do
-        allow(described_class).to receive(:in_hands?).and_return(true)
         allow(DRC).to receive(:left_hand).and_return('sword')
         stub_bput("But you aren't holding anything.")
         expect(described_class.lower_item?('sword')).to be false

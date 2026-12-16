@@ -684,6 +684,7 @@ RSpec.describe Lich::DragonRealms::EquipmentManager do
         .with('unload my longbow', any_args)
         .and_return('As you release the string, the arrow tumbles to the ground.')
       allow(DRC).to receive(:left_hand).and_return('longbow')
+      allow(DRC).to receive(:right_hand).and_return(nil)
       expect(DRCI).to receive(:lower_item?).with('longbow').and_return(true)
       expect(DRCI).to receive(:put_away_item?).with('arrow').and_return(true)
       expect(em).to receive(:pick_up_lowered_item?).with('longbow', from_hand: 'left').and_return(true)
@@ -836,6 +837,7 @@ RSpec.describe Lich::DragonRealms::EquipmentManager do
 
     it 'swaps to the off hand when the weapon landed in the right hand' do
       allow(DRCI).to receive(:in_right_hand?).with(weapon).and_return(true)
+      allow(DRCI).to receive(:in_left_hand?).with(weapon).and_return(false)
       expect(DRC).to receive(:bput)
         .with('swap', *DRCI::SWAP_HANDS_SUCCESS_PATTERNS, *DRCI::SWAP_HANDS_FAILURE_PATTERNS)
         .and_return('You move a steel bola to your left hand.')

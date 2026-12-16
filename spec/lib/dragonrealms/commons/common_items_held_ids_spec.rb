@@ -665,4 +665,118 @@ RSpec.describe Lich::DragonRealms::DRCI do
       expect(described_class.held_id('bucket')).to eq('758700')
     end
   end
+
+  # A bare gear noun ("crossbow") is in both hands by DRCI.in_hand?'s name
+  # check when the other hand holds "crossbow bolts" (issue #2651). Ids are
+  # illustrative; the names are the shop's "crossbow bolts" and a gear entry
+  # with no adjective.
+  describe '.held_hand' do
+    let(:crossbow) { ['41000001', 'crossbow', 'battle crossbow'] }
+    let(:bolts) { ['41000002', 'bolts', 'crossbow bolts'] }
+
+    it 'picks the hand whose noun is the crossbow when the other holds crossbow bolts' do
+      hands(left: bolts, right: crossbow)
+      expect(described_class.in_left_hand?('crossbow')).to be true # the name check alone can't tell
+      expect(described_class.held_hand('crossbow')).to eq('right')
+    end
+
+    it 'picks the left hand in the other hand order' do
+      hands(left: crossbow, right: bolts)
+      expect(described_class.held_hand('crossbow')).to eq('left')
+    end
+
+    it 'takes a gear item, whose short name joins the adjective with a dot' do
+      hands(left: bolts, right: crossbow)
+      item = Lich::DragonRealms::DRC::Item.new(name: 'crossbow', adjective: 'battle')
+      expect(described_class.held_hand(item)).to eq('right')
+      expect(described_class.held_hand('battle.crossbow')).to eq('right')
+    end
+
+    it 'gives the one hand that matches, and nil when neither does' do
+      hands(right: crossbow)
+      expect(described_class.held_hand('crossbow')).to eq('right')
+      expect(described_class.held_hand('sword')).to be_nil
+      hands
+      expect(described_class.held_hand('crossbow')).to be_nil
+    end
+
+    it 'falls back to prefer when the noun matches both hands' do
+      hands(left: ['41000003', 'crossbow', 'light crossbow'], right: crossbow)
+      expect(described_class.held_hand('crossbow')).to eq('left')
+      expect(described_class.held_hand('crossbow', prefer: 'right')).to eq('right')
+      expect(described_class.held_hand('battle crossbow')).to eq('right')
+    end
+
+    # A caller passing DRC.left_hand to mean the left hand: both hands show
+    # "mug ale", and the noun rule alone would pick the ale on the right.
+    it 'falls back to prefer when both hands show the same name' do
+      hands(left: ['41000004', 'mug', 'mug of ale'], right: ['41000005', 'ale', 'mug ale'])
+      expect(Lich::DragonRealms::DRC.left_hand).to eq(Lich::DragonRealms::DRC.right_hand)
+      expect(described_class.held_hand(Lich::DragonRealms::DRC.left_hand)).to eq('left')
+      expect(described_class.held_hand(Lich::DragonRealms::DRC.left_hand, prefer: 'right')).to eq('right')
+    end
+
+    it 'gives prefer for a gear item with no name, which matches both hands' do
+      hands(left: bolts, right: crossbow)
+      expect(described_class.held_hand(Lich::DragonRealms::DRC::Item.new)).to eq('left')
+    end
+
+    it 'rejects a prefer that is not a hand' do
+      hands(left: bolts, right: crossbow)
+      expect { described_class.held_hand('crossbow', prefer: 'both') }.to raise_error(ArgumentError, /prefer must be/)
+    end
+
+    it 'finds a "#<id>" by id' do
+      hands(left: bolts, right: crossbow)
+      expect(described_class.held_hand('#41000002')).to eq('left')
+      expect(described_class.held_hand('#41000009')).to be_nil
+    end
+
+    describe 'DRCI.lower_item?' do
+      it 'lowers the crossbow, not the crossbow bolts in the left hand' do
+        hands(left: bolts, right: crossbow)
+        expect(Lich::DragonRealms::DRC).to receive(:bput).with('lower ground right', any_args).and_return('You lower your battle crossbow to the ground.')
+        expect(described_class.lower_item?('crossbow')).to be true
+      end
+
+      it 'lowers the left hand when the crossbow is there' do
+        hands(left: crossbow, right: bolts)
+        expect(Lich::DragonRealms::DRC).to receive(:bput).with('lower ground left', any_args).and_return('You lower your battle crossbow to the ground.')
+        expect(described_class.lower_item?('crossbow')).to be true
+      end
+    end
+
+    describe 'DRCI.give_item? after "You don\'t need to specify the object"' do
+      let(:sent) { [] }
+
+      before do
+        allow(described_class).to receive(:waitrt)
+        allow(described_class).to receive(:pause)
+      end
+
+      def replies(map)
+        allow(Lich::DragonRealms::DRC).to receive(:bput) do |command, *_|
+          sent << command
+          map.fetch(command)
+        end
+      end
+
+      it 'swaps the crossbow into the right hand instead of giving the crossbow bolts held there' do
+        hands(left: crossbow, right: bolts)
+        replies('give my crossbow to Catrox' => "You don't need to specify the object.",
+                'swap'                       => 'You move a battle crossbow to your right hand.',
+                'give Catrox'                => 'Catrox has accepted your offer.')
+        expect(described_class.give_item?('Catrox', 'crossbow')).to be true
+        expect(sent).to eq(['give my crossbow to Catrox', 'swap', 'give Catrox'])
+      end
+
+      it 'gives at once when the crossbow is in the right hand and crossbow bolts in the left' do
+        hands(left: bolts, right: crossbow)
+        replies('give my crossbow to Catrox' => "You don't need to specify the object.",
+                'give Catrox'                => 'Catrox has accepted your offer.')
+        expect(described_class.give_item?('Catrox', 'crossbow')).to be true
+        expect(sent).to eq(['give my crossbow to Catrox', 'give Catrox'])
+      end
+    end
+  end
 end
