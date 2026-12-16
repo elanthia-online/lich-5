@@ -442,16 +442,15 @@ module Lich
           return false
         end
 
-        return false unless get_item?(weapon)
+        got, weapon_id = get_item_and_id(weapon)
+        return false unless got
 
         swap_to_skill?(weapon.name, skill) if skill && weapon.swappable
 
         # We want the weapon in the LEFT (off) hand. If it landed in the right hand
         # (e.g. get placed it there), swap it over; if it's already in the left
         # hand, we're done -- previously this returned false in that case.
-        # DRCI.held_hand, not a name check: "crossbow bolts" in the right hand
-        # must not count as the crossbow being there.
-        weapon_hand = DRCI.held_hand(weapon)
+        weapon_hand = offhand_weapon_hand(weapon, weapon_id)
         if weapon_hand == 'right'
           case DRC.bput('swap', *DRCI::SWAP_HANDS_SUCCESS_PATTERNS, *DRCI::SWAP_HANDS_FAILURE_PATTERNS)
           when *DRCI::SWAP_HANDS_SUCCESS_PATTERNS
@@ -489,10 +488,11 @@ module Lich
           stow_weapon
         end
 
-        if get_item?(weapon)
+        got, weapon_id = get_item_and_id(weapon)
+        if got
           swap_to_skill?(weapon.name, skill) if skill && weapon.swappable
 
-          if offhand && DRCI.held_hand(weapon) == 'right'
+          if offhand && offhand_weapon_hand(weapon, weapon_id) == 'right'
             case DRC.bput('swap', *DRCI::SWAP_HANDS_SUCCESS_PATTERNS, *DRCI::SWAP_HANDS_FAILURE_PATTERNS)
             when *DRCI::SWAP_HANDS_SUCCESS_PATTERNS
               return true
@@ -509,6 +509,37 @@ module Lich
 
       # @deprecated Use {#wield_weapon?} instead.
       alias_method :wield_weapon, :wield_weapon?
+
+      # Runs {#get_item?} and reads which item it put in hand.
+      #
+      # @param item [DRC::Item] item to retrieve
+      # @return [Array(Boolean, String), Array(Boolean, nil)] get_item?'s
+      #   result, and the id of the item that arrived in a hand
+      #   ({DRCI.id_into_hand}); nil when no new item arrived, as when the item
+      #   was already held and nothing was sent
+      # @api private
+      def get_item_and_id(item)
+        got = false
+        # Already held: get_item? sends nothing, so look once and don't wait.
+        timeout = DRCI.in_hands?(item) ? 0 : 1
+        id = DRCI.id_into_hand(timeout: timeout) { got = get_item?(item) }
+        [got, id]
+      end
+
+      # The hand an offhand wield finds the weapon in: the hand holding the
+      # item the GET just put in hand ({#get_item_and_id}). The names can't
+      # say which one that is when both hands hold the same noun or show the
+      # same name ("steel scimitar" already in the left, the new scimitar in
+      # the right). With no new item (the weapon was already held), it is
+      # {DRCI.held_hand}, right hand first, as these checks always were.
+      #
+      # @param weapon [DRC::Item] the weapon being wielded
+      # @param weapon_id [String, nil] the id {#get_item_and_id} gave
+      # @return [String, nil] "left", "right", or nil if neither hand holds it
+      # @api private
+      def offhand_weapon_hand(weapon, weapon_id)
+        (weapon_id && DRCI.held_hand("##{weapon_id}")) || DRCI.held_hand(weapon, prefer: 'right')
+      end
 
       # Retrieves an item from wherever it is stored (worn, tied, sheathed, container, or stowed).
       #

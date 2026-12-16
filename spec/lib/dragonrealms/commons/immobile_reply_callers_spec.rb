@@ -397,6 +397,67 @@ RSpec.describe 'Callers that list the immobile reply' do
       end
     end
 
+    # mrhoribu's scenarios on #2660: the hand the GET fills decides, not the
+    # names. Each hand is [id, noun, name]; get_item? puts the new weapon in
+    # one hand, as the game would.
+    describe 'the offhand wields after a GET' do
+      let(:held) { {} }
+      let(:scimitar) { Lich::DragonRealms::DRC::Item.new(name: 'scimitar') }
+
+      before do
+        %w[left right].each do |side|
+          allow(drc).to receive(:"#{side}_hand") { held[side]&.last }
+          allow(GameObj).to receive(:"#{side}_hand") do
+            id, noun, name = held[side]
+            held[side] ? MockGameObj.new(id: id, noun: noun, name: name) : MockGameObj.new
+          end
+        end
+        allow(em).to receive(:item_by_desc).with('scimitar').and_return(scimitar)
+        allow(em).to receive(:stow_weapon)
+        game('swap' => 'You move a steel scimitar to your left hand.', default: 'unexpected')
+      end
+
+      def get_into(side, obj)
+        allow(em).to receive(:get_item?).with(scimitar) { held[side] = obj; true }
+      end
+
+      it 'A: swaps when the GET filled the right hand and the left holds a steel scimitar' do
+        held['left'] = ['5001', 'scimitar', 'steel scimitar']
+        get_into('right', ['5002', 'scimitar', 'scimitar'])
+        expect(em.wield_weapon_offhand?('scimitar')).to be true
+        expect(sent).to eq(['swap'])
+      end
+
+      it 'C: swaps when both hands show the same name and the GET filled the right' do
+        held['left'] = ['5001', 'scimitar', 'steel scimitar']
+        get_into('right', ['5002', 'scimitar', 'steel scimitar'])
+        expect(em.wield_weapon_offhand?('scimitar')).to be true
+        expect(sent).to eq(['swap'])
+      end
+
+      it 'B: does not swap the main weapon away when the GET filled the left hand (whirlwind)' do
+        held['right'] = ['5001', 'scimitar', 'steel scimitar']
+        get_into('left', ['5002', 'scimitar', 'scimitar'])
+        expect(em.wield_weapon_offhand?('scimitar')).to be true
+        expect(sent).to be_empty
+      end
+
+      it 'checks the right hand first, as before, when the weapon was already held and the names tie' do
+        held['left'] = ['5001', 'scimitar', 'steel scimitar']
+        held['right'] = ['5002', 'scimitar', 'scimitar']
+        allow(em).to receive(:get_item?).with(scimitar).and_return(true)
+        expect(em.wield_weapon_offhand?('scimitar')).to be true
+        expect(sent).to eq(['swap'])
+      end
+
+      it 'A through the offhand wield_weapon?' do
+        held['left'] = ['5001', 'scimitar', 'steel scimitar']
+        get_into('right', ['5002', 'scimitar', 'scimitar'])
+        expect(em.wield_weapon?('scimitar', 'Offhand Weapon')).to be true
+        expect(sent).to eq(['swap'])
+      end
+    end
+
     describe '#unload_weapon' do
       let(:hands) { { 'left' => 'longbow', 'right' => 'shield' } }
 
