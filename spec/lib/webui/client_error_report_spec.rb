@@ -27,7 +27,7 @@ RSpec.describe 'WebUI client error report' do
         @sent = []
       end
 
-      def send_text(payload)
+      def send_text(payload, **)
         @sent << JSON.parse(payload)
         true
       end
