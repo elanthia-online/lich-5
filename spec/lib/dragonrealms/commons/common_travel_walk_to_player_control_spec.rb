@@ -43,6 +43,16 @@ RSpec.describe DRCT, '.walk_to and player control of go2' do
     registry.delete(g)
   end
 
+  # The game text for flag +base+ arrives: sets the flag walk_to registered
+  # under its own key (travel-engaged#N). Fails if walk_to registered none,
+  # so an example can never pass without the flag being set.
+  def game_says(base)
+    keys = Flags.matchers.keys.grep(/\A#{Regexp.escape(base)}#\d+\z/)
+    raise "walk_to registered no #{base} flag" if keys.empty?
+
+    keys.each { |key| Flags[key] = true }
+  end
+
   def retry_messages
     Lich::Messaging.messages.map { |m| m[:message] }.grep(/attempting again/)
   end
@@ -119,7 +129,7 @@ RSpec.describe DRCT, '.walk_to and player control of go2' do
     end
 
     context 'while the character is engaged' do
-      let(:on_pass) { unpause_at(30, while_paused: ->(_w) { Flags['travel-engaged'] = true }) }
+      let(:on_pass) { unpause_at(30, while_paused: ->(_w) { game_says('travel-engaged') }) }
 
       it 'does not stop go2 or retreat, during the pause or after it' do
         expect(DRCT.walk_to(200)).to be(true)
@@ -130,7 +140,7 @@ RSpec.describe DRCT, '.walk_to and player control of go2' do
     end
 
     context 'when the game reports a closed shop door' do
-      let(:on_pass) { unpause_at(30, while_paused: ->(_w) { Flags['travel-closed-shop'] = true }) }
+      let(:on_pass) { unpause_at(30, while_paused: ->(_w) { game_says('travel-closed-shop') }) }
 
       it 'does not stop go2 or try the door, during the pause or after it' do
         expect(DRCT.walk_to(200)).to be(true)
@@ -230,7 +240,7 @@ RSpec.describe DRCT, '.walk_to and player control of go2' do
     end
 
     context 'at a closed shop door' do
-      let(:on_pass) { ->(_w) { Flags['travel-closed-shop'] = true } }
+      let(:on_pass) { ->(_w) { game_says('travel-closed-shop') } }
 
       it 'stops only its own go2' do
         expect(DRCT.walk_to(200)).to be(false)
@@ -243,7 +253,7 @@ RSpec.describe DRCT, '.walk_to and player control of go2' do
       let(:on_pass) do
         lambda do |_w|
           if started.size == 1
-            Flags['travel-engaged'] = true
+            game_says('travel-engaged')
           elsif registry.include?(started.last)
             arrive(started.last)
           end

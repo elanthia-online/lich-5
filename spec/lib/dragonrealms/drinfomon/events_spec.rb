@@ -115,6 +115,42 @@ RSpec.describe Lich::DragonRealms::Flags do
     end
   end
 
+  describe '.unique_key' do
+    it 'starts with the base and ends with a sequence number' do
+      expect(described_class.unique_key('travel-engaged')).to match(/\Atravel-engaged#\d+\z/)
+    end
+
+    it 'never returns the same key twice, even across threads' do
+      keys = Array.new(8) { Thread.new { Array.new(250) { described_class.unique_key('k') } } }.flat_map(&:value)
+
+      expect(keys.size).to eq(2000)
+      expect(keys.uniq.size).to eq(2000)
+    end
+
+    it "keeps one caller's pending match when another caller adds a key with the same base" do
+      first = described_class.unique_key('travel-engaged')
+      described_class.add(first, 'You are engaged')
+      described_class.record_match(first, described_class.matchers[first], 'You are engaged'.match(/engaged/))
+
+      second = described_class.unique_key('travel-engaged')
+      described_class.add(second, 'You are engaged')
+
+      expect(described_class[first]).to be_a(MatchData)
+      expect(described_class[second]).to be(false)
+    end
+
+    it "keeps one caller's matchers when another caller deletes its own key" do
+      first = described_class.unique_key('travel-engaged')
+      second = described_class.unique_key('travel-engaged')
+      described_class.add(first, 'You are engaged')
+      described_class.add(second, 'You are engaged')
+
+      described_class.delete(second)
+
+      expect(described_class.matchers.keys).to eq([first])
+    end
+  end
+
   describe '.flags' do
     it 'returns the flags hash' do
       described_class.add('flag1', 'pattern1')

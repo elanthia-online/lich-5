@@ -458,10 +458,17 @@ module Lich
         last_tick = walk_to_clock
         prev_room = XMLData.room_description + XMLData.room_title
 
-        Flags.add('travel-closed-shop', 'The door is locked up tightly for the night', 'You smash your nose', '^A servant (blocks|stops)')
-        Flags.add('travel-engaged', 'You are engaged')
+        # Each walk owns its recovery flags. With fixed keys, a second walk_to
+        # in another script replaced these matchers and cleared a pending
+        # match, and whichever walk ended first deleted them for both.
+        # The keys are made before the begin and added inside it, so the
+        # ensure deletes them even if the script is killed between the adds.
+        closed_shop = Flags.unique_key('travel-closed-shop')
+        engaged = Flags.unique_key('travel-engaged')
 
         begin
+          Flags.add(closed_shop, 'The door is locked up tightly for the night', 'You smash your nose', '^A servant (blocks|stops)')
+          Flags.add(engaged, 'You are engaged')
           while go2_active?(script_handle)
             now = walk_to_clock
             elapsed = [now - last_tick, WALK_TO_MAX_TICK_SECONDS].min
@@ -470,12 +477,12 @@ module Lich
             if go2_paused?(script_handle)
               # The player paused go2. Leave it alone and drop what it ran
               # into; the game says it again once go2 moves.
-              Flags.reset('travel-closed-shop')
-              Flags.reset('travel-engaged')
+              Flags.reset(closed_shop)
+              Flags.reset(engaged)
             else
               stalled_for += elapsed
-              if Flags['travel-closed-shop']
-                Flags.reset('travel-closed-shop')
+              if Flags[closed_shop]
+                Flags.reset(closed_shop)
                 stop_go2(script_handle)
                 if /You open/ !~ DRC.bput('open door', 'It is locked', 'You .+', 'What were')
                   restart_on_fail = false
@@ -484,8 +491,8 @@ module Lich
                 stalled_for = 0.0
                 script_handle = start_go2(room_num, force: true)
               end
-              if Flags['travel-engaged']
-                Flags.reset('travel-engaged')
+              if Flags[engaged]
+                Flags.reset(engaged)
                 stop_go2(script_handle)
                 DRC.retreat
                 stalled_for = 0.0
@@ -506,8 +513,8 @@ module Lich
             pause 0.5
           end
         ensure
-          Flags.delete('travel-closed-shop')
-          Flags.delete('travel-engaged')
+          Flags.delete(closed_shop)
+          Flags.delete(engaged)
         end
 
         current_id = walk_to_current_room_id
