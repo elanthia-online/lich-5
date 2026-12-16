@@ -1,5 +1,24 @@
 # Changelog
 
+## [5.27.0-beta.0](https://github.com/elanthia-online/lich-5/compare/v5.26.0...v5.27.0-beta.0) (2026-12-16)
+
+
+### Features
+
+* **all:** Activate WebUI and retire GTK startup ([#1853](https://github.com/elanthia-online/lich-5/issues/1853)) ([afd23df](https://github.com/elanthia-online/lich-5/commit/afd23dfc67aeb91c98166bb4ce9e080d0acd402d))
+
+
+### Bug Fixes
+
+* **all:** GTK shim parity for legacy scripts ([#2424](https://github.com/elanthia-online/lich-5/issues/2424)) ([6f4b27f](https://github.com/elanthia-online/lich-5/commit/6f4b27f782801eb2e18b3bacdded5b3abe9f0610))
+* **all:** WebUI runtime gaps for legacy scripts ([#2423](https://github.com/elanthia-online/lich-5/issues/2423)) ([5383ce1](https://github.com/elanthia-online/lich-5/commit/5383ce1ebf12182909f7c01b647c32fa47fc3f60))
+* **all:** WebUI token-safe inspect and render log ([#2426](https://github.com/elanthia-online/lich-5/issues/2426)) ([89e7e04](https://github.com/elanthia-online/lich-5/commit/89e7e04212004c1ade75421337749e51c912e758))
+
+
+### Miscellaneous Chores
+
+* pin prerelease v5.27.0-beta.0 ([2e7f274](https://github.com/elanthia-online/lich-5/commit/2e7f2748feecf89befe85707c358451120b1b1ec))
+
 ## [5.26.0](https://github.com/elanthia-online/lich-5/compare/v5.25.1...v5.26.0) (2026-12-16)
 
 
