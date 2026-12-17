@@ -224,3 +224,110 @@ test('a box that scrolls both ways keeps its place on both axes through redraws'
     clearInterval(ticker);
   }
 });
+
+test('a move whose scroll event has not come yet survives a redraw', async ({ page }) => {
+  // Home in a menu, a focused entry or the scroll bar moves a list at once, and
+  // the browser reports it a frame later. A render in between used to put the
+  // list back where it was before the move.
+  await page.setViewportSize({ width: 800, height: 400 });
+  // The page's own message listener, to deliver a render in the same task as the move.
+  await page.addInitScript(() => {
+    const add = EventTarget.prototype.addEventListener;
+    EventTarget.prototype.addEventListener = function (type, listener, options) {
+      if (type === 'message' && this !== window) window.testReceive = message => listener({ data: JSON.stringify(message) });
+      return add.call(this, type, listener, options);
+    };
+  });
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'lists' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'lists')).toBe(true);
+  const board = generation => ({ type: 'render', page: 'lists', generation,
+    tree: { type: 'page', cid: 'root', props: { title: `Render ${generation}` }, children: [
+      { type: 'scroll', cid: 'box', props: { width: 300, height: 240 }, children: [
+        { type: 'composite', cid: 'map', props: { width: 1200, height: 1200, scale: 1, layers: [] } }
+      ] }
+    ] } });
+  wire.receive(board(1));
+  await expect(page.locator(BOX)).toBeVisible();
+  const place = () => page.evaluate(selector => { const box = document.querySelector(selector); return [box.scrollTop, box.scrollLeft]; }, BOX);
+  let generation = 1;
+  for (const [top, left] of [[300, 200], [0, 0], [150, 40]]) {
+    await page.evaluate(([selector, at, message]) => {
+      const box = document.querySelector(selector);
+      [box.scrollTop, box.scrollLeft] = at;
+      window.testReceive(message);
+    }, [BOX, [top, left], board(++generation)]);
+    await expect(page.locator('h1')).toHaveText(`Render ${generation}`);
+    await page.waitForTimeout(80);
+    expect(await place()).toEqual([top, left]);
+  }
+});
+
+/** A table wider and taller than its box, on a page that does not redraw. */
+async function openWide(page, extra = []) {
+  await page.setViewportSize({ width: 600, height: 400 });
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'wide' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'wide')).toBe(true);
+  const many = Array.from({ length: 14 }, (_, index) => ({ key: `c${index}`, label: `Column number ${index}` }));
+  wire.receive({ type: 'render', page: 'wide', generation: 1, tree: { type: 'page', cid: 'root', props: { title: 'Wide' }, children: [
+    { type: 'table', cid: 'own_table', props: { headers: true, height: 240, columns: many, rows: rows.map(row => ({
+      key: row.key, cells: Object.fromEntries(many.map(column => [column.key, `${column.key} of ${row.key}`])) })) } },
+    ...extra
+  ] } });
+  await expect(page.locator(OWN)).toBeVisible();
+  const box = await page.locator(OWN).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  return wire;
+}
+
+test('a diagonal swipe scrolls sideways as well as down', async ({ page }) => {
+  await openWide(page);
+  for (let index = 0; index < 10; index += 1) await page.mouse.wheel(30, 2);
+  await page.waitForTimeout(200);
+  const place = () => page.evaluate(selector => { const list = document.querySelector(selector); return [list.scrollLeft, list.scrollTop]; }, OWN);
+  expect(await place()).toEqual([300, 20]);
+  for (let index = 0; index < 4; index += 1) await page.mouse.wheel(-30, 2);
+  await page.waitForTimeout(200);
+  expect(await place()).toEqual([180, 28]);
+});
+
+test('a larger pixel step never moves a list less than a smaller one', async ({ page }) => {
+  await openWide(page);
+  const moved = [];
+  for (const deltaY of [10, 40, 49, 50, 60, 84, 100, 150]) {
+    await page.evaluate(selector => { document.querySelector(selector).scrollTop = 0; }, OWN);
+    await page.waitForTimeout(60);
+    await page.mouse.wheel(0, deltaY);
+    await page.waitForTimeout(500);
+    moved.push(Math.round(await scrollTop(page, OWN)));
+  }
+  expect(moved).toEqual([...moved].sort((a, b) => a - b));
+  expect(moved.slice(0, 3)).toEqual([10, 40, 49]);
+  expect(Math.abs(moved[6] - await notch(page, OWN))).toBeLessThanOrEqual(1);
+});
+
+test('the wheel over a focused number box scrolls its list and leaves the number alone', async ({ page }) => {
+  // As without the glide. Chrome steps a focused number box only when a wheel
+  // listener sees the event and does not cancel it, so letting it through here
+  // would start changing values a user only meant to scroll past.
+  await page.setViewportSize({ width: 600, height: 400 });
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'numbers' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'numbers')).toBe(true);
+  wire.receive({ type: 'render', page: 'numbers', generation: 1, bindings: { amount: ['change'] },
+    tree: { type: 'page', cid: 'root', props: { title: 'Numbers' }, children: [
+      { type: 'scroll', cid: 'box', props: { height: 200 }, children: [
+        { type: 'number_input', cid: 'amount', props: { label: 'Amount', value: 5, min: 0, max: 50, step: 1 } },
+        table('box_table', { scrollable: false })
+      ] }
+    ] } });
+  const amount = page.locator('input[type="number"]');
+  const at = await amount.boundingBox();
+  await amount.focus();
+  await page.mouse.move(at.x + 10, at.y + at.height / 2);
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => scrollTop(page, BOX)).toBeGreaterThan(20);
+  expect(await amount.inputValue()).toBe('5');
+  expect(wire.sent.filter(message => message.type === 'event' && message.cid === 'amount' && message.event === 'change')).toEqual([]);
+});
