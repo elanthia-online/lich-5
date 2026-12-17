@@ -32,6 +32,20 @@ module Lich
         presentation: {
           shape: PRESENTATION, scope: :viewer,
         },
+        # Keys the page takes for itself (macros), matched by KeyboardEvent.code and
+        # the exact modifier state: shift 1, meta 2, ctrl 4, alt 8. A matching
+        # keydown is sent as the page's keymap event. numlock: also take numpad
+        # digits while NumLock is on; in_text: also take an unmodified key in a text
+        # field; pass: send the event but keep the key's own handling.
+        keymap: {
+          shape: array(record(
+                         code: property(SHORT, required: true),
+                         state: property(integer(min: 0, max: 15), required: true),
+                         numlock: property(BOOL), in_text: property(BOOL), pass: property(BOOL)
+                       ), max: BOUNDS[:collection]), scope: :shared,
+        },
+        # Caret offset applied when the focus facility moves focus into a text field.
+        focus_caret: { shape: integer(min: 0, max: 65_536), scope: :viewer },
       }.freeze
 
       POINTER_EVENT = event(record(
@@ -49,6 +63,9 @@ module Lich
         key_release: event(record(keyval: property(integer(min: 0, max: 0x10ffff), required: true),
                                   state: property(integer(min: 0, max: 13), required: true)), ordered: true),
         window_state: event(record(minimized: property(BOOL, required: true)), lifecycle: true),
+        # A key listed in the keymap facility was pressed.
+        keymap: event(record(code: property(SHORT, required: true),
+                             state: property(integer(min: 0, max: 15), required: true)), ordered: true),
         # Measured host geometry is notification data, not a form submission.
         configure: event(record(
                            width: property(integer(min: 0, max: 65_536), required: true),

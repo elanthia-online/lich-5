@@ -319,6 +319,9 @@ module Lich
         if @facilities[:focus_revision] && !target
           raise SchemaViolationError.new('focus revision requires a focus target', owner: owner_label, page_id: @page_id, field: :focus_revision)
         end
+        if @facilities[:focus_caret] && !target
+          raise SchemaViolationError.new('focus caret requires a focus target', owner: owner_label, page_id: @page_id, field: :focus_caret)
+        end
         return unless target
 
         component = @cids[target]
