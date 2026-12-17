@@ -10,7 +10,8 @@
 #   bundle exec ruby bench/webui_render_cpu.rb
 #   REFRESHES=100 bundle exec ruby bench/webui_render_cpu.rb
 #
-# Reports thread CPU per refresh, the exceptions raised inside one refresh (each
+# Reports thread CPU per refresh of the unchanged page and of the page with one
+# new log line per refresh, the exceptions raised inside one refresh (each
 # refused union variant raises one), and FileService#resolve_url calls per
 # refresh (each is a File.realpath).
 require 'tmpdir'
@@ -86,9 +87,19 @@ Dir.mktmpdir('webui-render-cpu') do |root|
   REFRESHES.times { runtime.refresh(page) }
   per_refresh = (cpu.call - started) / REFRESHES
 
+  # The common case for a status window: one new log line, the rest unchanged.
+  started = cpu.call
+  REFRESHES.times do |index|
+    log_lines.shift
+    log_lines << "New line #{index}: something else happened."
+    runtime.refresh(page)
+  end
+  per_changed_refresh = (cpu.call - started) / REFRESHES
+
   layers = page.last_render.tree.each.sum { |component| component.type == :composite ? component.props[:layers].length : 0 }
   puts format('%d components, %d layers, %d image layers', page.last_render.tree.each.count, layers, 19 * 7)
   puts format('%.1f ms CPU per refresh (%d refreshes)', per_refresh * 1000, REFRESHES)
+  puts format('%.1f ms CPU per refresh with one new log line (%d refreshes)', per_changed_refresh * 1000, REFRESHES)
   puts format('%d exceptions raised in one refresh', raised)
   puts format('%d resolve_url calls per refresh', resolves_per_refresh)
 end
