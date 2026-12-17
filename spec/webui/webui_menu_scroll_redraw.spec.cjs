@@ -56,6 +56,12 @@ const stopSampling = page => page.evaluate(() => {
 // reads it in two round trips; a redraw between them leaves it reading the
 // replaced list, which is no longer in the page and so reads 0.
 const scrollTop = (page, selector) => page.evaluate(selector => document.querySelector(selector).scrollTop, selector);
+// A wheel notch glides three lines of the list's text, as the story's does.
+const notch = (page, selector) => page.evaluate(selector => {
+  const style = window.getComputedStyle(document.querySelector(selector));
+  const line = parseFloat(style.lineHeight);
+  return 3 * (Number.isFinite(line) && line > 0 ? line : parseFloat(style.fontSize) * 1.35);
+}, selector);
 const scrollRange = (page, selector) => page.evaluate(selector => {
   const list = document.querySelector(selector);
   return list.scrollHeight - list.clientHeight;
@@ -87,7 +93,7 @@ test('a held-open menu glides down through redraws, keeps its place and comes ba
     expect(menus.renders() - before).toBeGreaterThan(5);
 
     const end = samples.at(-1);
-    expect(end).toBeGreaterThanOrEqual(400);
+    expect(end).toBeGreaterThanOrEqual(5 * await notch(page, MENU) - 2);
     // Never pulled back toward the top by a redraw on the way down.
     const backs = samples.slice(1).filter((value, index) => samples[index] - value > 1);
     expect(backs).toEqual([]);
@@ -111,7 +117,8 @@ test('a submenu list keeps its place through redraws', async ({ page }) => {
     await expect(page.locator(SUBMENU)).toBeVisible();
     expect(await scrollRange(page, SUBMENU)).toBeGreaterThan(400);
     await notches(page, SUBMENU, 4, 100);
-    await expect.poll(() => scrollTop(page, SUBMENU)).toBeGreaterThanOrEqual(300);
+    const step = await notch(page, SUBMENU);
+    await expect.poll(() => scrollTop(page, SUBMENU)).toBeGreaterThanOrEqual(4 * step - 2);
     await page.waitForTimeout(300);
     const held = await scrollTop(page, SUBMENU);
     await page.waitForTimeout(500);
@@ -125,7 +132,7 @@ test('a menu opened afresh starts at its top', async ({ page }) => {
   const menus = await openMenus(page);
   try {
     await notches(page, MENU, 3, 100);
-    await expect.poll(() => scrollTop(page, MENU)).toBeGreaterThanOrEqual(200);
+    await expect.poll(async () => await scrollTop(page, MENU) >= 3 * await notch(page, MENU) - 2).toBe(true);
     menus.stop();
     menus.redraw(false);
     await expect(page.locator(MENU)).toHaveCount(0);
