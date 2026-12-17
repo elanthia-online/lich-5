@@ -1,0 +1,54 @@
+const { test, expect } = require('@playwright/test');
+const { openRenderer } = require('./webui_engine_fixture.cjs');
+
+// Every render replaces the page, and a positioned overlay gets its size from a
+// measure on a later frame. A clipping overlay that started each render at
+// 0 x 0 hid its children for a frame; a browser hit-testing the resting pointer
+// then took the hover off the button under it, so the button blinked.
+const tree = generation => ({ type: 'page', cid: 'root', props: { title: `Render ${generation}` }, children: [
+  { type: 'overlay', cid: 'placed', props: { positioned: true, clip_children: true }, children: [
+    { type: 'button', cid: 'up', placement: { x: 20, y: 10 }, props: { label: 'Up' } }
+  ] }
+] });
+
+test('a clipping positioned overlay keeps its children hit-testable in the first frame of every render', async ({ page }) => {
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'board' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'board')).toBe(true);
+  wire.receive({ type: 'render', page: 'board', generation: 1, tree: tree(1) });
+  // A size is remembered once measured; until then there is nothing to seed.
+  await expect.poll(() => page.locator('[data-cid="placed"]').evaluate(overlay => overlay.style.minHeight)).not.toBe('');
+
+  // Samples once per animation frame, before the measure the render queued, at
+  // the centre the button had once measured. Records whether the overlay is new
+  // since the last frame, so the first frame of each render is known.
+  await page.evaluate(() => {
+    const rect = document.querySelector('[data-cid="up"]').getBoundingClientRect();
+    const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2;
+    const samples = window.overlaySamples = [];
+    let previous = document.querySelector('[data-cid="placed"]');
+    window.overlaySampling = true;
+    const sample = () => {
+      const overlay = document.querySelector('[data-cid="placed"]');
+      const hit = document.elementFromPoint(x, y)?.closest('[data-cid="up"]');
+      samples.push({ fresh: overlay !== previous, hit: Boolean(hit) });
+      previous = overlay;
+      if (window.overlaySampling) window.requestAnimationFrame(sample);
+    };
+    window.requestAnimationFrame(sample);
+  });
+
+  const renders = 12;
+  for (let generation = 2; generation < renders + 2; generation += 1) {
+    wire.receive({ type: 'render', page: 'board', generation, tree: tree(generation) });
+    await expect(page.locator('h1')).toHaveText(`Render ${generation}`);
+    // Let a few frames pass so each render gets its own first frame.
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  }
+  const samples = await page.evaluate(() => { window.overlaySampling = false; return window.overlaySamples; });
+
+  const fresh = samples.filter(sample => sample.fresh);
+  expect(fresh.length).toBe(renders);
+  expect(fresh.filter(sample => !sample.hit)).toEqual([]);
+  expect(samples.filter(sample => !sample.hit)).toEqual([]);
+});
