@@ -8,7 +8,34 @@ module Lich
     class Validator
       Context = Data.define(:owner, :page_id, :cid)
 
+      # Most component ids a validator remembers accepted props for; all are
+      # forgotten when a new id would exceed it.
+      MEMO_LIMIT = 4096
+      # Accepted prop sets remembered per component id. Two, because a component
+      # with a shared-value override is checked with its built props and then
+      # with the merged props on every render.
+      MEMO_DEPTH = 2
+      MEMO_SKIP = Object.new.freeze
+      private_constant :MEMO_SKIP
+
+      # @return [Validator]
+      def initialize
+        @memo = {}
+        @memo_mutex = Mutex.new
+      end
+
       # Validates property names/shapes/defaults and type-specific relationships.
+      #
+      # A page usually re-renders because one part of it changed, so most of its
+      # components arrive with the same props as last time. For a component id,
+      # the validator remembers frozen copies of the last accepted props and
+      # returns the earlier result when the new props are the same plain data:
+      # Hash, Array, String, Symbol, Integer, Float, true, false or nil, of exactly
+      # those classes, with equal String encodings and no negative zero. The
+      # result depends only on the type and props (the other arguments only name
+      # the component in errors) and is deeply frozen, so it is safe to share.
+      # Refusals, props without a cid, password inputs, sensitive inputs and
+      # props holding any other object are never remembered.
       # @param type [Symbol, String] contracted component type
       # @param props [Hash] authored properties, before normalization and defaults
       # @param owner [Object] diagnostic owner identity
@@ -18,11 +45,16 @@ module Lich
       # @raise [Error] for unknown types/properties or invalid values
       def validate_component!(type, props, owner:, page_id:, cid:)
         normalized_type = Contract.normalize_type(type)
+        remembered = remembered_component(normalized_type, cid, props)
+        return remembered if remembered
+
         schema = Contract.schema(normalized_type)
         context = Context.new(owner, page_id, cid)
         normalized = validate_properties(schema.fetch(:properties), props, context)
         validate_component_invariants!(normalized_type, normalized, context)
         normalized.freeze
+        remember_component(normalized_type, cid, props, normalized) unless sensitive_component?(schema, normalized)
+        normalized
       end
 
       # Validates a supported event payload against the current control properties.
@@ -142,6 +174,104 @@ module Lich
       end
 
       private
+
+      # Returns the result remembered for props that are the same plain data as
+      # props accepted earlier for this component id and type.
+      # @param type [Symbol] normalized component type
+      # @param cid [String, nil] component identity
+      # @param props [Object] authored properties
+      # @return [Hash, nil] the remembered frozen result, or nil
+      # @api private
+      def remembered_component(type, cid, props)
+        return unless cid
+
+        entries = @memo_mutex.synchronize { @memo[cid] }
+        entries&.each do |entry_type, copy, result|
+          return result if entry_type == type && memo_match?(copy, props)
+        end
+        nil
+      end
+
+      # A password input, or any input marked sensitive, keeps no copy of its props.
+      # @param schema [Hash] component contract schema
+      # @param result [Hash] validated properties
+      # @return [Boolean]
+      # @api private
+      def sensitive_component?(schema, result)
+        schema[:sensitive] == true || result[:sensitive] == true
+      end
+
+      # Remembers accepted props unless they are not plain data.
+      # @param type [Symbol] normalized component type
+      # @param cid [String, nil] component identity
+      # @param props [Object] authored properties that were just accepted
+      # @param result [Hash] the frozen validated properties
+      # @return [void]
+      # @api private
+      def remember_component(type, cid, props, result)
+        return unless cid
+
+        copy = catch(MEMO_SKIP) { memo_copy(props) }
+        return if copy.equal?(MEMO_SKIP)
+
+        entry = [type, copy, result].freeze
+        @memo_mutex.synchronize do
+          @memo.clear if @memo.size >= MEMO_LIMIT && !@memo.key?(cid)
+          @memo[cid] = [entry, *@memo[cid]].first(MEMO_DEPTH).freeze
+        end
+      end
+
+      # Copies plain data into a frozen copy that later changes to the props
+      # cannot reach; throws MEMO_SKIP for anything else.
+      # @param value [Object] authored value
+      # @return [Object] frozen deep copy
+      # @api private
+      def memo_copy(value)
+        if value.instance_of?(Hash) && !value.compare_by_identity?
+          value.each_with_object({}) { |(key, child), copy| copy[memo_copy(key)] = memo_copy(child) }.freeze
+        elsif value.instance_of?(Array)
+          value.map { |child| memo_copy(child) }.freeze
+        elsif value.instance_of?(String)
+          value.frozen? ? value : value.dup.freeze
+        elsif value.instance_of?(Float)
+          throw MEMO_SKIP, MEMO_SKIP if negative_zero?(value)
+
+          value
+        elsif value.instance_of?(Symbol) || value.instance_of?(Integer) || value.nil? || value.equal?(true) || value.equal?(false)
+          value
+        else
+          throw MEMO_SKIP, MEMO_SKIP
+        end
+      end
+
+      # Whether value is the same plain data as a memo_copy. Stricter than eql?,
+      # which accepts subclasses, an ASCII String in another encoding and -0.0
+      # for 0.0; each of those can validate to a different result. Hashes that
+      # compare by identity are refused too, as memo_copy refuses them.
+      # @param copy [Object] value made by memo_copy
+      # @param value [Object] authored value
+      # @return [Boolean]
+      # @api private
+      def memo_match?(copy, value)
+        case copy
+        when Hash
+          value.instance_of?(Hash) && !value.compare_by_identity? && value.size == copy.size &&
+            copy.all? { |key, child| value.key?(key) && memo_match?(child, value[key]) }
+        when Array
+          value.instance_of?(Array) && value.size == copy.size &&
+            copy.each_index.all? { |index| memo_match?(copy[index], value[index]) }
+        when String
+          value.instance_of?(String) && value.encoding == copy.encoding && value == copy
+        when Float
+          value.instance_of?(Float) && value == copy && !negative_zero?(value)
+        else
+          copy.eql?(value)
+        end
+      end
+
+      def negative_zero?(value)
+        value.zero? && (1.0 / value).negative?
+      end
 
       def validate_properties(definitions, props, context)
         violation!('properties must be a Hash', context, :properties) unless props.is_a?(Hash)
