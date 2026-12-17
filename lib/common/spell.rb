@@ -377,7 +377,20 @@ module Lich
         @active = val
       end
 
+      # Whether the spell is up: its active flag is set and time remains.
+      #
+      # A spell whose flag is off is answered before {#timeleft} is read.
+      # Reading timeleft rebuilds the duration formula ({#time_per_formula})
+      # every time, and {Spell.active} asks every spell in the list, so the
+      # flag check keeps that scan cheap. Skipping the read changes no later
+      # answer: timeleft counts down from its last update whenever it is
+      # next read.
+      #
+      # @return [Boolean, Object] false when inactive or expired, otherwise
+      #   the active flag
       def active?
+        return false unless @active
+
         (self.timeleft > 0) and @active
       end
 

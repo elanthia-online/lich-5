@@ -133,6 +133,123 @@ RSpec.describe Lich::Common::Spell do
     end
   end
 
+  describe '#active?' do
+    # Spells with a self-cast duration: outside the Lich runtime (no NilClass
+    # extension) timeleft raises for a spell that has none.
+    let(:spells) { Lich::Common::Spell.list.select { |s| s.instance_variable_get(:@duration)['self'] } }
+    let(:clock) { [1_700_000_000.0] }
+
+    # The spell list is shared by every spec; put each spell's tracking
+    # state back afterwards.
+    around do |example|
+      saved = Lich::Common::Spell.list.map do |s|
+        [s, %i[@active @timeleft @timestamp].map { |v| s.instance_variable_get(v) }]
+      end
+      begin
+        example.run
+      ensure
+        saved.each do |s, values|
+          %i[@active @timeleft @timestamp].zip(values) { |v, value| s.instance_variable_set(v, value) }
+        end
+      end
+    end
+
+    before do
+      allow(Time).to receive(:now) { Time.at(clock[0]) }
+      stub_const('Spellsong', Module.new { def self.timeleft = 5.0 })
+      Lich::Common::Spell.list.each do |s|
+        s.active = false
+        s.timeleft = 0
+      end
+    end
+
+    it 'answers false for a spell whose flag is off without reading timeleft' do
+      spell = Lich::Common::Spell[101]
+      spell.timeleft = 10.0
+      expect(spell).not_to receive(:timeleft)
+      expect(spell).not_to receive(:time_per_formula)
+
+      expect(spell.active?).to be false
+    end
+
+    it 'leaves inactive spells unread when Spell.active scans the list' do
+      spell = Lich::Common::Spell[101]
+      spell.active = true
+      spell.timeleft = 10.0
+      others = Lich::Common::Spell.list.reject { |s| s.equal?(spell) }
+      others.each { |s| expect(s).not_to receive(:timeleft) }
+
+      expect(Lich::Common::Spell.active).to eq([spell])
+    end
+
+    it 'answers true while the flag is on and time remains' do
+      spell = Lich::Common::Spell[101]
+      spell.active = true
+      spell.timeleft = 10.0
+      clock[0] += 60
+
+      expect(spell.active?).to be true
+      expect(spell.timeleft).to be_within(1e-9).of(9.0)
+    end
+
+    it 'puts the spell down once its time has run out' do
+      spell = Lich::Common::Spell[101]
+      spell.active = true
+      spell.timeleft = 1.0
+      clock[0] += 120
+
+      expect(spell.active?).to be false
+      expect(Lich::Common::Spell.active).not_to include(spell)
+      expect(spell.instance_variable_get(:@active)).to be false
+    end
+
+    # The answer before the flag check was added, as a reference.
+    stock_active = ->(s) { (s.timeleft > 0) and s.instance_variable_get(:@active) }
+
+    # One seeded random history of flag and timer changes on a fake clock,
+    # recording every Spell.active list, active? answer and timeleft read.
+    def spell_history(spells, clock, scan:, ask:)
+      rng = Random.new(42)
+      answers = []
+      600.times do |step|
+        clock[0] += rng.rand * 180
+        spell = spells[rng.rand(spells.size)]
+        case rng.rand(5)
+        when 0 then spell.putdown
+        when 1 then spell.timeleft = rng.rand * 30
+        when 2 then spell.active = rng.rand < 0.5
+        when 3
+          spell.active = true
+          spell.timeleft = rng.rand * 10
+        end
+        answers << [step, scan.call.map(&:num)] if (step % 3).zero?
+        5.times do
+          other = spells[rng.rand(spells.size)]
+          answers << [step, other.num, ask.call(other) ? true : false, other.timeleft.round(9)]
+        end
+      end
+      answers
+    end
+
+    it 'gives the same answers as reading timeleft first, over a random history' do
+      start = clock[0]
+      stock = spell_history(spells, clock,
+                            scan: -> { spells.select { |s| stock_active.call(s) } },
+                            ask: stock_active)
+
+      clock[0] = start
+      spells.each do |s|
+        s.active = false
+        s.timeleft = 0
+      end
+      fast = spell_history(spells, clock, scan: -> { Lich::Common::Spell.active }, ask: ->(s) { s.active? })
+
+      expect(spells.size).to be > 100
+      expect(stock.count { |row| row.size == 2 && !row[1].empty? }).to be > 50
+      expect(fast).to eq(stock)
+    end
+  end
+
   describe '.list' do
     it 'returns all loaded spells' do
       list = Lich::Common::Spell.list
