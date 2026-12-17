@@ -43,6 +43,9 @@ module Lich
         end
         ui.button(key: 'refresh-entries', label: 'Refresh Entries', presentation_role: :refresh,
                   on: { activate: ->(_event) { launcher.refresh_catalog } })
+        ui.toggle(key: 'ubersuite-play', label: UberSuitePlay::LABEL, checked: state[:ubersuite_play],
+                  tooltip: UberSuitePlay::TOOLTIP,
+                  on: { change: ->(event) { launcher.setting_changed(event, :ubersuite_play) } })
         ui.toggle(key: 'gui-settings-toggle', label: 'GUI Settings', checked: state[:settings_visible], presentation_role: :settings,
                   on: { change: ->(event) { launcher.setting_changed(event, :settings_visible) } })
         ui.stack(key: 'gui-settings-options', hidden: !state[:settings_visible]) do
@@ -69,6 +72,16 @@ module Lich
         end
       end
 
+      # Names the frontend Play will open: UberSuite while that choice is on,
+      # otherwise the entry's own frontend.
+      # @param entry [Catalog::Entry] credential-free saved configuration
+      # @param state [Hash] captured presentation state
+      # @return [String] literal frontend display label
+      # @api private
+      def display_play_frontend(entry, state)
+        state[:ubersuite_play] ? 'UberSuite' : display_frontend(entry)
+      end
+
       # Builds keyed Play/Remove/Favorite rows in the captured saved-entry layout.
       # @param ui [WebUI::TreeBuilder] builder receiving this presentation family
       # @param entries [Array<Catalog::Entry>] saved configurations in the caller-selected order
@@ -88,7 +101,7 @@ module Lich
           ui.group(key: entry.key, label: "#{entry.char_name} (#{realm})", presentation_role: :record) do
             if state[:tab_layout]
               columns(count: 3, weights: [7, 2, 1], gap: 4) do
-                launch_parts = [entry.char_name, realm, launcher.__send__(:display_frontend, entry)]
+                launch_parts = [entry.char_name, realm, launcher.__send__(:display_play_frontend, entry, state)]
                 launch_label = launch_parts.join('  |  ')
                 button(slot: '0', key: "play-#{entry.key}", label: launch_label, variant: :primary,
                        presentation_role: :record_primary,
@@ -111,7 +124,7 @@ module Lich
             else
               columns(count: 2, weights: [8, 1], gap: 4) do
                 play_label = ["Play #{entry.char_name}", realm,
-                              launcher.__send__(:display_frontend, entry)].join(' | ')
+                              launcher.__send__(:display_play_frontend, entry, state)].join(' | ')
                 button(slot: '0', key: "play-#{entry.key}", label: play_label, variant: :primary,
                        presentation_role: :record_primary,
                        tooltip: "Play #{entry.char_name}", a11y_label: "Play #{entry.char_name}",

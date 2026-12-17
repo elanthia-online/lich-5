@@ -879,4 +879,133 @@ RSpec.describe Lich::Common::WebUILauncher, 'actual-core workflows' do
     expect(authenticator.calls.last).to eq(account: 'DOUG', password: '', legacy: true)
     expect(catalog.calls.last).to match([:save_account, 'DOUG', anything, anything, 'wizard'])
   end
+
+  context 'with Play in UberSuite (Lich Webui Frontend)' do
+    let(:argv) { ['--start-scripts=go2'] }
+    let(:launcher) do
+      described_class.new(
+        data_dir: '/fixture', catalog: catalog, service: service, authenticator: authenticator,
+        executor: executor, on_launch: ->(launch, origin) { launches << [origin, launch] },
+        browser_open: proc { true }, frontend_locator: WebUISpecSupport::Launcher::WorkflowFrontendLocator,
+        recovery: ->(message) { feedback << message },
+        logger: ->(level, message) { messages << [level, message] }, argv: argv
+      )
+    end
+
+    def choose_ubersuite(target = launcher, value: true)
+      target.setting_changed(event({}, payload: { value: value }), :ubersuite_play)
+    end
+
+    before { allow(Lich::Common::UberSuitePlay).to receive(:preflight).and_return(nil) }
+
+    it 'is off by default, persists the choice and names UberSuite on every Play row' do
+      tree = launcher.send(:build_page).render.tree
+      control = tree.each.find { |node| node.cid.end_with?('toggle:ubersuite-play') }
+      expect(control.props).to include(label: 'Play in UberSuite (Lich Webui Frontend)', checked: false)
+      play = tree.each.find { |node| node.cid.end_with?('button:play-entry-0') }
+      expect(play.props[:label]).to include('Wrayth')
+
+      choose_ubersuite
+
+      expect(catalog.calls).to include([:setting, :ubersuite_play, true])
+      tree = launcher.send(:build_page).render.tree
+      expect(tree.each.find { |node| node.cid.end_with?('toggle:ubersuite-play') }.props[:checked]).to be(true)
+      expect(tree.each.find { |node| node.cid.end_with?('button:play-entry-0') }.props[:label]).to include('UberSuite')
+    end
+
+    it 'reads the stored choice when the catalog keeps one' do
+      allow(catalog).to receive(:ubersuite_play?).and_return(true)
+
+      expect(launcher.send(:render_state)[:ubersuite_play]).to be(true)
+    end
+
+    it 'plays a single saved session headless with the frontend script, keeping existing startup scripts' do
+      catalog.entries_value = [entry.with(custom_launch: '/fixture/custom', custom_launch_dir: '/fixture')]
+      allow(WebUISpecSupport::Launcher::WorkflowFrontendLocator).to receive(:resolve).and_return(nil)
+      choose_ubersuite
+
+      launcher.saved_launch(event, entry.key)
+
+      expect(authenticator.calls.length).to eq(1)
+      expect(authenticator.calls.last).to include(account: 'DOUG', password: 'origin-b-saved-canary', character: 'Aldor')
+      origin, launch = launches.last
+      expect(origin).to eq(:saved_entry)
+      expect(launch).to include('FRONTEND=saga', 'GAME=SAGA')
+      expect(launch.grep(/\ACUSTOMLAUNCH/)).to be_empty
+      expect(argv).to eq(['--start-scripts=go2,ubersuite_webui_frontend', '--without-frontend', '--saga'])
+      expect(catalog.calls.map(&:first)).not_to include(:update_character, :remove_entry)
+      expect(launcher.lifecycle).to eq(:closed)
+    end
+
+    it 'plays a saved Saga entry through Lich rather than the Saga-managed launcher' do
+      catalog.entries_value = [entry.with(frontend: 'saga')]
+      expect(Lich::Common::SagaManagedLauncher).not_to receive(:launch)
+      choose_ubersuite
+
+      launcher.saved_launch(event, entry.key)
+
+      expect(authenticator.calls.length).to eq(1)
+      expect(launches.last.last).to include('FRONTEND=saga')
+      expect(argv).to include('--without-frontend')
+    end
+
+    it 'refuses before unlocking or authenticating when the preflight fails, and leaves the arguments alone' do
+      allow(Lich::Common::UberSuitePlay).to receive(:preflight).and_return('synthetic preflight reason')
+      choose_ubersuite
+
+      launcher.saved_launch(event, entry.key)
+
+      expect(catalog.calls.map(&:first)).not_to include(:credential)
+      expect(authenticator.calls).to be_empty
+      expect(launches).to be_empty
+      expect(argv).to eq(['--start-scripts=go2'])
+      expect(launcher.active_operations).to be_empty
+      expect(launcher.send(:render_state)[:notice][:text]).to eq('synthetic preflight reason')
+    end
+
+    it 'keeps the choice made at Play through a master-password unlock' do
+      catalog.require_master = true
+      choose_ubersuite
+      launcher.saved_launch(event, entry.key)
+      expect(Lich::Common::UberSuitePlay).to have_received(:preflight).once
+      choose_ubersuite(value: false)
+
+      launcher.unlock_response(event({ 'password' => viewer_secret('correct') }, payload: { button: 'unlock' }), 'password')
+
+      expect(Lich::Common::UberSuitePlay).to have_received(:preflight).twice
+      expect(launches.last.last).to include('FRONTEND=saga')
+      expect(argv).to include('--without-frontend', '--saga')
+    end
+
+    it 'starts a Multi-Launch child headless with the frontend script and leaves this process alone' do
+      session_launcher = class_double(Lich::Common::SessionLauncher, launch: { ok: true })
+      persistent = described_class.new(
+        data_dir: '/fixture', catalog: catalog, service: WebUISpecSupport::Launcher::WorkflowService.new,
+        authenticator: authenticator, executor: WebUISpecSupport::Launcher::ImmediateExecutor.new,
+        session_launcher: session_launcher, persistent: true, on_launch: proc {}, browser_open: proc { true },
+        frontend_locator: WebUISpecSupport::Launcher::WorkflowFrontendLocator, argv: argv
+      )
+      catalog.entries_value = [entry.with(custom_launch: '/fixture/custom')]
+      choose_ubersuite(persistent)
+
+      persistent.saved_launch(event, entry.key)
+
+      expect(session_launcher).to have_received(:launch).with(
+        array_including('FRONTEND=saga'),
+        launch_context: hash_including(char_name: 'Aldor', game_code: 'GS3', frontend: 'saga', custom_launch: nil,
+                                       custom_launch_dir: nil, without_frontend: true,
+                                       start_scripts: ['ubersuite_webui_frontend'], data_dir: '/fixture')
+      )
+      expect(argv).to eq(['--start-scripts=go2'])
+      expect(persistent.lifecycle).not_to eq(:closed)
+    end
+
+    it 'leaves Play unchanged while the choice is off' do
+      launcher.saved_launch(event, entry.key)
+
+      expect(Lich::Common::UberSuitePlay).not_to have_received(:preflight)
+      expect(launches.last.last).to include('FRONTEND=stormfront')
+      expect(argv).to eq(['--start-scripts=go2'])
+    end
+  end
 end

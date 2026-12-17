@@ -46,6 +46,36 @@ RSpec.describe Lich::Common::SessionLauncher do
     end
   end
 
+  describe 'headless and startup-script context' do
+    def child_args(context)
+      stub_const('ARGV', [])
+      described_class.send(:build_spawn_args, '/lich/lich.rbw', {}, { char_name: 'Tsetem', game_code: 'GST' }.merge(context))
+    end
+
+    it 'starts the child without a frontend and with its startup scripts after the launch flags' do
+      args = child_args(frontend: 'saga', custom_launch: nil, without_frontend: true,
+                        start_scripts: ['go2', ' ubersuite_webui_frontend ', ''])
+
+      expect(args).to eq(['/lich/lich.rbw', '--login', 'Tsetem', '--GST', '--saga',
+                          '--without-frontend', '--start-scripts=go2,ubersuite_webui_frontend'])
+    end
+
+    it 'adds neither flag unless the context asks for it' do
+      args = child_args(frontend: 'stormfront', without_frontend: 'yes', start_scripts: [])
+
+      expect(args).to eq(['/lich/lich.rbw', '--login', 'Tsetem', '--GST', '--stormfront'])
+    end
+
+    it 'drops the launch-data custom command when the context names none' do
+      args = described_class.send(:build_spawn_args, '/lich/lich.rbw', { 'CUSTOMLAUNCH' => '/path/to/custom' },
+                                  { char_name: 'Tsetem', game_code: 'GST', frontend: 'saga', custom_launch: nil,
+                                    without_frontend: true })
+
+      expect(args).not_to include(a_string_starting_with('--custom-launch'))
+      expect(Lich::Common::Authentication::LoginHelpers.resolve_lookup_frontend('saga', args)).to eq(:__unset)
+    end
+  end
+
   it 'defines a SessionLauncher constant' do
     expect(defined?(Lich::Common::SessionLauncher)).to eq('constant')
   end

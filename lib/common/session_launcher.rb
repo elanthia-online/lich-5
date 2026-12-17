@@ -28,7 +28,9 @@ module Lich
         #
         # @param launch_data [Array<String>] Launch lines from Authentication::LaunchData.prepare
         # @param launch_context [Hash, nil] Optional context keys:
-        #   :char_name, :game_code, :frontend, :custom_launch, :dark_mode
+        #   :char_name, :game_code, :frontend, :custom_launch, :dark_mode,
+        #   :without_frontend (true starts the session with no frontend),
+        #   :start_scripts (script names passed as --start-scripts)
         #   and optional directory overrides (:home_dir, :data_dir, :script_dir,
         #   :temp_dir, :map_dir, :log_dir, :backup_dir, :lib_dir,
         #   :active_session_dir).
@@ -114,6 +116,9 @@ module Lich
                     end
           end
           args << "--custom-launch=#{custom_launch}" if custom_launch && !custom_launch.to_s.empty?
+          args << '--without-frontend' if context[:without_frontend] == true
+          start_scripts = Array(context[:start_scripts]).map(&:to_s).map(&:strip).reject(&:empty?)
+          args << "--start-scripts=#{start_scripts.join(',')}" unless start_scripts.empty?
           args.concat(optional_spawn_flags(context))
           # A launcher started with --bypass-gemcheck starts its sessions the
           # same way. (LICH_BYPASS_GEMCHECK reaches them through the environment.)

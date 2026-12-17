@@ -14,6 +14,7 @@ require_relative 'webui_launcher/frontend_tab'
 require_relative 'session_launcher'
 require_relative 'saga_launch_policy'
 require_relative 'saga_managed_launcher'
+require_relative 'ubersuite_play'
 require_relative 'webui_launcher/catalog'
 require_relative 'webui_launcher/serial_executor'
 require_relative 'webui_launcher/window_geometry_store'
@@ -107,6 +108,8 @@ module Lich
       #   explicit path must exist or the window fails. nil uses the catalog's saved
       #   choice (skipped with a notice if it no longer exists), then LICH_WEBUI_BROWSER,
       #   then automatic detection
+      # @param argv [Array<String>] this process's arguments; a single-session Play in
+      #   UberSuite adds its flags here before handing launch data to on_launch
       def initialize(data_dir:, on_launch:, service: Lich::WebUI.service, catalog: nil,
                      authenticator: Authentication, launch_data: Authentication::LaunchData,
                      session_launcher: SessionLauncher, executor: SerialExecutor.new,
@@ -114,7 +117,7 @@ module Lich
                      browser_terminate: Process.method(:kill),
                      recovery: nil, logger: nil, persistent: false, autosort: false,
                      tab_layout: true, dark_theme: false, geometry_store: nil,
-                     frontend_locator: FrontendLocator, viewer_expiry: nil, browser_path: nil)
+                     frontend_locator: FrontendLocator, viewer_expiry: nil, browser_path: nil, argv: ARGV)
         raise ArgumentError, 'data_dir is required' if data_dir.to_s.empty?
         raise ArgumentError, 'on_launch must respond to call' unless on_launch.respond_to?(:call)
 
@@ -160,6 +163,8 @@ module Lich
         @autosort = autosort
         @tab_layout = tab_layout
         @dark_theme = dark_theme
+        @argv = argv
+        @ubersuite_play = @catalog.respond_to?(:ubersuite_play?) && @catalog.ubersuite_play? == true
         @settings_visible = false
         @active = {}
         @notice = nil
@@ -355,7 +360,7 @@ module Lich
             initial_tab: @entries.empty? ? 1 : 0, entries: @entries.dup, accounts: @accounts.dup,
             encryption_mode: @encryption_mode, keychain: @keychain_available, legacy_conversion: @legacy_conversion,
             persistent: @persistent, autosort: @autosort, tab_layout: @tab_layout,
-            dark_theme: @dark_theme, settings_visible: @settings_visible,
+            dark_theme: @dark_theme, settings_visible: @settings_visible, ubersuite_play: @ubersuite_play,
             notice: @notice, notify: undelivered_notice_locked, modal: @modal&.dup, catalog_error: @catalog_error,
             manual: @manual.merge(characters: @manual[:characters].dup), active: @active.keys,
             browser_path: @browser_path, draft_entry_key: @draft_entry_key, draft_account_key: @draft_account_key, window_geometry: @window_geometry.dup,
@@ -394,6 +399,7 @@ module Lich
             when :tab_layout then @tab_layout = value
             when :dark_theme then @dark_theme = value
             when :settings_visible then @settings_visible = value
+            when :ubersuite_play then @ubersuite_play = value == true
             else raise ArgumentError, "unknown launcher setting: #{setting}"
             end
           end
@@ -720,9 +726,12 @@ module Lich
       # @param operation [Operation] launch token still owned by the worker
       # @param launch [Array] prepared frontend launch data
       # @param origin [Symbol] :manual or :saved_entry
+      # @param ubersuite [Boolean] add the UberSuite flags to this process's arguments,
+      #   keeping any --start-scripts it was given
       # @return [Boolean] whether launch was admitted
-      def terminal_launch(operation, launch, origin)
+      def terminal_launch(operation, launch, origin, ubersuite: false)
         accepted = commit(operation) do
+          @argv.replace(UberSuitePlay.with_flags(@argv)) if ubersuite
           @on_launch.call(launch, origin)
           @mutex.synchronize { @launch_result = launch }
         end
@@ -1076,14 +1085,21 @@ module Lich
 
       # Builds frontend launch metadata with explicit installation path flags.
       # Credentials are supplied through the separate authenticated launch path.
+      # Play in UberSuite starts no frontend and no custom command, reports Saga's
+      # stream identity and starts the UberSuite frontend script after login.
       # @param entry [Catalog::Entry, Hash] saved or manual character and launch configuration without credentials
+      # @param ubersuite [Boolean] play in the UberSuite WebUI frontend
       # @return [Hash] launch arguments
       # @api private
-      def launch_context(entry)
+      def launch_context(entry, ubersuite: false)
         values = entry.to_h
-        { char_name: values[:char_name], game_code: values[:game_code], frontend: values[:frontend],
-          custom_launch: values[:custom_launch], custom_launch_dir: values[:custom_launch_dir],
-          data_dir: @data_dir, force_path_flags: true }
+        context = { char_name: values[:char_name], game_code: values[:game_code], frontend: values[:frontend],
+                    custom_launch: values[:custom_launch], custom_launch_dir: values[:custom_launch_dir],
+                    data_dir: @data_dir, force_path_flags: true }
+        return context unless ubersuite
+
+        context.merge(frontend: UberSuitePlay::FRONTEND, custom_launch: nil, custom_launch_dir: nil,
+                      without_frontend: true, start_scripts: UberSuitePlay.start_scripts)
       end
 
       # Chooses the browser for the launcher window. A path given to the constructor

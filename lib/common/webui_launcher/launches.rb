@@ -76,26 +76,37 @@ module Lich
       # Authenticates a saved configuration and gates child/terminal launch against close.
       # Rechecks discovered frontend availability before unlocking/authenticating,
       # including unlock retries. Explicit custom commands retain their own launch path.
+      # Play in UberSuite instead checks that the frontend script and WebUI windows
+      # are available, then starts the session headless with that script; the
+      # entry's own frontend and custom command are not started for this Play.
       # @api private
       # @param operation [Operation] cancelable launch token
       # @param entry_key [String] configuration identity, never a list position
       # @param credential [WebUI::SensitiveValue, nil] previously unlocked credential
+      # @param ubersuite [Boolean] play in the UberSuite WebUI frontend
       # @return [void]
-      def perform_saved_launch(operation, entry_key, credential: nil)
+      def perform_saved_launch(operation, entry_key, credential: nil, ubersuite: false)
         failure_notice = 'The saved entry could not be read. Refresh Entries and retry.'
         entry = @mutex.synchronize { @entries.find { |candidate| candidate.key == entry_key } }
         raise KeyError, 'saved entry no longer exists' unless entry
 
-        if SagaLaunchPolicy.custom_launch_conflict?(frontend: entry.frontend, custom_launch: entry.custom_launch)
-          raise ArgumentError, SagaLaunchPolicy::CUSTOM_LAUNCH_CONFLICT
-        end
-        if Frontend.canonical_name(entry.frontend) == 'saga'
-          failure_notice = 'Saga could not be launched. Check its configuration in Frontends and the debug log.'
-          return perform_saga_launch(operation, entry)
-        end
-        if entry.custom_launch.to_s.strip.empty? && !frontend_available?(entry.frontend, refresh: true)
-          failure_notice = 'The selected front end is unavailable. Check its configuration in Frontends, or choose another front end.'
-          raise 'saved frontend is unavailable'
+        if ubersuite
+          if (reason = UberSuitePlay.preflight)
+            failure_notice = reason
+            raise 'UberSuite play is unavailable'
+          end
+        else
+          if SagaLaunchPolicy.custom_launch_conflict?(frontend: entry.frontend, custom_launch: entry.custom_launch)
+            raise ArgumentError, SagaLaunchPolicy::CUSTOM_LAUNCH_CONFLICT
+          end
+          if Frontend.canonical_name(entry.frontend) == 'saga'
+            failure_notice = 'Saga could not be launched. Check its configuration in Frontends and the debug log.'
+            return perform_saga_launch(operation, entry)
+          end
+          if entry.custom_launch.to_s.strip.empty? && !frontend_available?(entry.frontend, refresh: true)
+            failure_notice = 'The selected front end is unavailable. Check its configuration in Frontends, or choose another front end.'
+            raise 'saved frontend is unavailable'
+          end
         end
 
         failure_notice = 'The saved account password could not be unlocked. Check the encryption settings and retry.'
@@ -106,18 +117,23 @@ module Lich
           auth = @authenticator.authenticate(account: entry.user_id, password: password,
                                              character: entry.char_name, game_code: entry.game_code)
           failure_notice = 'Login succeeded, but launch preparation failed. Check the front end configuration and debug log.'
-          launch = @launch_data.prepare(auth, entry.frontend, entry.custom_launch, entry.custom_launch_dir)
+          launch = if ubersuite
+                     @launch_data.prepare(auth, UberSuitePlay::FRONTEND, nil, nil)
+                   else
+                     @launch_data.prepare(auth, entry.frontend, entry.custom_launch, entry.custom_launch_dir)
+                   end
         end
         failure_notice = 'Login succeeded, but the session could not be launched. Check the front end configuration and debug log.'
         if @persistent
-          child_launch(operation, launch, entry)
+          child_launch(operation, launch, entry, ubersuite: ubersuite)
         else
-          terminal_launch(operation, launch, :saved_entry)
+          terminal_launch(operation, launch, :saved_entry, ubersuite: ubersuite)
         end
       rescue Catalog::MasterPasswordRequired
-        complete(operation) { @modal = { kind: :unlock, entry_key: entry_key, error: nil } }
+        complete(operation) { @modal = { kind: :unlock, entry_key: entry_key, ubersuite: ubersuite, error: nil } }
       rescue StandardError => error
-        notice = if entry && SagaLaunchPolicy.custom_launch_conflict?(frontend: entry.frontend, custom_launch: entry.custom_launch)
+        notice = if entry && !ubersuite &&
+                    SagaLaunchPolicy.custom_launch_conflict?(frontend: entry.frontend, custom_launch: entry.custom_launch)
                    SagaLaunchPolicy::CUSTOM_LAUNCH_CONFLICT
                  else
                    failure_notice
@@ -131,13 +147,15 @@ module Lich
       # @param operation [Operation] cancelable launch token
       # @param launch [Array] prepared frontend launch data
       # @param entry [Catalog::Entry, Hash] character and launch configuration without credentials
+      # @param ubersuite [Boolean] start the child headless with the UberSuite frontend script
       # @yield optional state change applied with the accepted completion
       # @return [void]
       # @raise [RuntimeError] when the child session does not start
       # @api private
-      def child_launch(operation, launch, entry)
+      def child_launch(operation, launch, entry, ubersuite: false)
         result = nil
-        return unless commit(operation) { result = @session_launcher.launch(launch, launch_context: launch_context(entry)) }
+        context = launch_context(entry, ubersuite: ubersuite)
+        return unless commit(operation) { result = @session_launcher.launch(launch, launch_context: context) }
         raise 'session launch failed' unless result[:ok]
 
         complete(operation) do

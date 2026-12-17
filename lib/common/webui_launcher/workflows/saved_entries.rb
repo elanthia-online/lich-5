@@ -6,14 +6,16 @@ module Lich
       # Queues a saved configuration by stable identity and checks liveness before launch.
       # The page is refreshed once the operation is active, so every Play action
       # renders disabled while authentication runs; the operation gate still
-      # refuses an overlapping launch.
+      # refuses an overlapping launch. The Play in UberSuite choice is captured
+      # here, so a later toggle does not change a launch already under way.
       # @param event [WebUI::Runtime::EventContext] requesting viewer
       # @param entry_key [String] saved configuration identity
       # @return [Boolean] whether work was accepted
       def saved_launch(event, entry_key)
+        ubersuite = @mutex.synchronize { @ubersuite_play }
         operation = begin_operation(:saved_launch, event)
         refresh
-        post_operation(operation) { perform_saved_launch(operation, entry_key) }
+        post_operation(operation) { perform_saved_launch(operation, entry_key, ubersuite: ubersuite) }
       end
 
       # Validates an unlock password without allowing keychain writes after cancellation.
@@ -23,7 +25,7 @@ module Lich
       def unlock_response(event, password_cid)
         return cancel_modal if event.payload[:button] == 'cancel'
 
-        entry_key = @mutex.synchronize { @modal&.fetch(:entry_key, nil) }
+        entry_key, ubersuite = @mutex.synchronize { [@modal&.fetch(:entry_key, nil), @modal&.fetch(:ubersuite, false) == true] }
         return event.submission.discard_sensitive! unless entry_key
 
         operation = begin_operation(:saved_launch, event)
@@ -39,10 +41,11 @@ module Lich
             end
           end
           next unless credential
-          perform_saved_launch(operation, entry_key, credential: credential)
+          perform_saved_launch(operation, entry_key, credential: credential, ubersuite: ubersuite)
         rescue StandardError => error
           credential&.discard!
-          fail_operation(operation, error, modal: { kind: :unlock, entry_key: entry_key, error: 'Master password was not accepted.' })
+          fail_operation(operation, error, modal: { kind: :unlock, entry_key: entry_key, ubersuite: ubersuite,
+                                                    error: 'Master password was not accepted.' })
         end
       end
 

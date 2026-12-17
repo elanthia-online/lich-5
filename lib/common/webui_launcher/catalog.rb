@@ -21,6 +21,8 @@ module Lich
 
         # lich_settings row holding the player's chosen app-window browser.
         BROWSER_PATH_SETTING = 'webui_launcher_browser_path'
+        # lich_settings row holding the opt-in Play in UberSuite choice.
+        UBERSUITE_PLAY_SETTING = 'ubersuite_launch'
 
         class MasterPasswordRequired < StandardError; end
         class LegacyConversionRequired < StandardError; end
@@ -96,8 +98,31 @@ module Lich
         # @return [Boolean] true after the setter returns
         # @raise [KeyError] for unsupported settings
         def update_launcher_setting(setting, value)
+          return update_ubersuite_play(value) if setting == :ubersuite_play
+
           Lich.public_send(SETTING_WRITERS.fetch(setting), value)
           true
+        end
+
+        # Reads the opt-in Play in UberSuite choice; off unless stored as true.
+        # @return [Boolean]
+        def ubersuite_play?
+          Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='#{UBERSUITE_PLAY_SETTING}';").to_s == 'true'
+        rescue StandardError => error
+          Lich.log("warning: unable to read launcher UberSuite choice: #{error.class}") if Lich.respond_to?(:log)
+          false
+        end
+
+        # Persists the opt-in Play in UberSuite choice.
+        # @param value [Boolean]
+        # @return [Boolean] whether the choice was stored
+        def update_ubersuite_play(value)
+          Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('#{UBERSUITE_PLAY_SETTING}',?);",
+                          [(value == true).to_s])
+          true
+        rescue StandardError => error
+          Lich.log("warning: unable to save launcher UberSuite choice: #{error.class}") if Lich.respond_to?(:log)
+          false
         end
 
         # Reads the browser the player chose for the launcher window.
