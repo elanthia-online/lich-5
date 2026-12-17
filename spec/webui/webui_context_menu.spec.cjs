@@ -10,6 +10,8 @@ const tree = { type: 'page', cid: 'root', props: { title: 'Menus' }, children: [
   { type: 'stack', cid: 'stack', props: {}, children: [
     { type: 'text', cid: 'plain', props: { content: 'Plain words to right-click and to select' } },
     { type: 'text_input', cid: 'field', props: { label: 'Field', value: 'typed text' } },
+    { type: 'button', cid: 'press', props: { label: 'A button' } },
+    { type: 'markdown', cid: 'docs', props: { content: '[The wiki page](https://example.com/wiki)' } },
     { type: 'group', cid: 'cm', props: { menu: 'context', key: 'cm' }, children: [
       { type: 'button', cid: 'item', props: { label: 'Menu item' } }
     ] },
@@ -73,8 +75,16 @@ test('selected text keeps the browser context menu, but only over the selection'
   const { point, browserMenu, selectPlain } = await openMenus(page);
   await selectPlain();
   expect(await browserMenu(await point('[data-cid="plain"]'))).toBe(true);
+  // A right-click on empty space drops the selection first, so that proves
+  // nothing. A button keeps it: the selection is still there, elsewhere.
   await selectPlain();
-  expect(await browserMenu([560, 380])).toBe(false);
+  expect(await browserMenu(await point('[data-cid="press"]'))).toBe(false);
+  expect(await page.evaluate(() => getSelection().toString())).toContain('Plain words');
+});
+
+test('a link keeps the browser context menu', async ({ page }) => {
+  const { point, browserMenu } = await openMenus(page);
+  expect(await browserMenu(await point('[data-cid="docs"] a[href]'))).toBe(true);
 });
 
 test("a page-defined context menu still opens on right-click", async ({ page }) => {
