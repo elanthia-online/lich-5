@@ -2783,10 +2783,7 @@ test('select entry margins stay on the single input while stack tooltips remain 
   assert.equal(input.style.marginLeft, '12px');
   assert.equal(input.style.marginTop, '3px');
   assert.equal(wrapper.querySelectorAll('input').length, 1);
-  // Page titles become data-tip after installation; app.js draws them as hover tips.
-  const row = dom.window.document.querySelector('[data-cid="row"]');
-  assert.equal(row.dataset.tip, '<help>');
-  assert.equal(row.hasAttribute('title'), false);
+  assert.equal(dom.window.document.querySelector('[data-cid="row"]').title, '<help>');
   publish(2, 0);
   assert.equal(dom.window.document.querySelector('[data-cid="choice"] input').style.margin, '0px');
 });

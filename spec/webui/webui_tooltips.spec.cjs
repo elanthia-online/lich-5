@@ -64,11 +64,14 @@ test('page titles become drawn tips that survive redraws and follow the page', a
   try {
     const held = await page.locator('[data-region="a"]').elementHandle();
     await expect.poll(() => held.evaluate(element => element.isConnected)).toBe(false);
-    expect(await page.locator('.webui-page [title]').count()).toBe(0);
-    expect(await page.locator('[data-region="c"]').getAttribute('data-tip')).toBe('Region C tip');
-    expect(await page.locator('[data-region="c"]').getAttribute('aria-description')).toBe('Region C tip');
+    // Titles stay on the page; only what is under the pointer gives its own up.
+    expect(await page.locator('[data-region="c"]').getAttribute('title')).toBe('Region C tip');
+    expect(await page.locator('.webui-page [data-tip]').count()).toBe(0);
 
     await page.mouse.move(...await center('[data-region="a"]'));
+    await expect(page.locator('[data-region="a"]')).toHaveAttribute('data-tip', 'Region A tip');
+    await expect(page.locator('[data-region="a"]')).not.toHaveAttribute('title');
+    expect(await page.locator('[data-region="c"]').getAttribute('title')).toBe('Region C tip');
     await page.waitForTimeout(200);
     expect(await tip()).toBeNull();
     await expect.poll(tip).toBe('Region A tip');
@@ -90,6 +93,27 @@ test('page titles become drawn tips that survive redraws and follow the page', a
     await expect.poll(tip).toBe('Button tip');
     await page.mouse.move(590, 410);
     await expect.poll(tip).toBeNull();
+    await expect(page.locator('[data-cid="button"]')).toHaveAttribute('title', 'Button tip');
+    expect(await page.locator('.webui-page [data-tip]').count()).toBe(0);
+  } finally { clearInterval(ticker); }
+});
+
+test('a key dismisses the tip until the pointer leaves and returns', async ({ page }) => {
+  const { ticker, center, tip } = await openTips(page);
+  try {
+    const [x, y] = await center('[data-cid="button"]');
+    await page.mouse.move(x, y);
+    await expect.poll(tip).toBe('Button tip');
+    await page.keyboard.press('Shift');
+    expect(await tip()).toBeNull();
+    await page.waitForTimeout(1200); // eight redraws under a still pointer
+    expect(await tip()).toBeNull();
+    await page.mouse.move(x + 1, y);
+    await page.waitForTimeout(700);
+    expect(await tip()).toBeNull();
+    await page.mouse.move(590, 410);
+    await page.mouse.move(x, y);
+    await expect.poll(tip).toBe('Button tip');
   } finally { clearInterval(ticker); }
 });
 
@@ -171,4 +195,88 @@ test('a tip inside a modal dialog is drawn above it and stays through redraws', 
     expect(covered.misses).toBe(0);
     expect(await page.locator('h2').textContent()).not.toBe('Dialog 1');
   } finally { clearInterval(ticker); }
+});
+
+/** Opens one page that is drawn once: an image and an icon button named only by their tips. */
+async function openStill(page, pagesAfter) {
+  await page.setViewportSize({ width: 600, height: 420 });
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'tips' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'tips')).toBe(true);
+  wire.receive({ type: 'render', page: 'tips', generation: 1, bindings: {},
+    tree: { type: 'page', cid: 'root', props: { title: 'Tips' }, children: [
+      { type: 'stack', cid: 'outer', props: { tooltip: 'Container tip' }, children: [
+        { type: 'image', cid: 'picture', props: { tooltip: 'Fixture image', width: 60, height: 60,
+          src: 'data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=' } },
+        { type: 'button', cid: 'icon', props: { label: '', tooltip: 'Icon tip' } },
+        { type: 'button', cid: 'go', props: { label: 'Go', tooltip: 'Go tip' } },
+        { type: 'text', cid: 'words', props: { content: 'Words with no tip of their own' } }
+      ] }
+    ] } });
+  await expect(page.locator('[data-cid="go"]')).toBeVisible();
+  const center = async selector => {
+    const box = await page.locator(selector).boundingBox();
+    return [box.x + box.width / 2, box.y + box.height / 2];
+  };
+  const tip = () => page.evaluate(() => {
+    const box = document.querySelector('.webui-tip');
+    return box && !box.hidden ? box.textContent : null;
+  });
+  return { wire, center, tip, retire: () => wire.receive({ type: 'pages', pages: pagesAfter || [] }) };
+}
+
+test('an element named only by its tip keeps that name, under the pointer and away from it', async ({ page }) => {
+  const { center, tip } = await openStill(page);
+  const names = async () => {
+    const tree = await page.locator('.webui-page').ariaSnapshot();
+    return ['img "Fixture image"', 'button "Icon tip"', 'button "Go"'].filter(name => tree.includes(name));
+  };
+  const all = ['img "Fixture image"', 'button "Icon tip"', 'button "Go"'];
+  expect(await names()).toEqual(all);
+  for (const cid of ['picture', 'icon', 'go']) {
+    await page.mouse.move(...await center(`[data-cid="${cid}"]`));
+    await expect(page.locator(`[data-cid="${cid}"]`)).not.toHaveAttribute('title');
+    expect(await names(), cid).toEqual(all);
+  }
+  await expect.poll(tip).toBe('Go tip');
+  // A visible label stays the name; the tip describes it.
+  await expect(page.locator('[data-cid="go"]')).toHaveAttribute('aria-description', 'Go tip');
+  await expect(page.locator('[data-cid="go"]')).not.toHaveAttribute('aria-label');
+  await page.mouse.move(590, 410);
+  await expect(page.locator('[data-cid="go"]')).toHaveAttribute('title', 'Go tip');
+  await expect(page.locator('[data-cid="go"]')).not.toHaveAttribute('aria-description');
+  await expect(page.locator('[data-cid="icon"]')).not.toHaveAttribute('aria-label');
+  expect(await names()).toEqual(all);
+});
+
+test('the browser finds no title to draw around the pointer: an outer title is held too', async ({ page }) => {
+  const { center, tip } = await openStill(page);
+  await page.mouse.move(...await center('[data-cid="go"]'));
+  await expect.poll(tip).toBe('Go tip');
+  expect(await page.evaluate(() => document.querySelector('[data-cid="go"]').closest('[title]'))).toBeNull();
+  await page.mouse.move(...await center('[data-cid="words"]'));
+  await expect.poll(tip).toBe('Container tip');
+  await expect(page.locator('[data-cid="go"]')).toHaveAttribute('title', 'Go tip');
+  await page.mouse.move(590, 410);
+  await expect(page.locator('[data-cid="outer"]')).toHaveAttribute('title', 'Container tip');
+});
+
+test('a tip does not outlive its page, shown or still waiting to show', async ({ page }) => {
+  const shown = await openStill(page);
+  await page.mouse.move(...await shown.center('[data-cid="go"]'));
+  await expect.poll(shown.tip).toBe('Go tip');
+  shown.retire();
+  await expect(page.locator('.webui-page')).toHaveCount(0);
+  expect(await shown.tip()).toBeNull();
+});
+
+test('a tip waiting to show does not open once its page has gone', async ({ page }) => {
+  const { center, tip, retire } = await openStill(page);
+  await page.mouse.move(...await center('[data-cid="go"]'));
+  await page.waitForTimeout(150);
+  expect(await tip()).toBeNull();
+  retire();
+  await expect(page.locator('.webui-page')).toHaveCount(0);
+  await page.waitForTimeout(900);
+  expect(await tip()).toBeNull();
 });
