@@ -45,6 +45,7 @@ module Lich
         # renders. A new epoch (or a serial that goes back) starts it again.
         # An owner may send only its newest lines: with floor set and the
         # history event bound, a viewer that lacks older ones asks for them.
+        # If they do not come, it shows what it has after a gap marker.
         # @return [Hash] base schema keyed by type
         def story_schemas
           {
@@ -54,7 +55,8 @@ module Lich
                 serial: property(integer(min: 0, max: 2_147_483_647), default: 0),
                 epoch: property(IDENT),
                 # The oldest serial the owner could still send. A viewer missing
-                # lines between that and serial asks for them with history.
+                # lines between that and serial asks for them with history,
+                # no further back than the max_lines it keeps.
                 floor: property(integer(min: 0, max: 2_147_483_647)),
                 max_lines: property(integer(min: 1, max: BOUNDS[:log_lines]), default: 2000),
                 split: property(BOOL, default: true),
@@ -82,7 +84,8 @@ module Lich
               events: {
                 link: event(STORY_LINK_EVENT, terminal: true),
                 # A viewer lacks the lines from serial from on (it just opened, or
-                # missed renders); the owner should send from there, back to floor.
+                # missed renders); the owner should send from there. An answer that
+                # starts later is taken too, with a gap marker for the rest.
                 history: event(record(from: property(integer(min: 0, max: 2_147_483_647), required: true))),
               },
               value: nil,

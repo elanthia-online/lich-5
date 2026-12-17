@@ -79,3 +79,22 @@ test('a link click reaches the owner and sends nothing else', async ({ page }) =
   await expect.poll(() => wire.sent.filter(message => message.type === 'event').map(message => [message.event, message.payload.command]))
     .toEqual([['link', 'go north']]);
 });
+
+test('a scrolled-back view stays on its lines while the oldest are trimmed one by one', async ({ page }) => {
+  const props = (from, count) => ({ lines: lines(from, count), serial: from, max_lines: 180 });
+  const wire = await openStory(page, props(0, 180));
+  await page.locator('.webui-story-main').hover();
+  for (let index = 0; index < 8; index += 1) await page.mouse.wheel(0, -100);
+  await page.waitForTimeout(500);
+  const topLine = () => page.locator('.webui-story-main').evaluate(main => {
+    const top = main.getBoundingClientRect().top;
+    const row = [...main.querySelectorAll('.webui-story-line')].find(line => line.getBoundingClientRect().bottom > top + 1);
+    return [row.textContent, Math.round(row.getBoundingClientRect().top - top)];
+  });
+  const [text, offset] = await topLine();
+  for (let index = 0; index < 60; index += 1) await redraw(page, wire, index + 2, props(180 + index, 1));
+  const [after, moved] = await topLine();
+  expect(after).toBe(text);
+  expect(Math.abs(moved - offset)).toBeLessThanOrEqual(2);
+  expect(await page.locator('.webui-story-main .webui-story-line').count()).toBe(180);
+});

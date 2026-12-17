@@ -100,18 +100,75 @@ test('asks a history handler for missing lines instead of showing a gap', async 
   assert.deepEqual(f.events('history').map(message => message.payload), [{ from: 0 }]);
   f.render({ lines: lines(10, 3), serial: 10, floor: 0, epoch: 'run-1' }, ['link', 'history']);
   await tick();
-  assert.equal(f.events('history').length, 1, 'an unanswered request is not repeated within a second');
+  assert.equal(f.events('history').length, 1, 'a request under way is not repeated');
   f.render({ lines: lines(0, 13), serial: 0, floor: 0, epoch: 'run-1' }, ['link', 'history']);
   assert.deepEqual(f.texts(), lines(0, 13));
   assert.equal(f.main().querySelector('.webui-story-gap'), null);
 });
 
-test('keeps at most max_lines, dropping whole chunks from the oldest', t => {
+test('asks for no more history than it keeps, and takes a partial answer after a gap', async t => {
   const f = storyFixture(t);
-  f.render({ lines: lines(0, 120), max_lines: 60, epoch: 'run-1' });
-  const texts = f.texts();
-  assert.ok(texts.length <= 60 && texts.length > 0, `kept ${texts.length}`);
-  assert.equal(texts.at(-1), 'line 119');
+  const story = (from, count) => ({ lines: lines(from, count), serial: from, floor: 0, max_lines: 100, epoch: 'run-1' });
+  f.render(story(500, 10), ['link', 'history']);
+  await tick();
+  assert.deepEqual(f.events('history').map(message => message.payload), [{ from: 410 }]);
+  // The owner can send only part of it: that is the answer, not a reason to ask again.
+  f.render(story(450, 61), ['link', 'history']);
+  assert.deepEqual(f.texts(), lines(450, 61));
+  assert.match(f.main().querySelector('.webui-story-gap').textContent, /450 lines not shown/);
+  f.render(story(505, 10), ['link', 'history']);
+  await tick();
+  assert.deepEqual(f.texts(), lines(450, 65));
+  assert.equal(f.events('history').length, 1);
+});
+
+test('shows what it has after a gap when the owner never answers, without another render', async t => {
+  const f = storyFixture(t);
+  const { setTimeout: wait } = f.dom.window;
+  const waits = [];
+  f.dom.window.setTimeout = (callback, delay) => { waits.push(delay); return wait.call(f.dom.window, callback, delay > 1000 ? 20 : delay); };
+  f.render({ lines: lines(30, 2), serial: 30, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  assert.deepEqual(f.texts(), []);
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.ok(waits.some(delay => delay >= 1000 && delay <= 5000), `waited ${waits}`);
+  assert.deepEqual(f.texts(), ['line 30', 'line 31']);
+  assert.match(f.main().querySelector('.webui-story-gap').textContent, /30 lines not shown/);
+});
+
+for (const [max, total] of [[1, 5], [20, 20], [49, 130], [60, 120], [100, 260]]) {
+  test(`keeps exactly the newest ${max} of ${total} lines, sent at once or one by one`, t => {
+    const f = storyFixture(t);
+    f.render({ lines: lines(0, total), max_lines: max, epoch: 'run-1' });
+    assert.deepEqual(f.texts(), lines(total - max, max));
+    for (let serial = total; serial < total + 55; serial += 1) {
+      f.render({ lines: lines(serial, 1), serial, max_lines: max, epoch: 'run-1' });
+      assert.deepEqual(f.texts(), lines(serial + 1 - max, max));
+    }
+  });
+}
+
+test('a closed page leaves nothing of its stories behind', async t => {
+  const f = storyFixture(t);
+  const observers = new Set();
+  const { ResizeObserver } = f.dom.window;
+  f.dom.window.ResizeObserver = class extends ResizeObserver {
+    observe(target) { if (target.closest('.webui-story')) observers.add(this); super.observe(target); }
+    disconnect() { observers.delete(this); super.disconnect(); }
+  };
+  f.render({ lines: lines(30, 2), serial: 30, floor: 0, epoch: 'run-1', forward_typing: true }, ['link', 'history']);
+  const root = f.story();
+  let walked = 0;
+  root.getClientRects = () => { walked += 1; return []; };
+  const key = () => f.dom.window.document.body.dispatchEvent(new f.dom.window.KeyboardEvent('keydown', { key: 'PageUp', bubbles: true }));
+  f.receive({ type: 'pages', pages: [] });
+  await tick();
+  assert.equal(root.isConnected, false);
+  assert.equal(observers.size, 0);
+  assert.equal(f.events('history').length, 0, 'a closed page asks for nothing');
+  // Connected again, only a story still on the keys' list would be measured.
+  f.dom.window.document.body.append(root);
+  key();
+  assert.equal(walked, 0);
 });
 
 test('scrolling back splits off the live lines, counts newer ones, and returns to live', t => {
