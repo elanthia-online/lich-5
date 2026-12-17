@@ -167,3 +167,32 @@ test('a wheel over a part that does not take the scroll event arms nothing', asy
   await frames(page);
   expect(scrolls(wire.sent)).toHaveLength(0);
 });
+
+// A list inside the part scrolls by itself and keeps the notch from it, as the
+// gliding lists do: the part took nothing, so nothing is passed on to it.
+test('a notch an inner list took does not arm the part around it', async ({ page }) => {
+  const { sent } = await openBoard(page);
+  await page.evaluate(() => {
+    document.querySelector('[data-cid="line"]').addEventListener('wheel', event => { event.preventDefault(); event.stopPropagation(); }, { passive: false });
+  });
+  const line = await page.locator('[data-cid="line"]').boundingBox();
+  await page.mouse.move(line.x + 5, line.y + line.height / 2);
+  await page.mouse.wheel(0, 100);
+  await bareUnderPointer(page);
+  await page.mouse.wheel(0, 100);
+  await frames(page);
+  await frames(page);
+  expect(scrolls(sent)).toHaveLength(0);
+});
+
+// Where the page fills its window the pointer is never off it: the notch finds
+// the page element itself, with no part under it.
+test('the page element with no part under the pointer counts as bare page', async ({ page }) => {
+  const { sent, at } = await openBoard(page);
+  await page.mouse.wheel(0, 100);
+  await page.evaluate(() => { document.querySelector('[data-cid="timers"]').style.pointerEvents = 'none'; });
+  expect(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-cid]')?.dataset.cid, at)).toBe('root');
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => scrolls(sent).length).toBe(2);
+  expect(scrolls(sent)[1].cid).toBe('timers');
+});

@@ -1713,8 +1713,11 @@ RSpec.describe Lich::WebUI::Runtime do
       state = shown
       registry.register(Lich::WebUI::Page.new(owner: owner, id: 'board', title: 'Board') do
         text(content: 'Updated') if state[:status]
-        state[:parts].each do |label|
-          group(label: label, on: { scroll: ->(event) { events << [label, event.payload[:delta_y]] } }) do
+        state[:parts].each do |part|
+          props = part.is_a?(Hash) ? part.dup : { label: part }
+          label = props[:label]
+          props[:on] = { scroll: ->(event) { events << [label, event.payload[:delta_y]] } } unless props.delete(:unbound)
+          group(**props) do
             text(content: label)
           end
         end
@@ -1733,9 +1736,9 @@ RSpec.describe Lich::WebUI::Runtime do
       events
     end
 
-    def wheel(address, generation, cid, request)
+    def wheel(address, generation, cid, request, delta = 100)
       runtime.handle(first_connection, type: 'event', page: address, generation: generation, cid: cid, event: 'scroll',
-                                       payload: { delta_x: 0, delta_y: 100, state: 0, x: 4, y: 4 }, request: request)
+                                       payload: { delta_x: 0, delta_y: delta, state: 0, x: 4, y: 4 }, request: request)
     end
 
     # Attaches, then refreshes the page as a redraw crossing the notch does.
@@ -1768,9 +1771,26 @@ RSpec.describe Lich::WebUI::Runtime do
       current = first_connection.sent.last['generation']
 
       expect(wheel(address, old, players, 5)).to eq(:queued)
-      expect(wheel(address, current, players, 6)).to eq(:queued)
+      expect(wheel(address, current, players, 6, -100)).to eq(:queued)
       drain
-      expect(taken).to eq([['Players', 100], ['Players', 100]])
+      expect(taken).to eq([['Players', 100], ['Players', -100]])
+    end
+
+    # A late notch is dropped without an error on screen; one sent against the
+    # current tree still says what is wrong.
+    { 'disabled' => { label: 'Players', disabled: true }, 'hidden' => { label: 'Players', hidden: true },
+      'unbound' => { label: 'Players', unbound: true } }.each do |change, part|
+      it "refuses a stale notch over a part #{change} since as stale" do
+        address, old, players = attach_and_redraw { shown[:parts] = ['Timers', part] }
+        current = first_connection.sent.last['generation']
+
+        expect(wheel(address, old, players, 5)).to eq(:refused)
+        expect(refusal).to include('reason' => 'stale_generation', 'generation' => current)
+        expect(wheel(address, current, players, 6)).to eq(:refused)
+        expect(refusal).to include('reason' => change == 'unbound' ? 'unbound' : 'payload')
+        drain
+        expect(taken).to be_empty
+      end
     end
 
     it 'follows the part the wheel was over when a line inserted above moves its ID' do
