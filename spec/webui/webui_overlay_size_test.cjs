@@ -27,8 +27,8 @@ function fixture() {
     receive: message => listeners.message({ data: JSON.stringify(message) }) };
 }
 
-const overlay = (cid, x = 10) => ({ type: 'overlay', cid, props: { positioned: true, clip_children: true }, children: [
-  { type: 'button', cid: `${cid}-button`, placement: { x, y: 5 }, props: { label: 'Up' } }
+const overlay = (cid, x = 10, label = 'Up') => ({ type: 'overlay', cid, props: { positioned: true, clip_children: true }, children: [
+  { type: 'button', cid: `${cid}-button`, placement: { x, y: 5 }, props: { label } }
 ] });
 
 function open() {
@@ -41,8 +41,8 @@ function open() {
   };
   const find = cid => dom.window.document.querySelector(`[data-cid="${cid}"]`);
   // jsdom has no layout; give the placed button the box a browser would.
-  const measure = cid => {
-    Object.defineProperties(find(`${cid}-button`), { offsetWidth: { value: 80 }, offsetHeight: { value: 30 } });
+  const measure = (...cids) => {
+    for (const cid of cids) Object.defineProperties(find(`${cid}-button`), { offsetWidth: { value: 80 }, offsetHeight: { value: 30 } });
     frame();
   };
   const size = cid => [find(cid).style.minWidth, find(cid).style.minHeight];
@@ -78,9 +78,19 @@ test('an overlay with another component ID starts unseeded', t => {
   const { dom, render, measure, size } = open(); t.after(() => dom.window.close());
   render(overlay('placed'));
   measure('placed');
-  render(overlay('placed'), overlay('other'));
+  render(overlay('placed'), overlay('other', 10, 'Down'));
   assert.deepEqual(size('placed'), ['90px', '35px']);
   assert.deepEqual(size('other'), ['', '']);
+});
+
+// Sizes follow a part the way its scroll place does: two parts alike in every
+// way cannot be told from one, so neither is given the other's size.
+test('look-alike overlays that cannot be told apart start unseeded', t => {
+  const { dom, render, measure, size } = open(); t.after(() => dom.window.close());
+  render(overlay('placed'));
+  measure('placed');
+  render(overlay('placed'), overlay('other'));
+  assert.deepEqual([size('placed'), size('other')], [['', ''], ['', '']]);
 });
 
 test('remembered sizes are cleared once more than 256 are held', t => {
@@ -93,4 +103,21 @@ test('remembered sizes are cleared once more than 256 are held', t => {
   assert.equal(element.style.minWidth, '');
   page.overlaySizes.set('placed', ['90px', '35px']);
   assert.equal(dom.window.LichWebUI.render(page, overlay('placed')).style.minWidth, '90px');
+});
+
+// Unkeyed parts take positional IDs, so a line added above an overlay moves it
+// to the next ID. Its size goes with it, and a part that is gone leaves none.
+test('a remembered size follows its overlay to a shifted ID and is dropped with it', t => {
+  const { dom, render, measure, size } = open(); t.after(() => dom.window.close());
+  const line = { type: 'text', cid: 'root/text:0', props: { content: 'Stunned' } };
+  render(overlay('root/overlay:0'), overlay('root/overlay:1', 40, 'Down'));
+  measure('root/overlay:0', 'root/overlay:1');
+  assert.deepEqual([size('root/overlay:0'), size('root/overlay:1')], [['90px', '35px'], ['120px', '35px']]);
+
+  render(line, overlay('root/overlay:1'), overlay('root/overlay:2', 40, 'Down'));
+  assert.deepEqual([size('root/overlay:1'), size('root/overlay:2')], [['90px', '35px'], ['120px', '35px']]);
+
+  render(line);
+  render(overlay('root/overlay:0'));
+  assert.deepEqual(size('root/overlay:0'), ['', '']);
 });
