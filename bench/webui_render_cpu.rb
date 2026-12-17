@@ -12,8 +12,8 @@
 #
 # Reports thread CPU per refresh of the unchanged page and of the page with one
 # new log line per refresh, the exceptions raised inside one refresh (each
-# refused union variant raises one), and FileService#resolve_url calls per
-# refresh (each is a File.realpath).
+# refused union variant raises one), and File.realpath calls per refresh
+# (resolving a served image source costs one).
 require 'tmpdir'
 require 'fileutils'
 require_relative '../lib/webui'
@@ -71,16 +71,16 @@ Dir.mktmpdir('webui-render-cpu') do |root|
     end
   end)
 
-  resolves = 0
-  counter = Module.new { define_method(:resolve_url) { |url| (resolves += 1) && super(url) } }
-  files.singleton_class.prepend(counter)
+  realpaths = 0
+  counter = Module.new { define_method(:realpath) { |*args| (realpaths += 1) && super(*args) } }
+  File.singleton_class.prepend(counter)
   3.times { runtime.refresh(page) }
 
   raised = 0
   trace = TracePoint.new(:raise) { raised += 1 }
-  resolves = 0
+  realpaths = 0
   trace.enable { runtime.refresh(page) }
-  resolves_per_refresh = resolves
+  realpaths_per_refresh = realpaths
 
   cpu = -> { Process.clock_gettime(Process::CLOCK_THREAD_CPUTIME_ID) }
   started = cpu.call
@@ -101,5 +101,5 @@ Dir.mktmpdir('webui-render-cpu') do |root|
   puts format('%.1f ms CPU per refresh (%d refreshes)', per_refresh * 1000, REFRESHES)
   puts format('%.1f ms CPU per refresh with one new log line (%d refreshes)', per_changed_refresh * 1000, REFRESHES)
   puts format('%d exceptions raised in one refresh', raised)
-  puts format('%d resolve_url calls per refresh', resolves_per_refresh)
+  puts format('%d File.realpath calls in one refresh', realpaths_per_refresh)
 end

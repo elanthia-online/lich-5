@@ -12,6 +12,12 @@ module Lich
         '.gif' => 'image/gif', '.webp' => 'image/webp', '.bmp' => 'image/bmp',
       }.freeze
       ALIAS_PATTERN = /\A[A-Za-z0-9_-]{1,128}\z/
+      URL_PATTERN = %r{\A/files/([A-Za-z0-9_-]{1,128})/(.+)\z}
+      # Seconds a URL accepted by #served_url? is trusted before its path is
+      # fully resolved again; see #served_url?.
+      SERVED_URL_TTL = 2.0
+      # Most URLs #served_url? remembers; all are forgotten when a new one would exceed it.
+      SERVED_URL_LIMIT = 4096
 
       # Resolves the explicit filesystem roots allowed for later image registration.
       # @param application_roots [Array<String>] application-approved directories
@@ -24,6 +30,10 @@ module Lich
         @routes = {}
         # Owners already revoked, by identity; weak so ended scripts are not retained.
         @revoked_owners = ObjectSpace::WeakMap.new
+        # Bumped by every route change; a URL remembered under an older generation is checked again.
+        @generation = 0
+        # url => [generation, unresolved path, monotonic expiry], for #served_url?
+        @served_urls = {}
         @mutex = Mutex.new
       end
 
@@ -60,6 +70,7 @@ module Lich
             raise Error.new('file alias is already registered to another owner', owner: owner_label(owner))
           end
           @routes[alias_string] = { root: root, owner: owner, owner_id: owner.object_id }
+          @generation += 1
         end
         "/files/#{alias_string}/"
       end
@@ -72,6 +83,7 @@ module Lich
           return false unless route && route[:owner].equal?(owner)
 
           @routes.delete(alias_name.to_s)
+          @generation += 1
           true
         end
       end
@@ -83,6 +95,7 @@ module Lich
         @mutex.synchronize do
           @revoked_owners[owner] = true
           @routes.delete_if { |_name, route| route[:owner].equal?(owner) }
+          @generation += 1
         end
       end
 
@@ -92,6 +105,64 @@ module Lich
       # @param encoded_relative_path [String] URL-encoded path beneath the alias root
       # @return [Array, nil] path, MIME type, and owner label; nil for an invalid/missing file
       def resolve(alias_name, encoded_relative_path)
+        locate(alias_name, encoded_relative_path)&.drop(1)
+      end
+
+      # Resolves a /files/ URL through the same bounded alias/path checks.
+      # @return [Array, nil] path, MIME type, and owner label, or nil
+      def resolve_url(url)
+        locate_url(url)&.drop(1)
+      end
+
+      # Whether a /files/ URL names a file this service serves, for a render's
+      # check of its image sources. A page shows the same images on every render
+      # and File.realpath is slow on some systems (about 0.5 ms on Windows), so an
+      # accepted URL is remembered. Until SERVED_URL_TTL passes, a remembered URL
+      # costs one File.file? on its unresolved path, which still notices the file,
+      # or a link to it, being removed. Any route change (register, unregister,
+      # revoke_owner, clear!) makes every remembered URL be resolved again, and a
+      # refusal is never remembered.
+      #
+      # What the TTL can miss is the path coming to resolve elsewhere while it
+      # still names a file, such as a symlink retargeted outside the root. A render
+      # can accept such a URL for up to SERVED_URL_TTL. The browser's request for
+      # it is still refused: the server authorizes every request with #resolve,
+      # which does not use this memo.
+      # @param url [String] served image URL from a component or layer
+      # @return [Boolean] whether the URL names a served file
+      def served_url?(url)
+        url = url.to_s
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        generation, entry = @mutex.synchronize { [@generation, @served_urls[url]] }
+        return true if entry && entry[0] == generation && entry[2] > now && File.file?(entry[1])
+
+        located = locate_url(url)
+        @mutex.synchronize do
+          if located
+            @served_urls.clear if @served_urls.size >= SERVED_URL_LIMIT && !@served_urls.key?(url)
+            @served_urls[url] = [generation, located.first, now + SERVED_URL_TTL].freeze
+          else
+            @served_urls.delete(url)
+          end
+        end
+        !located.nil?
+      end
+
+      # Revokes all image routes during host shutdown.
+      # @return [void]
+      def clear!
+        @mutex.synchronize do
+          @routes.clear
+          @generation += 1
+        end
+      end
+
+      private
+
+      # Resolves an image route as #resolve does, also returning the unresolved path.
+      # @return [Array, nil] unresolved path, real path, MIME type, and owner label, or nil
+      # @api private
+      def locate(alias_name, encoded_relative_path)
         route = @mutex.synchronize { @routes[alias_name.to_s]&.dup }
         return nil unless route
 
@@ -102,34 +173,24 @@ module Lich
         content_type = EXTENSIONS[File.extname(relative_path).downcase]
         return nil unless content_type
 
-        candidate = File.expand_path(relative_path, route[:root])
-        return nil unless within?(candidate, route[:root], allow_root: false)
+        lexical = File.expand_path(relative_path, route[:root])
+        return nil unless within?(lexical, route[:root], allow_root: false)
 
-        candidate = File.realpath(candidate)
+        candidate = File.realpath(lexical)
         return nil unless within?(candidate, route[:root], allow_root: false)
         return nil unless File.file?(candidate)
 
-        [candidate, content_type, owner_label(route[:owner])]
+        [lexical, candidate, content_type, owner_label(route[:owner])]
       rescue ArgumentError, Errno::ENOENT, Errno::EACCES
         nil
       end
 
-      # Resolves a /files/ URL through the same bounded alias/path checks.
-      # @return [Array, nil] path, MIME type, and owner label, or nil
-      def resolve_url(url)
-        match = url.to_s.match(%r{\A/files/([A-Za-z0-9_-]{1,128})/(.+)\z})
+      def locate_url(url)
+        match = url.to_s.match(URL_PATTERN)
         return nil unless match
 
-        resolve(match[1], match[2])
+        locate(match[1], match[2])
       end
-
-      # Revokes all image routes during host shutdown.
-      # @return [void]
-      def clear!
-        @mutex.synchronize { @routes.clear }
-      end
-
-      private
 
       def permitted_roots(script_root)
         roots = @application_roots + @user_allowlist
