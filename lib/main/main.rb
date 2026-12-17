@@ -1219,6 +1219,11 @@ reconnect_if_wanted = proc {
     # reconnect sleep/exec and process exit so neither is force-killed.
     Lich::Common::ShutdownWatchdog.disarm if defined?(Lich::Common::ShutdownWatchdog)
     flush_shutdown_trace.call
+    if Lich::Common::ShutdownCoordinator.current&.source == Lich::Common::UberSuitePlay::SHUTDOWN_SOURCE.to_s
+      shutdown_step.call('UberSuite failure notice') do
+        Lich.msgbox(message: Lich::Common::UberSuitePlay::FAILURE_NOTICE, icon: :error)
+      end
+    end
     shutdown_step.call('reconnect hook') { reconnect_if_wanted.call } # keep after closeout; may launch a replacement session
     clean_user_shutdown = Lich::Common::ShutdownCoordinator.orderly_user_exit? &&
                           Lich::Common::ShutdownCoordinator.orderly_shutdown_completed? &&

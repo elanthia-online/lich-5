@@ -17,15 +17,55 @@ module Lich
       # Launcher label for the choice.
       LABEL = 'Play in UberSuite (Lich Webui Frontend)'
       # Explains the choice beside its control.
-      TOOLTIP = "On: Play logs in without starting the entry's front end and opens ;#{SCRIPT} " \
-                "as the game window. Off: Play opens the front end shown on the entry."
+      TOOLTIP = "On: GemStone entries open ;#{SCRIPT} as the game window. " \
+                "Other entries and Play with the option off use the saved front end."
       # Frontend identity the headless session reports to scripts.
       FRONTEND = 'saga'
       HEADLESS_FLAG = '--without-frontend'
       IDENTITY_FLAG = "--#{FRONTEND}"
       START_PREFIX = '--start-scripts='
+      MANAGED_FLAG = '--ubersuite-launch'
+      SHUTDOWN_SOURCE = :ubersuite_launcher
+      FAILURE_NOTICE = 'UberSuite became unavailable, so Lich ended this game session. ' \
+                       'See the Lich debug log, or turn off Play in UberSuite and log in again.'
 
       class << self
+        # @param game_code [String] saved-entry game instance code
+        # @return [Boolean] whether the UberSuite script supports the entry
+        def supported_game?(game_code)
+          game_code.to_s.upcase.start_with?('GS')
+        end
+
+        # Whether the launcher made UberSuite responsible for the only game window.
+        # @param argv [Array<String>] this session's arguments
+        # @return [Boolean] whether core should supervise the frontend script
+        def managed_session?(argv)
+          argv.include?(MANAGED_FLAG) && argv.include?(HEADLESS_FLAG) &&
+            argv.none? { |arg| arg == '--pipe' || arg.match?(/\A--detachable-client(?:=|\z)/i) }
+        end
+
+        # Start and watch the sole frontend off the game parser thread so
+        # shutdown can still receive the server's reply.
+        # @return [Thread] frontend supervisor
+        def supervise
+          Thread.new do
+            begin
+              script = Script.start(SCRIPT) if Script.startable_as?(SCRIPT)
+              script ||= (Script.running + Script.hidden).find { |running| running.name.casecmp?(SCRIPT) }
+              script&.join
+            rescue ScriptError, StandardError => error
+              Lich.log("error: UberSuite frontend failed (#{error.class})")
+            ensure
+              unless ShutdownCoordinator.requested?
+                Lich.log("error: #{FAILURE_NOTICE}")
+                Lich::Main::UserExitDispatch.run_orderly_user_shutdown(
+                  source: SHUTDOWN_SOURCE, server_exit_command: "#{$cmd_prefix}quit"
+                )
+              end
+            end
+          end
+        end
+
         # Reports why a Play in UberSuite cannot start, before any credential is
         # read or any account is authenticated.
         # @param script_exists [#call] receives the script name, true when installed
@@ -56,6 +96,7 @@ module Lich
           out = argv.dup
           out << HEADLESS_FLAG unless out.include?(HEADLESS_FLAG)
           out << IDENTITY_FLAG unless out.include?(IDENTITY_FLAG)
+          out << MANAGED_FLAG unless out.include?(MANAGED_FLAG)
           at = out.index { |arg| arg.start_with?(START_PREFIX) }
           if at
             out[at] = START_PREFIX + start_scripts(out[at].delete_prefix(START_PREFIX)).join(',')
@@ -76,7 +117,7 @@ module Lich
         private
 
         def script_installed?(name)
-          defined?(Lich::Common::Script) ? Lich::Common::Script.exists?(name) == true : false
+          defined?(Lich::Common::Script) ? Lich::Common::Script.startable_as?(name) == true : false
         end
 
         def presentation_enabled?

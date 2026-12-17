@@ -162,6 +162,16 @@ RSpec.describe 'Lich::Common::Script.exists?' do
   end
 
   describe 'Script.startable_as?' do
+    it 'refuses Play in UberSuite when only its .lich file is installed' do
+      require_relative '../../../lib/common/ubersuite_play'
+      touch('custom', 'owner-repo', 'ubersuite_webui_frontend.lich')
+
+      expect(Lich::Common::UberSuitePlay.preflight(presentation_enabled: -> { true })).to include('not installed')
+
+      touch('custom', 'owner-repo', 'ubersuite_webui_frontend.lic')
+      expect(Lich::Common::UberSuitePlay.preflight(presentation_enabled: -> { true })).to be_nil
+    end
+
     it 'is true for a supported script in custom/<subdir>/' do
       touch('custom', 'owner-repo', 'moonwatch.lic')
       expect(script_class.startable_as?('moonwatch')).to be true

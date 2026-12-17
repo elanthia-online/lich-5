@@ -3,12 +3,13 @@
 require_relative '../../spec_helper'
 require 'common/ubersuite_play'
 require 'common/authentication/login_helpers'
+require 'main/user_exit_dispatch'
 
 RSpec.describe Lich::Common::UberSuitePlay do
   describe '.with_flags' do
     it 'adds the headless, Saga identity and startup-script flags' do
       expect(described_class.with_flags(['--gui'])).to eq(
-        ['--gui', '--without-frontend', '--saga', '--start-scripts=ubersuite_webui_frontend']
+        ['--gui', '--without-frontend', '--saga', '--ubersuite-launch', '--start-scripts=ubersuite_webui_frontend']
       )
     end
 
@@ -16,7 +17,7 @@ RSpec.describe Lich::Common::UberSuitePlay do
       argv = ['--start-scripts=go2, repository,,ubersuite_webui_frontend', '--saga']
 
       expect(described_class.with_flags(argv)).to eq(
-        ['--start-scripts=go2,repository,ubersuite_webui_frontend', '--saga', '--without-frontend']
+        ['--start-scripts=go2,repository,ubersuite_webui_frontend', '--saga', '--without-frontend', '--ubersuite-launch']
       )
       expect(described_class.with_flags(['--start-scripts=go2'])).to include('--start-scripts=go2,ubersuite_webui_frontend')
     end
@@ -77,11 +78,97 @@ RSpec.describe Lich::Common::UberSuitePlay do
     it 'reads the process presentation policy and the script resolver by default' do
       allow(Lich::WebUI).to receive(:presentation_enabled?).and_return(true) if defined?(Lich::WebUI)
       stub_const('Lich::WebUI', Module.new { def self.presentation_enabled? = true }) unless defined?(Lich::WebUI)
-      script = class_double('Lich::Common::Script', exists?: false)
+      script = class_double('Lich::Common::Script', startable_as?: false)
       stub_const('Lich::Common::Script', script)
 
       expect(described_class.preflight).to include('not installed')
-      expect(script).to have_received(:exists?).with('ubersuite_webui_frontend')
+      expect(script).to have_received(:startable_as?).with('ubersuite_webui_frontend')
+    end
+  end
+
+  describe '.managed_session?' do
+    it 'supervises only launcher-marked sessions with no other client' do
+      args = described_class.with_flags([])
+
+      expect(described_class.managed_session?(args)).to be true
+      expect(described_class.managed_session?(args - ['--ubersuite-launch'])).to be false
+      expect(described_class.managed_session?(args - ['--without-frontend'])).to be false
+      expect(described_class.managed_session?(args + ['--detachable-client=0'])).to be false
+      expect(described_class.managed_session?(args + ['--pipe'])).to be false
+    end
+  end
+
+  describe '.supervise' do
+    let(:script_class) { class_double('Lich::Common::Script') }
+    let(:coordinator) { Lich::Common::ShutdownCoordinator }
+    let(:dispatch) { Lich::Main::UserExitDispatch }
+
+    before do
+      stub_const('Lich::Common::Script', script_class)
+      allow(script_class).to receive(:startable_as?).with(described_class::SCRIPT).and_return(true)
+      allow(script_class).to receive(:running).and_return([])
+      allow(script_class).to receive(:hidden).and_return([])
+      allow(Lich).to receive(:log)
+      allow(coordinator).to receive(:requested?).and_return(false)
+      allow(dispatch).to receive(:run_orderly_user_shutdown)
+    end
+
+    it 'requests orderly logout when the frontend cannot be started' do
+      allow(script_class).to receive(:start).with(described_class::SCRIPT).and_return(nil)
+
+      described_class.supervise.value
+
+      expect(dispatch).to have_received(:run_orderly_user_shutdown)
+        .with(source: :ubersuite_launcher, server_exit_command: "#{$cmd_prefix}quit").once
+    end
+
+    it 'logs a load error and requests orderly logout' do
+      allow(script_class).to receive(:start).and_raise(LoadError, 'fixture missing')
+
+      described_class.supervise.value
+
+      expect(Lich).to have_received(:log).with('error: UberSuite frontend failed (LoadError)')
+      expect(dispatch).to have_received(:run_orderly_user_shutdown).once
+    end
+
+    it 'does not fall back to starting a different script if the frontend file disappears' do
+      allow(script_class).to receive(:startable_as?).with(described_class::SCRIPT).and_return(false)
+      expect(script_class).not_to receive(:start)
+
+      described_class.supervise.value
+
+      expect(dispatch).to have_received(:run_orderly_user_shutdown).once
+    end
+
+    it 'joins the exact frontend already started by autostart' do
+      script = instance_double('Lich::Common::Script', name: described_class::SCRIPT, join: nil)
+      allow(script_class).to receive(:start).with(described_class::SCRIPT).and_return(nil)
+      allow(script_class).to receive(:hidden).and_return([script])
+
+      described_class.supervise.value
+
+      expect(script).to have_received(:join).ordered
+      expect(dispatch).to have_received(:run_orderly_user_shutdown).ordered
+    end
+
+    it 'waits for the running frontend before recovering from an unexpected exit' do
+      script = instance_double('Lich::Common::Script', join: nil)
+      allow(script_class).to receive(:start).and_return(script)
+
+      described_class.supervise.value
+
+      expect(script).to have_received(:join).ordered
+      expect(dispatch).to have_received(:run_orderly_user_shutdown).ordered
+    end
+
+    it 'leaves a shutdown that the frontend already requested alone' do
+      script = instance_double('Lich::Common::Script', join: nil)
+      allow(script_class).to receive(:start).and_return(script)
+      allow(coordinator).to receive(:requested?).and_return(true)
+
+      described_class.supervise.value
+
+      expect(dispatch).not_to have_received(:run_orderly_user_shutdown)
     end
   end
 end

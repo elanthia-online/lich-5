@@ -66,6 +66,12 @@ RSpec.describe Lich::Common::SessionLauncher do
       expect(args).to eq(['/lich/lich.rbw', '--login', 'Tsetem', '--GST', '--stormfront'])
     end
 
+    it 'marks a launcher-started UberSuite session for frontend supervision' do
+      args = child_args(frontend: 'saga', without_frontend: true, start_scripts: ['ubersuite_webui_frontend'], ubersuite: true)
+
+      expect(Lich::Common::UberSuitePlay.managed_session?(args)).to be true
+    end
+
     it 'drops the launch-data custom command when the context names none' do
       args = described_class.send(:build_spawn_args, '/lich/lich.rbw', { 'CUSTOMLAUNCH' => '/path/to/custom' },
                                   { char_name: 'Tsetem', game_code: 'GST', frontend: 'saga', custom_launch: nil,

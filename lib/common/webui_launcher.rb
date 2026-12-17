@@ -1099,7 +1099,7 @@ module Lich
         return context unless ubersuite
 
         context.merge(frontend: UberSuitePlay::FRONTEND, custom_launch: nil, custom_launch_dir: nil,
-                      without_frontend: true, start_scripts: UberSuitePlay.start_scripts)
+                      without_frontend: true, start_scripts: UberSuitePlay.start_scripts, ubersuite: true)
       end
 
       # Chooses the browser for the launcher window. A path given to the constructor

@@ -79,7 +79,7 @@ module Lich
       # @return [String] literal frontend display label
       # @api private
       def display_play_frontend(entry, state)
-        state[:ubersuite_play] ? 'UberSuite' : display_frontend(entry)
+        state[:ubersuite_play] && UberSuitePlay.supported_game?(entry.game_code) ? 'UberSuite' : display_frontend(entry)
       end
 
       # Builds keyed Play/Remove/Favorite rows in the captured saved-entry layout.

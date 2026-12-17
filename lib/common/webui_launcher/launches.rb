@@ -90,6 +90,7 @@ module Lich
         entry = @mutex.synchronize { @entries.find { |candidate| candidate.key == entry_key } }
         raise KeyError, 'saved entry no longer exists' unless entry
 
+        ubersuite &&= UberSuitePlay.supported_game?(entry.game_code)
         if ubersuite
           if (reason = UberSuitePlay.preflight)
             failure_notice = reason

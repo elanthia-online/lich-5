@@ -7,6 +7,7 @@ require_relative 'common/room_block'
 require_relative 'common/markup'
 require_relative 'common/room_description_filter'
 require_relative 'common/client_capabilities'
+require_relative 'common/ubersuite_play'
 
 # Modernized version of games.rb with separated DR and GS functionality
 # Original module carve out from lich.rbw
@@ -1095,13 +1096,18 @@ module Lich
         end
 
         def start_cli_scripts
+          ubersuite = Lich::Common::UberSuitePlay
+          managed = ubersuite.managed_session?(ARGV)
           if (arg = ARGV.find { |a| a =~ /^\-\-start\-scripts=/ })
             arg.sub('--start-scripts=', '').split(',').each do |script_name|
+              next if managed && script_name.strip.casecmp?(ubersuite::SCRIPT)
+
               Script.start(script_name)
             end
           end
           @cli_scripts = true
           Lich.log("info: logged in as #{XMLData.game}:#{XMLData.name}")
+          ubersuite.supervise if managed
         end
 
         def process_xml_data(server_string)

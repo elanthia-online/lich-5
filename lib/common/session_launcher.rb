@@ -2,6 +2,7 @@
 
 require_relative 'authentication/login_helpers'
 require_relative 'ruby_executable'
+require_relative 'ubersuite_play'
 
 module Lich
   module Common
@@ -30,7 +31,8 @@ module Lich
         # @param launch_context [Hash, nil] Optional context keys:
         #   :char_name, :game_code, :frontend, :custom_launch, :dark_mode,
         #   :without_frontend (true starts the session with no frontend),
-        #   :start_scripts (script names passed as --start-scripts)
+        #   :start_scripts (script names passed as --start-scripts),
+        #   :ubersuite (true supervises the sole UberSuite frontend)
         #   and optional directory overrides (:home_dir, :data_dir, :script_dir,
         #   :temp_dir, :map_dir, :log_dir, :backup_dir, :lib_dir,
         #   :active_session_dir).
@@ -119,6 +121,7 @@ module Lich
           args << '--without-frontend' if context[:without_frontend] == true
           start_scripts = Array(context[:start_scripts]).map(&:to_s).map(&:strip).reject(&:empty?)
           args << "--start-scripts=#{start_scripts.join(',')}" unless start_scripts.empty?
+          args << UberSuitePlay::MANAGED_FLAG if context[:ubersuite] == true
           args.concat(optional_spawn_flags(context))
           # A launcher started with --bypass-gemcheck starts its sessions the
           # same way. (LICH_BYPASS_GEMCHECK reaches them through the environment.)

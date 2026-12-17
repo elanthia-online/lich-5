@@ -932,7 +932,7 @@ RSpec.describe Lich::Common::WebUILauncher, 'actual-core workflows' do
       expect(origin).to eq(:saved_entry)
       expect(launch).to include('FRONTEND=saga', 'GAME=SAGA')
       expect(launch.grep(/\ACUSTOMLAUNCH/)).to be_empty
-      expect(argv).to eq(['--start-scripts=go2,ubersuite_webui_frontend', '--without-frontend', '--saga'])
+      expect(argv).to eq(['--start-scripts=go2,ubersuite_webui_frontend', '--without-frontend', '--saga', '--ubersuite-launch'])
       expect(catalog.calls.map(&:first)).not_to include(:update_character, :remove_entry)
       expect(launcher.lifecycle).to eq(:closed)
     end
@@ -947,6 +947,21 @@ RSpec.describe Lich::Common::WebUILauncher, 'actual-core workflows' do
       expect(authenticator.calls.length).to eq(1)
       expect(launches.last.last).to include('FRONTEND=saga')
       expect(argv).to include('--without-frontend')
+    end
+
+    it 'keeps DragonRealms on its saved front end even when UberSuite is selected' do
+      catalog.entries_value = [entry.with(game_code: 'DR', game_name: 'DragonRealms', frontend: 'stormfront')]
+      choose_ubersuite
+      tree = launcher.send(:build_page).render.tree
+      play = tree.each.find { |node| node.cid.end_with?('button:play-entry-0') }
+      expect(play.props[:label]).to include('Wrayth')
+      expect(play.props[:label]).not_to include('UberSuite')
+
+      launcher.saved_launch(event, entry.key)
+
+      expect(Lich::Common::UberSuitePlay).not_to have_received(:preflight)
+      expect(launches.last.last).to include('FRONTEND=stormfront')
+      expect(argv).to eq(['--start-scripts=go2'])
     end
 
     it 'refuses before unlocking or authenticating when the preflight fails, and leaves the arguments alone' do
@@ -994,7 +1009,7 @@ RSpec.describe Lich::Common::WebUILauncher, 'actual-core workflows' do
         array_including('FRONTEND=saga'),
         launch_context: hash_including(char_name: 'Aldor', game_code: 'GS3', frontend: 'saga', custom_launch: nil,
                                        custom_launch_dir: nil, without_frontend: true,
-                                       start_scripts: ['ubersuite_webui_frontend'], data_dir: '/fixture')
+                                       start_scripts: ['ubersuite_webui_frontend'], ubersuite: true, data_dir: '/fixture')
       )
       expect(argv).to eq(['--start-scripts=go2'])
       expect(persistent.lifecycle).not_to eq(:closed)

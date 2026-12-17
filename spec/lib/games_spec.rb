@@ -66,6 +66,39 @@ RSpec.describe Lich::GameBase do
       allow(XMLData).to receive(:text)
     end
 
+    describe '.start_cli_scripts' do
+      let(:ubersuite) { Lich::Common::UberSuitePlay }
+      let(:script_class) { class_double('Script', start: nil) }
+
+      before do
+        stub_const('Script', script_class)
+        allow(ubersuite).to receive(:supervise)
+      end
+
+      after do
+        described_class.instance_variable_set(:@cli_scripts, false)
+      end
+
+      it 'starts ordinary scripts and hands the launcher-owned frontend to the supervisor once' do
+        stub_const('ARGV', ubersuite.with_flags(['--start-scripts=go2,ubersuite_webui_frontend']))
+
+        described_class.start_cli_scripts
+
+        expect(script_class).to have_received(:start).with('go2').once
+        expect(script_class).not_to have_received(:start).with(ubersuite::SCRIPT)
+        expect(ubersuite).to have_received(:supervise).once
+      end
+
+      it 'leaves a manual command-line launch on the ordinary startup path' do
+        stub_const('ARGV', ubersuite.with_flags([]) - [ubersuite::MANAGED_FLAG])
+
+        described_class.start_cli_scripts
+
+        expect(script_class).to have_received(:start).with(ubersuite::SCRIPT).once
+        expect(ubersuite).not_to have_received(:supervise)
+      end
+    end
+
     it 'maps stream desync errors to shutdown reason' do
       error = Lich::GameBase::GameStreamDesyncError.new('Missing end tag')
 
