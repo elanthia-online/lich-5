@@ -223,6 +223,28 @@ RSpec.describe Lich::WebUI::Validator, 'component memo' do
     found
   end
 
+  # A cell map keeps its authored keys as strings, in order, so two Hashes that
+  # are == can validate differently.
+  {
+    'the same keys in another order'             => [{ 'a' => '1', 'b' => '2' }, { 'b' => '2', 'a' => '1' }],
+    'a symbol and a string naming one column'    => [{ :a => 'one', 'a' => 'two' }, { 'a' => 'two', :a => 'one' }],
+    'a key in another encoding'                  => [{ 'a' => '1' }, { 'a'.encode('US-ASCII') => '1' }],
+    'a symbol key where a string was remembered' => [{ 'a' => '1' }, { a: '1' }],
+  }.each do |title, (first, second)|
+    it "checks a cell map again for #{title}" do
+      table = lambda do |cells|
+        { columns: [{ key: 'a', label: 'A' }, { key: 'b', label: 'B' }], rows: [{ key: 'row', cells: cells }] }
+      end
+      checks = counting(validator)
+      validate(:table, table.call(first), id: 'root/table:t')
+      again = validate(:table, table.call(second), id: 'root/table:t')
+
+      expect(checks.call).to eq(2)
+      expect(deep_snapshot(again)).to eq(deep_snapshot(fresh(:table, table.call(second), id: 'root/table:t')))
+      expect(again[:rows].first[:cells].to_a).to eq(fresh(:table, table.call(second))[:rows].first[:cells].to_a)
+    end
+  end
+
   it 'shares results only because every contract default is immutable' do
     found = Lich::WebUI::Contract::TYPES.flat_map do |type|
       defaults({ kind: :record, fields: Lich::WebUI::Contract.schema(type).fetch(:properties) })
