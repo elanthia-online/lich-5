@@ -126,7 +126,7 @@ module Lich
             owner: owner, page_id: id, title: title, root_props: root_props, validator: @validator
           )
           builder.instance_exec(builder, &@render_block)
-          tree = apply_shared_values(builder.build, shared_values)
+          tree = apply_shared_values(builder, shared_values)
           if tree.each.count > Contract::BOUNDS[:components]
             raise SchemaViolationError.new(
               "page exceeds #{Contract::BOUNDS[:components]} components",
@@ -262,19 +262,18 @@ module Lich
         @mutex.synchronize { @runtime } || raise(Error.new('page is not bound to a runtime', owner: owner_label, page_id: id))
       end
 
-      def apply_shared_values(component, shared_values)
+      def apply_shared_values(builder, shared_values)
         overrides = shared_values.each_with_object({}) do |((cid, property), value), result|
           (result[cid] ||= {})[property] = value
         end
-        apply_component_values(component, overrides)
+        apply_component_values(builder.build, overrides, builder)
       end
 
-      # TreeBuilder validated every component's props while building the tree, and
-      # they are frozen, so only a component with shared-value overrides is checked again.
-      def apply_component_values(component, overrides)
-        validated = if overrides.key?(component.cid)
+      # Validate replacements after tree checks and shared overrides, in tree order.
+      def apply_component_values(component, overrides, builder)
+        validated = if overrides.key?(component.cid) || !builder.validated_props?(component)
                       @validator.validate_component!(
-                        component.type, component.props.merge(overrides.fetch(component.cid)),
+                        component.type, component.props.merge(overrides.fetch(component.cid, {})),
                         owner: owner_label, page_id: id, cid: component.cid
                       )
                     else
@@ -282,7 +281,7 @@ module Lich
                     end
         Component.new(
           type: component.type, cid: component.cid, props: validated,
-          children: component.children.map { |child| apply_component_values(child, overrides) },
+          children: component.children.map { |child| apply_component_values(child, overrides, builder) },
           slot: component.slot, placement: component.placement
         )
       end

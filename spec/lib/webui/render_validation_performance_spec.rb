@@ -22,14 +22,14 @@ RSpec.describe 'WebUI render validation fast paths' do
     Class.new(Lich::WebUI::Page) do
       private
 
-      def apply_component_values(component, overrides)
+      def apply_component_values(component, overrides, builder)
         props = component.props.merge(overrides.fetch(component.cid, {}))
         validated = @validator.validate_component!(
           component.type, props, owner: owner_label, page_id: id, cid: component.cid
         )
         Lich::WebUI::Component.new(
           type: component.type, cid: component.cid, props: validated,
-          children: component.children.map { |child| apply_component_values(child, overrides) },
+          children: component.children.map { |child| apply_component_values(child, overrides, builder) },
           slot: component.slot, placement: component.placement
         )
       end
@@ -248,6 +248,54 @@ RSpec.describe 'WebUI render validation fast paths' do
       components = page.render.tree.each.count
 
       expect(validator).to have_received(:validate_component!).exactly(components).times
+    end
+
+    describe 'replaced draft props' do
+      def render_draft(&block)
+        Lich::WebUI::Page.new(owner: Object.new, id: 'draft', title: 'Draft', &block).render
+      end
+
+      it 'rejects a replacement with the wrong content type' do
+        expect { render_draft { text(content: 'x').props = { content: 123 } } }
+          .to raise_error(Lich::WebUI::SchemaViolationError, /must be a String/) { |error| expect(error.field).to eq('content') }
+      end
+
+      it 'rejects an unknown property merged into validated props' do
+        expect do
+          render_draft do
+            draft = text(content: 'x')
+            draft.props = draft.props.merge(onclick: 'x')
+          end
+        end.to raise_error(Lich::WebUI::UnknownPropertyError, /unknown property :onclick/) { |error| expect(error.field).to eq(:onclick) }
+      end
+
+      it 'normalizes string keys and restores defaults' do
+        render = render_draft { text(content: 'x').props = { 'content' => 'y' } }
+        expect(render.tree.children.first.props).to eq(render_draft { text(content: 'y') }.tree.children.first.props)
+      end
+
+      it 'rejects disabling password sensitivity' do
+        expect do
+          render_draft do
+            draft = password_input
+            draft.props = draft.props.merge(sensitive: false)
+          end
+        end.to raise_error(Lich::WebUI::SchemaViolationError, /sensitive must be true/) { |error| expect(error.field).to eq(:sensitive) }
+      end
+
+      it 'rejects props validated for another component type' do
+        expect { render_draft { text(content: 'x').props = button(label: 'Act').props } }
+          .to raise_error(Lich::WebUI::UnknownPropertyError, /unknown property :label/)
+      end
+
+      it 'reports focus errors before replacement errors' do
+        expect do
+          render_draft do
+            text(content: 'x').props = { content: 123 }
+            focus('missing')
+          end
+        end.to raise_error(Lich::WebUI::SchemaViolationError, /focus target is unknown/)
+      end
     end
 
     it 'accepts its own output unchanged for every contract component that validates from samples' do
