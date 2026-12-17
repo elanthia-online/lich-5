@@ -329,9 +329,9 @@ RSpec.describe 'WebUI render validation fast paths' do
           @served = ['/files/spec/a.png', '/files/spec/b.png']
         end
 
-        def resolve_url(url)
+        def served_url?(url)
           @calls[url] += 1
-          @served.include?(url) ? ['/root/a.png', 'image/png', 'spec'] : nil
+          @served.include?(url)
         end
       end.new
     end
