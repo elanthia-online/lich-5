@@ -77,3 +77,37 @@ test('a positioned overlay still shrinks when a child is sized as a percentage o
   }
   await expect.poll(height).toBeLessThan(100);
 });
+
+// Dropping the remembered size for the measure shrinks whatever scrolls around
+// the overlay, and the browser then moves it to its top. Both the user's place in
+// a scroll box and the window's own must survive the measure.
+test('what scrolls around a clipping positioned overlay keeps its place through renders', async ({ page }) => {
+  const layers = generation => ({ type: 'page', cid: 'root', props: { title: `Render ${generation}` }, children: [
+    { type: 'scroll', cid: 'box', props: { height: 100, width: 100 }, children: [
+      { type: 'overlay', cid: 'placed', props: { positioned: true, clip_children: true }, children: [
+        { type: 'button', cid: 'far', placement: { x: 400, y: 600 }, props: { label: 'Far' } }
+      ] }
+    ] },
+    { type: 'overlay', cid: 'tall', props: { positioned: true, clip_children: true }, children: [
+      { type: 'button', cid: 'deep', placement: { x: 0, y: 3000 }, props: { label: 'Deep' } }
+    ] }
+  ] });
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'board' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'board')).toBe(true);
+  const place = () => page.locator('.webui-scroll').evaluate(box => [box.scrollTop, box.scrollLeft, window.scrollY]);
+  const frames = () => page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+
+  wire.receive({ type: 'render', page: 'board', generation: 1, tree: layers(1) });
+  await expect.poll(() => page.locator('[data-cid="placed"]').evaluate(overlay => parseFloat(overlay.style.minHeight) || 0)).toBeGreaterThan(600);
+  await page.locator('.webui-scroll').evaluate(box => { box.scrollTop = 200; box.scrollLeft = 150; window.scrollTo(0, 900); });
+  // The page learns the box's place from its scroll event, a frame later.
+  await frames();
+  expect(await place()).toEqual([200, 150, 900]);
+  for (let generation = 2; generation < 5; generation += 1) {
+    wire.receive({ type: 'render', page: 'board', generation, tree: layers(generation) });
+    await expect(page.locator('h1')).toHaveText(`Render ${generation}`);
+    await frames();
+    expect(await place()).toEqual([200, 150, 900]);
+  }
+});
