@@ -35,6 +35,6 @@ RSpec.describe 'bounded native typography' do
     expect(validator.validate_component!(:text_input, { value: '', font_size: 12 }, **context)).to include(font_size: 12)
     expect { validator.validate_component!(:text_input, { value: '', foreground: color }, **context) }
       .to raise_error(Lich::WebUI::UnknownPropertyError)
-    expect(Lich::WebUI::Contract::TYPES.size).to eq(30)
+    expect(Lich::WebUI::Contract::TYPES.size).to eq(31)
   end
 end
