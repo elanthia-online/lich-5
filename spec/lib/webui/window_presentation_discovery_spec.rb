@@ -24,7 +24,7 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
                                      sleeper: ->(*) { clock[0] += 1 }, clock: -> { clock[0] })
     controller.start(42)
 
-    expected = 'warning: WebUI window presentation unavailable (always_on_top, opacity, hidden): ' \
+    expected = 'warning: WebUI window presentation unavailable (always_on_top, borderless, opacity, hidden): ' \
                'no single owned browser window was found within 15 seconds; the window remains usable without them'
     expect(logs).to eq([expected])
     render = Struct.new(:generation, :tree, :facilities).new(

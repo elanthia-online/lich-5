@@ -836,6 +836,13 @@ RSpec.describe Lich::WebUI::Runtime do
     expect(runtime.presentation_support).to include(always_on_top: true, opacity: true, borderless: false)
   end
 
+  it 'reports Windows borderless support when the browser window can be clipped' do
+    allow(Lich::WebUI::NativeHost).to receive(:platform).and_return(nil)
+    allow(Lich::WebUI::WindowPresentation).to receive(:support)
+      .and_return(always_on_top: true, borderless: true, opacity: true, hidden: true)
+    expect(runtime.presentation_support).to include(always_on_top: true, borderless: true, hidden: true)
+  end
+
   it 'refuses stale and fabricated component events without invoking callbacks', security_id: 'sec-component-id' do
     callbacks = Queue.new
     page = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'actions', title: 'Actions') do

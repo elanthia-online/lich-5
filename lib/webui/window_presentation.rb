@@ -16,7 +16,14 @@ module Lich
       SWP_FLAGS = 0x0001 | 0x0002 | 0x0010 # NOSIZE, NOMOVE, NOACTIVATE
       GWL_EXSTYLE = -20
       WS_EX_LAYERED = 0x00080000
-      SUPPORT = { always_on_top: true, opacity: true, hidden: true }.freeze
+      # Borderless clips the window to the page: Chrome paints its title bar
+      # inside the window, so a style change alone leaves it on screen.
+      CONTENT_CLASS = 'Chrome_RenderWidgetHostHWND'
+      PER_MONITOR_AWARE_V2 = -4
+      REGION_LIMIT = 0x7FFF
+      DWMWA_CORNER = 33
+      DWMWA_BORDER = 34
+      SUPPORT = { always_on_top: true, borderless: true, opacity: true, hidden: true }.freeze
       DISCOVERY_TIMEOUT = 15.0
       ABI = Fiddle::Function.const_defined?(:STDCALL) ? Fiddle::Function::STDCALL : Fiddle::Function::DEFAULT
 
@@ -52,7 +59,34 @@ module Lich
 
         # Advertises native capabilities only when their system bindings loaded.
         # @return [Hash{Symbol => Boolean}] supported real-window properties
-        def support = available? ? SUPPORT : {}
+        def support
+          return {} unless available?
+
+          frame_bindings ? SUPPORT : SUPPORT.except(:borderless)
+        end
+
+        # Loads the region and DWM calls borderless needs, apart from the core
+        # bindings so an older Windows keeps the other presentation features.
+        # @return [Module, nil] user32/gdi32/dwmapi bindings, absent when unavailable
+        def frame_bindings
+          return unless available?
+          return @frame_bindings if defined?(@frame_bindings)
+
+          @frame_bindings = Module.new do
+            extend Fiddle::Importer
+            dlload 'user32.dll', 'gdi32.dll', 'dwmapi.dll'
+            convention = ABI == Fiddle::Function::DEFAULT ? :cdecl : :stdcall
+            [
+              'int EnumChildWindows(void*, void*, void*)', 'int GetWindowRect(void*, void*)',
+              'void* SetThreadDpiAwarenessContext(void*)', 'void* CreateRectRgn(int, int, int, int)',
+              'int SetWindowRgn(void*, void*, int)', 'int DeleteObject(void*)',
+              'long DwmSetWindowAttribute(void*, unsigned long, void*, unsigned long)',
+            ].each { |signature| extern(signature, convention) }
+          end
+        rescue Fiddle::DLError => error
+          warn_failure(error)
+          @frame_bindings = nil
+        end
 
         # Reports the error class without exposing page contents or launch credentials.
         # @param error [Exception] failure; do not log window contents or URLs
@@ -78,15 +112,17 @@ module Lich
       class Controller
         # Prepares a controller that remains inactive until an owned PID arrives.
         # @param win32 [Module] native bindings or a test implementation
+        # @param frame [Module, nil] region and DWM bindings for borderless; nil disables it
         # @param thread_factory [#call] host-owned discovery worker factory
         # @param sleeper [#call] delay between discovery attempts
         # @param clock [#call] monotonic time source
-        def initialize(win32: WindowPresentation.bindings, thread_factory: HostThread.method(:start),
+        def initialize(win32: WindowPresentation.bindings, frame: WindowPresentation.frame_bindings,
+                       thread_factory: HostThread.method(:start),
                        sleeper: Kernel.method(:sleep), clock: -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) })
-          @win32, @thread_factory, @sleeper, @clock = win32, thread_factory, sleeper, clock
+          @win32, @frame, @thread_factory, @sleeper, @clock = win32, frame, thread_factory, sleeper, clock
           @mutex = Mutex.new
           @closed = false
-          @desired = { always_on_top: false, opacity: 1.0, hidden: false }
+          @desired = { always_on_top: false, borderless: false, opacity: 1.0, hidden: false }
           @generation = 0
         end
 
@@ -104,7 +140,10 @@ module Lich
                 break true if @closed
 
                 @hwnd = finder.call
-                apply if @hwnd
+                if @hwnd
+                  apply
+                  clip
+                end
                 !!@hwnd
               end
               break if finished
@@ -133,9 +172,13 @@ module Lich
 
             @generation = render.generation
             props = (render.tree.props[:presentation] || {}).merge(render.facilities[:presentation] || {})
-            @desired = { always_on_top: props.fetch(:always_on_top, false), opacity: props.fetch(:opacity, 1.0),
+            @desired = { always_on_top: props.fetch(:always_on_top, false), borderless: props.fetch(:borderless, false),
+                         opacity: props.fetch(:opacity, 1.0),
                          hidden: props.fetch(:hidden, false) }
-            apply if @hwnd
+            if @hwnd
+              apply
+              clip
+            end
           end
         rescue StandardError => error
           WindowPresentation.warn_failure(error)
@@ -216,6 +259,85 @@ module Lich
             @win32.ShowWindow(@hwnd, @desired[:hidden] ? 0 : 4) # SW_HIDE / SW_SHOWNOACTIVATE
           end
           @applied = @desired
+        end
+
+        # Hides or restores the title bar by clipping the window to the page.
+        # Rechecked on each render, since the bar's height follows the monitor
+        # DPI. The sizing border stays on the sides and bottom. The page moves
+        # the window itself (app.js). The controller mutex must be held.
+        # @api private
+        # @return [void]
+        def clip
+          return unless @frame
+
+          top = @desired[:borderless] ? content_top : nil
+          return if top == @clipped || (@desired[:borderless] && top.nil?)
+          return unless owned?(@hwnd, @pid, visible: false)
+
+          if top
+            region = @frame.CreateRectRgn(0, top, REGION_LIMIT, REGION_LIMIT)
+            # The system owns a region once it is set; free it only on failure.
+            if @frame.SetWindowRgn(@hwnd, region, 1).zero?
+              @frame.DeleteObject(region)
+              check(0)
+            end
+          else
+            check(@frame.SetWindowRgn(@hwnd, Fiddle::Pointer.new(0), 1))
+          end
+          # Windows 11 draws a rounded outline around the whole window; hide it
+          # while clipped. Earlier Windows rejects these attributes harmlessly.
+          dwm(DWMWA_BORDER, top ? 0xFFFF_FFFE : 0xFFFF_FFFF) # DWMWA_COLOR_NONE / DEFAULT
+          dwm(DWMWA_CORNER, top ? 1 : 0) # DWMWCP_DONOTROUND / DEFAULT
+          @clipped = top
+        end
+
+        # Measures, in physical pixels, from the window's top edge to the page.
+        # @api private
+        # @return [Integer, nil] the title bar's height, nil until the page exists
+        def content_top
+          previous = @frame.SetThreadDpiAwarenessContext(Fiddle::Pointer.new(PER_MONITOR_AWARE_V2))
+          outer = rect(@hwnd)
+          tops = []
+          # Nothing may raise inside the native callback: a child that closes
+          # mid-scan is skipped, and more or fewer than one page child is refused.
+          callback = Fiddle::Closure::BlockCaller.new(Fiddle::TYPE_INT, [Fiddle::TYPE_VOIDP, Fiddle::TYPE_VOIDP], ABI) do |child, _|
+            if class_name(child) == CONTENT_CLASS
+              buffer = [0, 0, 0, 0].pack('l4')
+              tops << (@frame.GetWindowRect(child, buffer).zero? ? nil : buffer.unpack('l4')[1])
+            end
+            1
+          rescue StandardError
+            tops << nil
+            1
+          end
+          @frame.EnumChildWindows(@hwnd, callback, Fiddle::Pointer.new(0))
+          top = tops.one? && tops.first ? tops.first - outer[1] : nil
+          top if top&.between?(1, 200)
+        ensure
+          @frame.SetThreadDpiAwarenessContext(previous) if previous && !previous.to_i.zero?
+        end
+
+        # @api private
+        # @return [Array<Integer>] left, top, right, bottom in screen pixels
+        def rect(hwnd)
+          buffer = [0, 0, 0, 0].pack('l4')
+          check(@frame.GetWindowRect(hwnd, buffer))
+          buffer.unpack('l4')
+        end
+
+        # @api private
+        # @return [String] the window's class name
+        def class_name(hwnd)
+          Fiddle::Pointer.malloc(512, Fiddle::RUBY_FREE) do |buffer|
+            length = @win32.GetClassNameW(hwnd, buffer, 255)
+            length.positive? ? buffer[0, length * 2].force_encoding('UTF-16LE').encode('UTF-8') : ''
+          end
+        end
+
+        # @api private
+        # @return [void]
+        def dwm(attribute, value)
+          @frame.DwmSetWindowAttribute(@hwnd, attribute, [value].pack('L'), 4)
         end
 
         # Converts a failed Win32 BOOL into a diagnostic instead of reporting success.

@@ -39,7 +39,7 @@ module Lich
 
       # Identifies native operations that replace renderer-side presentation.
       # @return [Hash] OS-handled properties the renderer must not apply again
-      def presentation_support = @presentation ? WindowPresentation::SUPPORT : {}
+      def presentation_support = @presentation ? WindowPresentation.support : {}
 
       # Opens unless already closed, settling any close requested during spawn
       # only after the opener has returned and installed its process monitor.

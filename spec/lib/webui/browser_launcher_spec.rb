@@ -231,6 +231,8 @@ RSpec.describe Lich::WebUI::BrowserLauncher do
     expect(calls.first.first).to eq('C:/Edge/msedge.exe')
     expect(calls.first).to include(a_string_starting_with('--user-data-dir='))
     expect(calls.first.last).to start_with('--app=file:///')
+    # A borderless window is clipped with a window region, which DirectComposition output ignores.
+    expect(calls.first).to include('--disable-direct-composition')
   end
 
   it 'reports failure without exposing or executing the URL through a shell' do

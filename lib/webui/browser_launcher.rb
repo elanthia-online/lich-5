@@ -155,7 +155,11 @@ module Lich
         end
 
         profile_arguments = if profile_dir
-                              ["--user-data-dir=#{profile_dir}", '--no-first-run', '--no-default-browser-check']
+                              owned = ["--user-data-dir=#{profile_dir}", '--no-first-run', '--no-default-browser-check']
+                              # A borderless window is clipped with a window region, which
+                              # Chrome's DirectComposition output would otherwise ignore.
+                              owned << '--disable-direct-composition' if windows?(platform)
+                              owned
                             else
                               []
                             end
