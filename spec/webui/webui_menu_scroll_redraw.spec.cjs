@@ -52,7 +52,14 @@ const stopSampling = page => page.evaluate(() => {
   window.menuSamples = null;
   return samples;
 });
-const scrollTop = (page, selector) => page.locator(selector).evaluate(list => list.scrollTop);
+// Each list is found and read in one step. A locator finds its element and
+// reads it in two round trips; a redraw between them leaves it reading the
+// replaced list, which is no longer in the page and so reads 0.
+const scrollTop = (page, selector) => page.evaluate(selector => document.querySelector(selector).scrollTop, selector);
+const scrollRange = (page, selector) => page.evaluate(selector => {
+  const list = document.querySelector(selector);
+  return list.scrollHeight - list.clientHeight;
+}, selector);
 
 /** Turns the wheel over the centre of a list, one notch every 120 ms. */
 async function notches(page, selector, count, deltaY) {
@@ -71,8 +78,7 @@ async function notches(page, selector, count, deltaY) {
 test('a held-open menu glides down through redraws, keeps its place and comes back up', async ({ page }) => {
   const menus = await openMenus(page);
   try {
-    const list = page.locator(MENU);
-    expect(await list.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(600);
+    expect(await scrollRange(page, MENU)).toBeGreaterThan(600);
     const before = menus.renders();
     await startSampling(page, MENU);
     await notches(page, MENU, 5, 100);
@@ -102,9 +108,8 @@ test('a submenu list keeps its place through redraws', async ({ page }) => {
     // The menu is rebuilt every 100 ms, so a pointer click waits for a trigger
     // that holds still (WebKit never sees one); click the current trigger.
     await page.evaluate(() => document.querySelector('[data-cid="more"] > .submenu-trigger').click());
-    const panel = page.locator(SUBMENU);
-    await expect(panel).toBeVisible();
-    expect(await panel.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(400);
+    await expect(page.locator(SUBMENU)).toBeVisible();
+    expect(await scrollRange(page, SUBMENU)).toBeGreaterThan(400);
     await notches(page, SUBMENU, 4, 100);
     await expect.poll(() => scrollTop(page, SUBMENU)).toBeGreaterThanOrEqual(300);
     await page.waitForTimeout(300);
