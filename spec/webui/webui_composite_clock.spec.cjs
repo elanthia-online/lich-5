@@ -11,18 +11,21 @@ const render = (generation, start, end) => ({ type: 'render', page: 'gauge', gen
     ] } }
   ] } });
 
-/** Samples the sweep value and Date.now() on each animation frame for `ms`. */
-function sample(page, ms) {
-  return page.evaluate(duration => new Promise(done => {
+/**
+ * Samples the sweep value on `count` animation frames, with the time each frame
+ * shows. Counted in frames, not milliseconds: a busy CI machine may take seconds
+ * to draw the first one.
+ */
+function sample(page, count) {
+  return page.evaluate(frames => new Promise(done => {
     const out = [];
-    const until = performance.now() + duration;
     const step = () => {
       const sweep = document.querySelector('.composite-sweep');
-      out.push({ now: Date.now(), value: Number(getComputedStyle(sweep).getPropertyValue('--lich-sweep')) });
-      if (performance.now() < until) requestAnimationFrame(step); else done(out);
+      out.push({ now: performance.timeOrigin + document.timeline.currentTime, value: Number(getComputedStyle(sweep).getPropertyValue('--lich-sweep')) });
+      if (out.length < frames) requestAnimationFrame(step); else done(out);
     };
     requestAnimationFrame(step);
-  }), ms);
+  }), count);
 }
 
 test('a sweep layer empties by the clock and keeps its place across a redraw', async ({ page }) => {
@@ -30,19 +33,21 @@ test('a sweep layer empties by the clock and keeps its place across a redraw', a
   wire.receive({ type: 'hello', pages: [{ address: 'gauge' }] });
   await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'gauge')).toBe(true);
   const start = await page.evaluate(() => Date.now());
-  const end = start + 4000;
+  const span = 20_000;
+  const end = start + span;
   wire.receive(render(1, start, end));
   await expect(page.locator('h1')).toHaveText('Render 1');
-  const before = await sample(page, 600);
+  const before = await sample(page, 20);
   wire.receive(render(2, start, end));
   await expect(page.locator('h1')).toHaveText('Render 2');
-  const after = await sample(page, 600);
+  const after = await sample(page, 20);
   const samples = [...before, ...after];
 
-  expect(before.length).toBeGreaterThan(10);
   const backward = samples.slice(1).filter((entry, index) => entry.value > samples[index].value + 1e-6);
   expect(backward).toEqual([]);
   expect(samples.at(-1).value).toBeLessThan(samples[0].value);
-  // The value tracks 1 - elapsed / span; allow a couple of frames of slack.
-  for (const { now, value } of samples) expect(Math.abs(value - (1 - (now - start) / 4000))).toBeLessThan(0.05);
+  // The value tracks 1 - elapsed / span, to within 200 ms.
+  for (const { now, value } of samples) {
+    expect(Math.abs(value - Math.max(0, 1 - (now - start) / span))).toBeLessThan(200 / span);
+  }
 });

@@ -119,7 +119,8 @@ RSpec.describe Lich::WebUI::Validator do
     end
 
     it 'refuses negative, non-integer, incomplete and unknown clock values' do
-      [-1, 1.5, '1700000000000', 4_102_444_800_001].each do |time|
+      # 1_700_000_000 is Time.now.to_i: seconds, not milliseconds.
+      [-1, 0, 1.5, 1_700_000_000, 946_684_799_999, '1700000000000', 4_102_444_800_001].each do |time|
         refuse(image.merge(shown_from: time))
         refuse(bar.merge(shown_until: time))
         refuse(label.merge(countdown: { end: time }))

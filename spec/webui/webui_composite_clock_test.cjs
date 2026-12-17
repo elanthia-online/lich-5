@@ -16,13 +16,21 @@ function fixture(t) {
     url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true
   });
   t.after(() => dom.window.close());
-  dom.window.WebSocket = class { static OPEN = 1; readyState = 1; addEventListener() {} send() {} };
+  const listeners = {};
+  dom.window.WebSocket = class { static OPEN = 1; readyState = 1; addEventListener(name, callback) { listeners[name] = callback; } send() {} };
   for (const asset of browserAssets()) dom.window.eval(asset.source);
   // A fake clock: Date.now and window.setTimeout only move when the test advances them.
-  let now = T0;
+  // As in a browser, a delay that does not fit 32 bits fires at once.
+  let now = T0, ids = 0, armed = 0;
   let pending = [];
   dom.window.Date.now = () => now;
-  dom.window.setTimeout = (callback, delay) => { pending.push({ at: now + delay, callback }); return pending.length; };
+  dom.window.setTimeout = (callback, delay) => {
+    // A timer that spins must fail its test, not hang it.
+    if ((armed += 1) > 5000) throw new Error('timers are spinning');
+    pending.push({ id: ids += 1, at: now + (delay > 2_147_483_647 ? 1 : delay), callback });
+    return ids;
+  };
+  dom.window.clearTimeout = id => { pending = pending.filter(timer => timer.id !== id); };
   const advance = ms => {
     const until = now + ms;
     for (;;) {
@@ -40,7 +48,8 @@ function fixture(t) {
     dom.window.document.body.replaceChildren(surface);
     return surface;
   };
-  return { dom, render, advance, pending: () => pending.length };
+  const receive = message => listeners.message({ data: JSON.stringify(message) });
+  return { dom, render, advance, receive, pending: () => pending.length, armed: () => armed };
 }
 
 test('a countdown label shows whole seconds left, ticking on each second, then its own text', t => {
@@ -140,6 +149,36 @@ test('timers stop once their element leaves the page', t => {
   assert.equal(next.querySelector('.composite-bar').style.visibility, '');
   advance(10_000);
   assert.equal(pending(), 0);
+});
+
+test('a render takes its timers with it, however far off they were due', t => {
+  const { receive, pending } = fixture(t);
+  receive({ type: 'hello', pages: [{ address: 'clock' }] });
+  const before = pending();
+  const tree = layers => ({ type: 'page', cid: 'root', props: {}, children: [
+    { type: 'composite', cid: 'clock', props: { width: 32, height: 32, layers } }
+  ] });
+  const hours = 3 * 3_600_000;
+  for (let generation = 1; generation <= 20; generation += 1) {
+    receive({ type: 'render', page: 'clock', generation, tree: tree([
+      { kind: 'image', src: '/files/ring.png', x: 0, y: 0, shown_until: T0 + hours },
+      { kind: 'label', x: 0, y: 0, text: 'Ready', countdown: { end: T0 + hours }, shown_from: T0 - 1000, shown_until: T0 + hours }
+    ]) });
+    assert.equal(pending() - before, 3, `render ${generation}`);
+  }
+  receive({ type: 'render', page: 'clock', generation: 21, tree: tree([{ kind: 'label', x: 0, y: 0, text: 'Plain' }]) });
+  assert.equal(pending(), before);
+});
+
+test('a boundary further off than a browser timer can wait still switches on time, without spinning', t => {
+  const { render, advance, armed } = fixture(t);
+  const days = 86_400_000;
+  const bar = render([{ kind: 'bar', x: 0, y: 0, w: 10, h: 2, value: 0.5, shown_until: T0 + 60 * days }]).querySelector('.composite-bar');
+  advance(60 * days - 1);
+  assert.equal(bar.style.visibility, '');
+  assert.equal(armed(), 3);
+  advance(3);
+  assert.equal(bar.style.visibility, 'hidden');
 });
 
 test('a sweep image animates --lich-sweep from where the clock is now', t => {

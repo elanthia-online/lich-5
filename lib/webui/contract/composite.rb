@@ -6,8 +6,9 @@ module Lich
       TINT = union(record(tone: property(enum(*TONES), required: true)), RGBA).freeze
       # Times a layer changes by itself in the browser, in Unix milliseconds of
       # the clock the browser and Lich share, so it moves every frame without a
-      # render.
-      EPOCH_MS = integer(min: 0, max: 4_102_444_800_000)
+      # render. From 2000 to 2100: the lower bound refuses Time.now.to_i, which
+      # is seconds and would be read as January 1970.
+      EPOCH_MS = integer(min: 946_684_800_000, max: 4_102_444_800_000)
       # The layer is drawn only from shown_from and/or until shown_until.
       CLOCK_FIELDS = { shown_from: property(EPOCH_MS), shown_until: property(EPOCH_MS) }.freeze
       # An image revealed as a sector from twelve o'clock: whole at start,
