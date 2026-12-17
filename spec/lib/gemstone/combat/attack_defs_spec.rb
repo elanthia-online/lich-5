@@ -342,3 +342,65 @@ RSpec.describe Lich::Gemstone::Combat::Parser do
     end
   end
 end
+
+RSpec.describe 'Lich::Gemstone::Combat::Definitions::Attacks.attackerless_line?' do
+  let(:defs) { Lich::Gemstone::Combat::Definitions::Attacks }
+
+  # One line for every ENVIRONMENTAL_ATTACKS pattern.
+  let(:tick_lines) do
+    [
+      'The burn of the cold tears precious warmth from your flesh.',
+      'A shiver rattles your knees as the crystalline cold settles deep into your bones.',
+      'Your limbs tingle as warmth flees them in the frigid air.',
+      'Bitter cold leaches warmth from your skin.',
+      'Onkel shivers as the cold settles into his flesh.',
+      'As you move past a glimmering boltstone apparatus, light builds within its depths before a scintillating bolt of electricity streaks toward you!',
+      'As your thorned longbow leaves your left hand, the thorns embedded in your skin painfully rip away, vines quickly retreating.',
+      "Blood weeps from a cave troll's open neck wound.",
+      "The cave troll's right arm drips as it continues to bleed.",
+      "Trickles of blood course from the cave troll's left leg.",
+      'Your right leg drips as you continue to bleed.',
+      "The cave troll's wounded chest oozes fresh blood.",
+      "Fresh blood drips down the cave troll's back.",
+      "Blood continues to stream from the cave troll's wounded head.",
+      'Shuddering and twitching, the cave troll suffers visibly from the poison afflicting it.',
+      'A spasm of pain overtakes the cave troll.',
+      'The cave troll is a study of agonized misery, its every movement a torment.',
+      'The cave troll sweats copiously and groans in pain.',
+      'The cave troll wheezes out an agonized breath.',
+      'The cave troll curls in on itself, rigid with tension.',
+      'The cave troll wavers with infirmity and pales slightly.',
+      "Skin peels off the cave troll's body, exposing rotting flesh."
+    ]
+  end
+
+  let(:other_lines) do
+    [
+      'You feel more refreshed.',
+      'You swing a steel broadsword at a cave troll!',
+      '  AS: +547 vs DS: +296 with AvD: +30 + d100 roll: +23 = +304',
+      "[Wehnimer's, Town Square Central]  This is the heart of the town, #{'a long room description ' * 40}",
+      "#{'Blood ' * 300}drips",
+      ''
+    ]
+  end
+
+  it 'gates every environmental pattern on a literal, so none is scanned on every line' do
+    expect(defs::ATTACKERLESS_ALWAYS).to be_empty
+    expect(defs::ENVIRONMENTAL_ATTACKS.flat_map(&:patterns).size).to eq(tick_lines.size)
+  end
+
+  it 'still flags a tick for every environmental pattern' do
+    defs::ENVIRONMENTAL_ATTACKS.flat_map(&:patterns).each do |pattern|
+      expect(tick_lines.any? { |line| pattern.match?(line) }).to be(true), pattern.source
+    end
+    tick_lines.each { |line| expect(defs.attackerless_line?(line)).to be(true), line }
+  end
+
+  it 'gives the same answer as the full pattern, gate or no gate' do
+    (tick_lines + other_lines).each do |line|
+      expect(defs.attackerless_line?(line)).to eq(defs::ATTACKERLESS_PATTERN.match?(line)), line
+    end
+    other_lines.each { |line| expect(defs.attackerless_line?(line)).to be(false), line }
+  end
+end
