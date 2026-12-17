@@ -16,8 +16,12 @@ module Lich
         start: property(EPOCH_MS, required: true), end: property(EPOCH_MS, required: true),
         clockwise: property(BOOL, default: true)
       ).freeze
-      # A label showing the whole seconds left until end; text from end on.
-      COUNTDOWN_LAYER = record(end: property(EPOCH_MS, required: true)).freeze
+      # A label showing the time left until end, rounded up: whole seconds
+      # ("75"), or with format compact the largest unit ("45s", "2m",
+      # "3h"). The label's own text from end on.
+      COUNTDOWN_LAYER = record(
+        end: property(EPOCH_MS, required: true), format: property(enum(:seconds, :compact), default: 'seconds')
+      ).freeze
       POINT_FIELDS = {
         x: property(GEOMETRY, required: true), y: property(GEOMETRY, required: true),
       }.freeze

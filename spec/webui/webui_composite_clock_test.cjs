@@ -57,6 +57,23 @@ test('a countdown label shows whole seconds left, ticking on each second, then i
   assert.deepEqual(seen, ['4', '4', '3', '3', '2', '2', '1', '1', 'Ready']);
 });
 
+test('a compact countdown shows the largest unit, rounded up, and steps down through them', t => {
+  const { render, advance } = fixture(t);
+  const surface = render([
+    { kind: 'label', x: 0, y: 0, text: '', countdown: { end: T0 + 7_200_000 + 1, format: 'compact' } },
+    { kind: 'label', x: 0, y: 20, text: '', countdown: { end: T0 + 61_000, format: 'compact' } },
+    { kind: 'label', x: 0, y: 40, text: 'done', countdown: { end: T0 + 1_500, format: 'compact' } }
+  ]);
+  const read = () => [...surface.querySelectorAll('.composite-label')].map(label => label.textContent);
+  // 2 h and a millisecond rounds up to 3h; 61 s to 2m; 1.5 s to 2s.
+  assert.deepEqual(read(), ['3h', '2m', '2s']);
+  // Each wakes just past a whole second.
+  advance(1_001);
+  assert.deepEqual(read(), ['2h', '1m', '1s']);
+  advance(1_000);
+  assert.deepEqual(read(), ['2h', '59s', 'done']);
+});
+
 test('a countdown already past its end shows the text and arms no timer', t => {
   const { render, pending } = fixture(t);
   const label = render([{ kind: 'label', x: 0, y: 0, text: 'Ready', countdown: { end: T0 - 1 } }])

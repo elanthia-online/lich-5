@@ -104,10 +104,11 @@ RSpec.describe Lich::WebUI::Validator do
       )
       expect(image_layer[:sweep]).to eq(start: now, end: now + 5000, clockwise: true)
       expect(image_layer).to include(window)
-      expect(label_layer[:countdown]).to eq(end: now + 5000)
+      expect(label_layer[:countdown]).to eq(end: now + 5000, format: 'seconds')
       expect(label_layer).to include(window)
       expect(bar_layer).to include(window)
       expect(layers_of(image.merge(sweep: { start: now, end: now + 1, clockwise: false })).first[:sweep][:clockwise]).to be(false)
+      expect(layers_of(label.merge(countdown: { end: now, format: :compact })).first[:countdown][:format]).to eq('compact')
     end
 
     it 'leaves layers without clock fields unchanged' do
@@ -130,6 +131,7 @@ RSpec.describe Lich::WebUI::Validator do
       refuse(image.merge(sweep: { start: now, end: now + 1, css: 'animation: none' }))
       refuse(label.merge(countdown: {}))
       refuse(label.merge(countdown: { end: now, format: '%d' }))
+      refuse(label.merge(countdown: { end: now, format: 'minutes' }))
     end
 
     it 'keeps sweep on images and countdown on labels' do
