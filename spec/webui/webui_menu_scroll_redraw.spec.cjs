@@ -99,7 +99,9 @@ test('a held-open menu glides down through redraws, keeps its place and comes ba
 test('a submenu list keeps its place through redraws', async ({ page }) => {
   const menus = await openMenus(page);
   try {
-    await page.locator('[data-cid="more"] > .submenu-trigger').click();
+    // The menu is rebuilt every 100 ms, so a pointer click waits for a trigger
+    // that holds still (WebKit never sees one); click the current trigger.
+    await page.evaluate(() => document.querySelector('[data-cid="more"] > .submenu-trigger').click());
     const panel = page.locator(SUBMENU);
     await expect(panel).toBeVisible();
     expect(await panel.evaluate(element => element.scrollHeight - element.clientHeight)).toBeGreaterThan(400);
