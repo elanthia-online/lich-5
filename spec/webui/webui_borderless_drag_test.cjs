@@ -33,6 +33,7 @@ function borderlessPage({ hostSupport = { borderless: true }, borderless = true,
 
 test('a press that moves drags a borderless browser window and drops the click it would have made', () => {
   const { f, moves, swallows, pointer } = borderlessPage();
+  assert.equal(f.document.getElementById('pages').children[0].dataset.borderlessBrowser, 'true');
   pointer('pointerdown', 100, 100);
   pointer('pointermove', 102, 101); // inside the slop: still a click
   assert.deepEqual(moves, []);
@@ -89,9 +90,20 @@ test('parts that drag something themselves keep the press', () => {
   assert.deepEqual(second.moves, []);
 });
 
+test('a pointer event surface keeps the gesture even when it does not capture the pointer', () => {
+  const { moves, swallows, pointer, target } = borderlessPage();
+  const surface = target('[data-pointer-surface]');
+  pointer('pointerdown', 100, 100, { target: surface });
+  pointer('pointermove', 150, 150, { target: surface });
+  pointer('pointerup', 150, 150, { target: surface });
+  assert.deepEqual(moves, []);
+  assert.deepEqual(swallows, []);
+});
+
 test('the page drags only when the browser host removed the title bar itself', () => {
   for (const options of [{ hostSupport: {} }, { borderless: false }, { native: true }]) {
-    const { moves, pointer } = borderlessPage(options);
+    const { f, moves, pointer } = borderlessPage(options);
+    assert.equal(f.document.getElementById('pages').children[0].dataset.borderlessBrowser, 'false');
     pointer('pointerdown', 100, 100);
     pointer('pointermove', 150, 150);
     pointer('pointerup', 150, 150);

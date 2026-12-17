@@ -21,6 +21,7 @@ module Lich
       CONTENT_CLASS = 'Chrome_RenderWidgetHostHWND'
       PER_MONITOR_AWARE_V2 = -4
       REGION_LIMIT = 0x7FFF
+      SIMPLE_REGION = 2
       DWMWA_CORNER = 33
       DWMWA_BORDER = 34
       SUPPORT = { always_on_top: true, borderless: true, opacity: true, hidden: true }.freeze
@@ -79,7 +80,7 @@ module Lich
             [
               'int EnumChildWindows(void*, void*, void*)', 'int GetWindowRect(void*, void*)',
               'void* SetThreadDpiAwarenessContext(void*)', 'void* CreateRectRgn(int, int, int, int)',
-              'int SetWindowRgn(void*, void*, int)', 'int DeleteObject(void*)',
+              'int GetWindowRgnBox(void*, void*)', 'int SetWindowRgn(void*, void*, int)', 'int DeleteObject(void*)',
               'long DwmSetWindowAttribute(void*, unsigned long, void*, unsigned long)',
             ].each { |signature| extern(signature, convention) }
           end
@@ -262,26 +263,30 @@ module Lich
         end
 
         # Hides or restores the title bar by clipping the window to the page.
-        # Rechecked on each render, since the bar's height follows the monitor
-        # DPI. The sizing border stays on the sides and bottom. The page moves
-        # the window itself (app.js). The controller mutex must be held.
+        # Rechecked on each render, since DPI can change and Chromium can reset
+        # the region during a resize. Measure and set it in physical pixels.
+        # The controller mutex must be held.
         # @api private
         # @return [void]
         def clip
-          return unless @frame
+          return unless @frame && (@desired[:borderless] || @clipped)
 
+          previous = @frame.SetThreadDpiAwarenessContext(Fiddle::Pointer.new(PER_MONITOR_AWARE_V2))
+          return if previous.to_i.zero?
           top = @desired[:borderless] ? content_top : nil
-          return if top == @clipped || (@desired[:borderless] && top.nil?)
+          return if @desired[:borderless] && top.nil?
+          return if top && top == @clipped && clip_matches?(top)
           return unless owned?(@hwnd, @pid, visible: false)
 
           if top
             region = @frame.CreateRectRgn(0, top, REGION_LIMIT, REGION_LIMIT)
+            check(region.to_i)
             # The system owns a region once it is set; free it only on failure.
             if @frame.SetWindowRgn(@hwnd, region, 1).zero?
               @frame.DeleteObject(region)
               check(0)
             end
-          else
+          elsif clip_matches?(@clipped)
             check(@frame.SetWindowRgn(@hwnd, Fiddle::Pointer.new(0), 1))
           end
           # Windows 11 draws a rounded outline around the whole window; hide it
@@ -289,13 +294,24 @@ module Lich
           dwm(DWMWA_BORDER, top ? 0xFFFF_FFFE : 0xFFFF_FFFF) # DWMWA_COLOR_NONE / DEFAULT
           dwm(DWMWA_CORNER, top ? 1 : 0) # DWMWCP_DONOTROUND / DEFAULT
           @clipped = top
+        ensure
+          @frame.SetThreadDpiAwarenessContext(previous) if previous && !previous.to_i.zero?
+        end
+
+        # A resize may replace or remove the region while its expected height
+        # is unchanged. Only clear a live region that matches our own clip.
+        # @api private
+        # @return [Boolean] whether the window still has the matching rectangle
+        def clip_matches?(top)
+          buffer = [0, 0, 0, 0].pack('l4')
+          @frame.GetWindowRgnBox(@hwnd, buffer) == SIMPLE_REGION &&
+            buffer.unpack('l4') == [0, top, REGION_LIMIT, REGION_LIMIT]
         end
 
         # Measures, in physical pixels, from the window's top edge to the page.
         # @api private
         # @return [Integer, nil] the title bar's height, nil until the page exists
         def content_top
-          previous = @frame.SetThreadDpiAwarenessContext(Fiddle::Pointer.new(PER_MONITOR_AWARE_V2))
           outer = rect(@hwnd)
           tops = []
           # Nothing may raise inside the native callback: a child that closes
@@ -312,9 +328,7 @@ module Lich
           end
           @frame.EnumChildWindows(@hwnd, callback, Fiddle::Pointer.new(0))
           top = tops.one? && tops.first ? tops.first - outer[1] : nil
-          top if top&.between?(1, 200)
-        ensure
-          @frame.SetThreadDpiAwarenessContext(previous) if previous && !previous.to_i.zero?
+          top if top&.between?(0, 200)
         end
 
         # @api private

@@ -12,6 +12,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; color: CanvasText; background: var(--surface); }
 .webui-image { display: block; }
+[data-borderless-browser="true"] .webui-image:not([draggable=true]) { -webkit-user-drag: none; }
 .webui-composite { position: relative; flex: none; }
 .composite-surface { overflow: hidden; touch-action: none; user-select: none; }
 .composite-image { -webkit-user-drag: none; }

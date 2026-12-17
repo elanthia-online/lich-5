@@ -49,7 +49,7 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
   # Region, DPI and DWM calls, recorded in order.
   let(:frame) do
     Class.new do
-      attr_accessor :children, :content_top, :fail_region, :fail_child_rect
+      attr_accessor :children, :content_top, :fail_region, :fail_child_rect, :fail_dpi, :live_region
       attr_reader :calls
 
       def initialize(content)
@@ -57,12 +57,12 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
         @children = [content]
         @content_top = 131
         @calls = []
-        @regions = 0
+        @regions = {}
       end
 
       def SetThreadDpiAwarenessContext(context)
         @calls << [:dpi, context.to_i]
-        Fiddle::Pointer.new(0x11)
+        Fiddle::Pointer.new(fail_dpi ? 0 : 0x11)
       end
 
       def EnumChildWindows(_parent, callback, _context)
@@ -80,12 +80,24 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
 
       def CreateRectRgn(*bounds)
         @calls << [:region, bounds]
-        @regions += 1
+        handle = @regions.size + 1
+        @regions[handle] = bounds
+        handle
+      end
+
+      def GetWindowRgnBox(_hwnd, buffer)
+        return 0 unless live_region
+
+        buffer.replace(live_region.pack('l4'))
+        2
       end
 
       def SetWindowRgn(_hwnd, region, redraw)
         @calls << [:set_region, region.to_i, redraw]
-        fail_region ? 0 : 1
+        return 0 if fail_region
+
+        @live_region = @regions[region.to_i]
+        1
       end
 
       def DeleteObject(region)
@@ -122,9 +134,9 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
     discover
 
     expect(frame.calls).to eq([
-                                [:dpi, -4], [:dpi, 0x11],
+                                [:dpi, -4],
                                 [:region, [0, 31, 0x7FFF, 0x7FFF]], [:set_region, 1, 1],
-                                [:dwm, 34, 0xFFFF_FFFE, 4], [:dwm, 33, 1, 4]
+                                [:dwm, 34, 0xFFFF_FFFE, 4], [:dwm, 33, 1, 4], [:dpi, 0x11]
                               ])
   end
 
@@ -136,10 +148,10 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
     controller.update(render(3, borderless: true))
     frame.calls.clear
     controller.update(render(4, borderless: false))
-    expect(frame.calls).to eq([[:set_region, 0, 1], [:dwm, 34, 0xFFFF_FFFF, 4], [:dwm, 33, 0, 4]])
+    expect(frame.calls).to eq([[:dpi, -4], [:set_region, 0, 1], [:dwm, 34, 0xFFFF_FFFF, 4], [:dwm, 33, 0, 4], [:dpi, 0x11]])
   end
 
-  it 'reclips only when the title bar height changes, as it does on a monitor with another scale' do
+  it 'avoids rewriting a matching region and updates it at a different title bar height' do
     discover
     controller.update(render(2, borderless: true))
     controller.update(render(3, borderless: true))
@@ -148,6 +160,49 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
     frame.content_top = 146
     controller.update(render(4, borderless: true))
     expect(native_calls(:region).last).to eq([:region, [0, 46, 0x7FFF, 0x7FFF]])
+  end
+
+  it 'reapplies a missing or replaced clip at the same title bar height' do
+    controller.update(render(1, borderless: true))
+    discover
+
+    frame.live_region = nil
+    controller.update(render(2, borderless: true))
+    frame.live_region = [0, 0, 800, 600]
+    controller.update(render(3, borderless: true))
+
+    expect(native_calls(:set_region)).to eq([[:set_region, 1, 1], [:set_region, 2, 1], [:set_region, 3, 1]])
+    expect(frame.live_region).to eq([0, 31, 0x7FFF, 0x7FFF])
+  end
+
+  it 'restores the DWM defaults without clearing a region that replaced our clip' do
+    controller.update(render(1, borderless: true))
+    discover
+    frame.live_region = [0, 0, 800, 600]
+    frame.calls.clear
+
+    controller.update(render(2))
+
+    expect(native_calls(:set_region)).to be_empty
+    expect(native_calls(:dwm)).to eq([[:dwm, 34, 0xFFFF_FFFF, 4], [:dwm, 33, 0, 4]])
+  end
+
+  it 'updates a previous clip when the page moves to the very top of the frame' do
+    controller.update(render(1, borderless: true))
+    discover
+    frame.content_top = 100
+
+    controller.update(render(2, borderless: true))
+
+    expect(frame.live_region).to eq([0, 0, 0x7FFF, 0x7FFF])
+  end
+
+  it 'leaves the frame alone when it cannot enter the physical DPI context' do
+    frame.fail_dpi = true
+    controller.update(render(1, borderless: true))
+    discover
+
+    expect(frame.calls).to eq([[:dpi, -4]])
   end
 
   it 'waits for the page child before clipping, and refuses an ambiguous measurement' do
@@ -187,6 +242,7 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
     expect(Lich::WebUI::WindowPresentation).to receive(:warn_failure).with(an_instance_of(Lich::WebUI::Error))
     controller.update(render(2, borderless: true))
     expect(native_calls(:delete)).to eq([[:delete, 1]])
+    expect(native_calls(:dpi)).to eq([[:dpi, -4], [:dpi, 0x11]])
   end
 
   it 'does nothing for borderless without region bindings' do
