@@ -741,8 +741,9 @@ module Lich
       # room still repairs the list.
       #
       # @param line [String] a server line, as {.match_line} leaves it
-      # @return [String, nil] "You also see ..." through the end of the line, or
-      #   nil when there is no cut component or +line+ is not its room view
+      # @return [String, nil] "You also see ..." through the end of the listing
+      #   (see {.listing_at}), or nil when there is no cut component or +line+
+      #   is not its room view
       def self.full_room_listing(line)
         room_listing_match(line)&.first
       end
@@ -766,13 +767,29 @@ module Lich
         start = -1
         occurrence = 0
         while (start = line.index('You also see ', start + 1))
-          listing = line[start..].rstrip
+          listing = listing_at(line, start).rstrip
           text = without_room_obj_status(listing)
           return [listing, occurrence] if text.start_with?(cut) && Pattern::RoomObjsContinued.match?(text[cut.length..])
 
           occurrence += 1
         end
         nil
+      end
+
+      # The room listing that starts at +start+ in +line+.
+      #
+      # On the legacy-layout room view the listing ends the line. A Saga
+      # <room> block keeps its players and exits on the same line after the
+      # listing (<exists>You also see ...</exists><players>Also here: ...),
+      # so there the listing stops at </exists>.
+      #
+      # @param line [String] a server line, links intact or not
+      # @param start [Integer] the index of the listing's "You also see"
+      # @return [String] the listing, without </exists> and what follows it
+      def self.listing_at(line, start)
+        listing = line[start..]
+        stop = listing.index('</exists>')
+        stop ? listing[0, stop] : listing
       end
 
       # Adds the objects of a full room listing to GameObj.loot, so the objects
@@ -789,8 +806,9 @@ module Lich
       # component's, in listing order.
       #
       # The links are read from the "You also see" that {.room_listing_match}
-      # found through the end of the line, the same text DRRoom is rebuilt
-      # from. Nothing is read from a room description before it. The legacy
+      # found through the end of the listing ({.listing_at}), the same text
+      # DRRoom is rebuilt from. Nothing is read from a room description before
+      # it, or from the players after a <room> block's listing. The legacy
       # stream has no links, so nothing is registered there.
       #
       # The next cut component refresh replaces GameObj.loot with what that
@@ -811,7 +829,7 @@ module Lich
         known = (Array(GameObj.loot) + Array(GameObj.npcs)).map { |obj| obj.id.to_s }
         added = []
         bold = false
-        server_line[start..].scan(Pattern::RoomListingToken) do
+        listing_at(server_line, start).scan(Pattern::RoomListingToken) do
           token = Regexp.last_match
           if token[:bold]
             bold = token[:bold] == 'push'

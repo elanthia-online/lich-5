@@ -1983,6 +1983,32 @@ RSpec.describe Lich::DragonRealms::DRParser do
 
         expect(loot).to eq([%w[11 rock]])
       end
+
+      # A Saga <room> block, shaped like the dr_saga_* stream fixtures, keeps
+      # the players and exits on the listing's line after </exists>.
+      def room_block(exists)
+        '<room><name>[Bosque Deriel, Hermit\'s Shacks] (230008)</name><description>A clearing.</description>' \
+          "<exists>#{exists}</exists>" \
+          '<players>Also here: <a exist="-10700002" noun="Brenna">Brenna</a>.</players>' \
+          '<exits>Obvious paths: <d>north</d>, <d>south</d>.</exits><extra></extra></room>'
+      end
+
+      it 'reads only the <exists> listing of a <room> block, not the players after it' do
+        feed("<component id='room objs'>You also see a <a exist=\"11\" noun=\"rock\">rock</a> and some other stuff.</component>",
+             room_block('You also see a <a exist="11" noun="rock">rock</a> and a <a exist="12" noun="chest">wooden chest</a>.'))
+
+        expect(loot).to eq([%w[11 rock], %w[12 chest]])
+        expect(assigned[:room_objs]).to eq(['rock', 'wooden chest'])
+      end
+
+      it 'registers nothing from a <room> block whose <exists> is cut the same way' do
+        feed("<component id='room objs'>You also see a <a exist=\"11\" noun=\"rock\">rock</a> and some other stuff.</component>")
+        from_component = assigned[:room_objs]
+        feed(room_block('You also see a <a exist="11" noun="rock">rock</a> and some other stuff.'))
+
+        expect(loot).to eq([%w[11 rock]])
+        expect(assigned[:room_objs]).to eq(from_component)
+      end
     end
   end
 
