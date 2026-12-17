@@ -385,8 +385,9 @@ module Lich
       # flag check keeps that scan cheap. While the clock only moves forward,
       # skipping the read changes no later answer: timeleft counts down from
       # its last update whenever it is next read. If the clock steps back,
-      # an expired spell now stays expired, where the old scan could revive
-      # it.
+      # the old scan could revive an expired spell whose flag was off;
+      # skipping the read stops that, though any other timeleft read still
+      # clamps the countdown and can revive it.
       #
       # @return [Boolean, Object] false when inactive or expired, otherwise
       #   the active flag
