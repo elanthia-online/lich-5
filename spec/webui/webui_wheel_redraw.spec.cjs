@@ -31,9 +31,9 @@ async function openBoard(page) {
 const scrolls = sent => sent.filter(message => message.type === 'event' && message.event === 'scroll');
 
 /** The page stops taking the pointer, as in the frame before its parts are laid out. */
-const bareUnderPointer = page => page.evaluate(() => {
-  document.querySelector('[data-cid="root"]').style.pointerEvents = 'none';
-});
+const bareUnderPointer = (page, root = 'root') => page.evaluate(cid => {
+  document.querySelector(`[data-cid="${cid}"]`).style.pointerEvents = 'none';
+}, root);
 
 /** Lets two frames pass so any passed-on notch and its wheel batch are sent. */
 const frames = page => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -88,4 +88,82 @@ test('a wheel on bare page is left alone once the previous notch is more than 30
   await frames(page);
   await frames(page);
   expect(scrolls(sent)).toHaveLength(1);
+});
+
+// Unkeyed parts take positional IDs, so a line added above two scrolling parts
+// hands the first part's old ID to the second. The passed-on notch must follow
+// the part the user wheeled over, not the ID.
+const P = 'page:board';
+const timers = cid => ({ type: 'group', cid, props: { label: 'Timers' }, children: [
+  { type: 'text', cid: `${cid}/text:0`, props: { content: 'Spell 1 (5:00)' } }] });
+const players = (cid, label = 'Players') => ({ type: 'group', cid, props: { label }, children: [
+  { type: 'text', cid: `${cid}/text:0`, props: { content: 'Arlen' } }] });
+const positional = (generation, children) => ({ type: 'render', page: 'board', generation,
+  bindings: Object.fromEntries(children.filter(child => child.type === 'group').map(child => [child.cid, ['scroll']])),
+  tree: { type: 'page', cid: P, props: { title: `Render ${generation}` }, children } });
+
+/** Opens a board with Timers and Players and wheels once over Players. */
+async function wheelOverPlayers(page) {
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'board' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'board')).toBe(true);
+  wire.receive(positional(1, [timers(`${P}/group:0`), players(`${P}/group:1`)]));
+  const part = page.locator(`[data-cid="${P}/group:1"]`);
+  await expect(part).toBeVisible();
+  const box = await part.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => scrolls(wire.sent).length).toBe(1);
+  expect(scrolls(wire.sent)[0].cid).toBe(`${P}/group:1`);
+  return wire;
+}
+
+test('the passed-on notch follows the part, not an ID another part took', async ({ page }) => {
+  const { sent, receive } = await wheelOverPlayers(page);
+  receive(positional(2, [{ type: 'text', cid: `${P}/text:0`, props: { content: 'Stunned' } },
+    timers(`${P}/group:1`), players(`${P}/group:2`)]));
+  await expect(page.locator('h1')).toHaveText('Render 2');
+  await bareUnderPointer(page, P);
+  await page.mouse.wheel(0, 100);
+
+  await expect.poll(() => scrolls(sent).length).toBe(2);
+  expect(scrolls(sent)[1]).toMatchObject({ cid: `${P}/group:2`, generation: 2 });
+});
+
+test('the passed-on notch is dropped when the part cannot be told apart in the newer render', async ({ page }) => {
+  const { sent, receive } = await wheelOverPlayers(page);
+  // Players relabelled in place: same position, not the part the user wheeled over.
+  receive(positional(2, [timers(`${P}/group:0`), players(`${P}/group:1`, 'Group')]));
+  await expect(page.locator('h1')).toHaveText('Render 2');
+  await bareUnderPointer(page, P);
+  await page.mouse.wheel(0, 100);
+  await frames(page);
+  await frames(page);
+  expect(scrolls(sent)).toHaveLength(1);
+});
+
+test('a wheel over a part that does not take the scroll event arms nothing', async ({ page }) => {
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'board' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'board')).toBe(true);
+  const plain = render(1);
+  plain.bindings = {};
+  wire.receive(plain);
+  const part = page.locator('[data-cid="timers"]');
+  await expect(part).toBeVisible();
+  const box = await part.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 100);
+  await bareUnderPointer(page);
+  await page.evaluate(() => {
+    // The notch as the browser sent it, read once every listener has run.
+    window.bareWheels = [];
+    window.addEventListener('wheel', event => { if (event.isTrusted) window.bareWheels.push(event); }, { capture: true });
+  });
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => page.evaluate(() => window.bareWheels.length)).toBe(1);
+  await frames(page);
+  expect(await page.evaluate(() => window.bareWheels.map(event => event.defaultPrevented))).toEqual([false]);
+  await frames(page);
+  expect(scrolls(wire.sent)).toHaveLength(0);
 });
