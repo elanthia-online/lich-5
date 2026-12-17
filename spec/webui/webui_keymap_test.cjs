@@ -269,3 +269,33 @@ test('a character typed with AltGr in a text field types; Ctrl+Alt and AltGr non
   assert.deepEqual(observed, { altGrAt: false, altGrF2: true, ctrlAltQ: true, altGrOutsideText: true });
   assert.deepEqual(keymaps(), ['F2:12', 'KeyQ:12', 'KeyQ:12']);
 });
+
+test('a taken key sends no key_release; a pass key, a key not bound and a later plain press still do', t => {
+  const { dom, receive, sent } = fixture(t);
+  const { document, KeyboardEvent } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'main' }] });
+  receive(commandPage('main', [{ code: 'KeyR', state: 4 }, { code: 'KeyP', state: 0, pass: true }], {
+    bindings: { root: ['keymap', 'key_press', 'key_release'] }
+  }));
+  const go = document.querySelector('button[data-cid="go"]');
+  const fire = (type, key, code, init = {}) => go.dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true, ...init }));
+  const events = () => sent.filter(message => message.type === 'event').splice(0).map(message => message.event);
+  const during = action => { const before = events().length; action(); return events().slice(before); };
+  let reached = 0;
+  document.addEventListener('keyup', () => { reached += 1; });
+
+  assert.deepEqual(during(() => {
+    fire('keydown', 'r', 'KeyR', { ctrlKey: true });
+    fire('keydown', 'r', 'KeyR', { ctrlKey: true, repeat: true });
+    fire('keyup', 'r', 'KeyR');
+  }), ['keymap']);
+  assert.equal(reached, 1, 'other listeners still see the release');
+  assert.deepEqual(during(() => { fire('keydown', 'r', 'KeyR'); fire('keyup', 'r', 'KeyR'); }), ['key_press', 'key_release']);
+  assert.deepEqual(during(() => { fire('keydown', 'p', 'KeyP'); fire('keyup', 'p', 'KeyP'); }), ['keymap', 'key_press', 'key_release']);
+  // The release went to another window: the next press starts clean.
+  assert.deepEqual(during(() => {
+    fire('keydown', 'r', 'KeyR', { ctrlKey: true });
+    fire('keydown', 'r', 'KeyR');
+    fire('keyup', 'r', 'KeyR');
+  }), ['keymap', 'key_press', 'key_release']);
+});

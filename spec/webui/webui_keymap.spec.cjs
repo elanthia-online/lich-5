@@ -75,3 +75,35 @@ test('arrow keys navigate an open context menu instead of firing bound keymap en
   await page.keyboard.press('ArrowUp');
   await expect.poll(keymaps).toEqual([{ code: 'ArrowUp', state: 0 }]);
 });
+
+// An open popover owns Escape wherever the focus is: on its trigger (Chrome
+// focuses a clicked button) or still in the command line (WebKit does not).
+for (const focus of ['the trigger', 'the command line']) {
+  test(`Escape closes an open popover with the focus on ${focus}, then reaches the keymap again`, async ({ page }) => {
+    const { sent, receive } = await openRenderer(page);
+    receive({ type: 'hello', pages: [{ address: 'main' }] });
+    await expect.poll(() => sent.some(message => message.type === 'attach' && message.page === 'main')).toBe(true);
+    receive({ type: 'render', page: 'main', generation: 1,
+      bindings: { root: ['keymap'], cmd: ['submit'] },
+      facilities: { keymap: [{ code: 'Escape', state: 0, in_text: true }, { code: 'F1', state: 0 }] },
+      tree: { type: 'page', cid: 'root', props: { title: 'Main' }, children: [
+        { type: 'text_input', cid: 'cmd', props: { value: '' } },
+        { type: 'group', cid: 'more', props: { menu: 'popover', label: 'More' }, children: [
+          { type: 'button', cid: 'inside', props: { label: 'Inside' } }
+        ] }
+      ] } });
+    const trigger = page.locator('[data-cid="more"] > .submenu-trigger');
+    const input = page.locator('[data-cid="cmd"] input');
+    const keymaps = () => sent.filter(message => message.event === 'keymap').map(message => message.payload.code);
+    await trigger.click();
+    await expect(page.locator('[data-cid="inside"]')).toBeVisible();
+    await (focus === 'the trigger' ? trigger : input).focus();
+    await page.keyboard.press('Escape');
+    await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('[data-cid="inside"]')).toBeHidden();
+    expect(keymaps()).toEqual([]);
+    await input.focus();
+    await page.keyboard.press('Escape');
+    await expect.poll(keymaps).toEqual(['Escape']);
+  });
+}
