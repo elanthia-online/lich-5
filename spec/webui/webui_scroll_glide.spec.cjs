@@ -186,3 +186,41 @@ test('a focused row restored after a redraw does not pull its list back', async 
     lists.stop();
   }
 });
+
+test('a box that scrolls both ways keeps its place on both axes through redraws', async ({ page }) => {
+  // A map in a scroll box, panned by dragging: the glide put the vertical place
+  // back before the frame that restores the box, and the scroll event that
+  // fired was recorded and reported with the fresh box at 0 across, so every
+  // redraw sent the box back to its left edge.
+  await page.setViewportSize({ width: 800, height: 400 });
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'map' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'map')).toBe(true);
+  const map = generation => ({ type: 'render', page: 'map', generation, bindings: { map_box: ['scrolled'] },
+    tree: { type: 'page', cid: 'root', props: { title: `Map ${generation}` }, children: [
+      { type: 'scroll', cid: 'map_box', props: { width: 300, height: 240 }, children: [
+        { type: 'composite', cid: 'map_canvas', props: { width: 1200, height: 1200, scale: 1, layers: [] } }
+      ] }
+    ] } });
+  let generation = 1;
+  wire.receive(map(generation));
+  const BOX_MAP = '[data-cid="map_box"]';
+  await expect(page.locator(BOX_MAP)).toBeVisible();
+  const ticker = setInterval(() => wire.receive(map(++generation)), 100);
+  try {
+    // Panned, as a drag on the map does.
+    await page.evaluate(selector => { const box = document.querySelector(selector); box.scrollLeft = 300; box.scrollTop = 200; }, BOX_MAP);
+    await page.waitForTimeout(150);
+    const sentBefore = wire.sent.length;
+    const rendersBefore = generation;
+    await page.waitForTimeout(800);
+    expect(generation - rendersBefore).toBeGreaterThan(5);
+    const place = await page.evaluate(selector => { const box = document.querySelector(selector); return [box.scrollLeft, box.scrollTop]; }, BOX_MAP);
+    expect(place).toEqual([300, 200]);
+    // And the script was never told the box went back to the left edge.
+    const reported = wire.sent.slice(sentBefore).filter(message => message.type === 'event' && message.event === 'scrolled');
+    expect(reported.filter(message => message.payload?.position_x !== 300)).toEqual([]);
+  } finally {
+    clearInterval(ticker);
+  }
+});
