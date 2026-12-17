@@ -247,7 +247,9 @@ module Lich
       # Whether value is the same plain data as a memo_copy. Stricter than eql?,
       # which accepts subclasses, an ASCII String in another encoding and -0.0
       # for 0.0; each of those can validate to a different result. Hashes that
-      # compare by identity are refused too, as memo_copy refuses them.
+      # compare by identity are refused too, as memo_copy refuses them. Hash
+      # keys are held to the same rule as values, in their authored order: a
+      # table cell map keeps both in its result (:a and 'a' name one column).
       # @param copy [Object] value made by memo_copy
       # @param value [Object] authored value
       # @return [Boolean]
@@ -256,7 +258,9 @@ module Lich
         case copy
         when Hash
           value.instance_of?(Hash) && !value.compare_by_identity? && value.size == copy.size &&
-            copy.all? { |key, child| value.key?(key) && memo_match?(child, value[key]) }
+            copy.each_pair.zip(value.each_pair).all? do |(key, child), (other_key, other)|
+              memo_match?(key, other_key) && memo_match?(child, other)
+            end
         when Array
           value.instance_of?(Array) && value.size == copy.size &&
             copy.each_index.all? { |index| memo_match?(copy[index], value[index]) }
