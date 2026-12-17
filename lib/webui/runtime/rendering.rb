@@ -90,8 +90,9 @@ module Lich
       def validated_render(page)
         render = page.render
         record_presentation_degradations(page, render)
-        # A page often shows one image in many places; resolving a source costs a
-        # File.realpath, so each distinct source is checked once per render.
+        # A page often shows one image in many places, so each distinct source is
+        # checked once per render. FileService#served_url? also remembers accepted
+        # sources between renders; the server still authorizes every file request.
         served = {}
         render.tree.each do |component|
           sources = case component.type
@@ -105,7 +106,7 @@ module Lich
           sources.each do |source|
             next if served.key?(source)
 
-            unless @file_service&.resolve_url(source)
+            unless @file_service&.served_url?(source)
               raise Error.new(
                 'image source is not a registered served file', owner: owner_label(page.owner),
                 page_id: page.id, cid: component.cid, field: :src
