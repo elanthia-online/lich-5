@@ -672,8 +672,22 @@ module Lich
           # 2026-09-07: zero frigid_wind rows against 10 log ticks). This
           # union lets the gate pass such chunks.
           ATTACKERLESS_PATTERN = Regexp.union(ENVIRONMENTAL_ATTACKS.flat_map(&:patterns)).freeze
+          # The tracker asks attackerless_line? of every buffered line at each
+          # prompt, and most of these patterns open with an unanchored
+          # (?<target>.+?), so a line that does not match costs time
+          # quadratic in its length. Every pattern carries a literal of 17 or
+          # more characters, so this gate rejects nearly every line first.
+          ATTACKERLESS_GATE, ATTACKERLESS_ALWAYS = PatternGate.build(ENVIRONMENTAL_ATTACKS.flat_map(&:patterns))
 
+          # Whether a line is an environmental or self-inflicted damage tick
+          # (ENVIRONMENTAL_ATTACKS), which names no creature: a literal gate
+          # rejects most lines cheaply before the full pattern is tried.
+          #
+          # @param line [String] a game line
+          # @return [Boolean] true when an ENVIRONMENTAL_ATTACKS pattern matches
           def self.attackerless_line?(line)
+            return false if PatternGate.rejects?(ATTACKERLESS_GATE, ATTACKERLESS_ALWAYS, line)
+
             ATTACKERLESS_PATTERN.match?(line)
           end
 
