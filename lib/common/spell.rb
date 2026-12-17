@@ -382,9 +382,11 @@ module Lich
       # A spell whose flag is off is answered before {#timeleft} is read.
       # Reading timeleft rebuilds the duration formula ({#time_per_formula})
       # every time, and {Spell.active} asks every spell in the list, so the
-      # flag check keeps that scan cheap. Skipping the read changes no later
-      # answer: timeleft counts down from its last update whenever it is
-      # next read.
+      # flag check keeps that scan cheap. While the clock only moves forward,
+      # skipping the read changes no later answer: timeleft counts down from
+      # its last update whenever it is next read. If the clock steps back,
+      # an expired spell now stays expired, where the old scan could revive
+      # it.
       #
       # @return [Boolean, Object] false when inactive or expired, otherwise
       #   the active flag
