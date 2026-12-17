@@ -122,6 +122,40 @@ test('a fast wheel in a scroll box never jumps back through redraws', async ({ p
   }
 });
 
+test('a wheel that slows below a notch keeps gliding instead of jumping', async ({ page }) => {
+  const lists = await openLists(page);
+  try {
+    // A fling or an accelerated wheel crosses from notch-sized steps to small
+    // pixel steps within one gesture. A small step used to set the goal at
+    // once, skipping the rest of the glide in a single frame.
+    const box = await page.evaluate(selector => {
+      const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+      return { x: x + width / 2, y: y + Math.min(height, 400 - y) / 2 };
+    }, BOX);
+    await page.mouse.move(box.x, box.y);
+    const step = await notch(page, BOX);
+    await startSampling(page, BOX);
+    for (const deltaY of [120, 120, 120, 90, 60, 30]) {
+      await page.mouse.wheel(0, deltaY);
+      await page.waitForTimeout(16);
+    }
+    await page.waitForTimeout(800);
+    const samples = await stopSampling(page);
+    const end = samples.at(-1);
+    expect(end).toBeGreaterThanOrEqual((120 * 3 + 90 + 60) / 100 * step + 30 - 2);
+    expect(backsteps(samples)).toEqual([]);
+    // A glide covers a share of what is left each frame (about a third at
+    // 60 Hz); the jump covered all of it at once.
+    const shares = samples.slice(1).flatMap((value, index) => {
+      const moved = value - samples[index];
+      return moved > 10 ? [moved / (end - samples[index])] : [];
+    });
+    expect(Math.max(...shares)).toBeLessThan(0.8);
+  } finally {
+    lists.stop();
+  }
+});
+
 test('a table that scrolls itself keeps its place through redraws', async ({ page }) => {
   const lists = await openLists(page);
   try {

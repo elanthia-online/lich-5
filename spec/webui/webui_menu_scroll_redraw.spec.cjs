@@ -128,6 +128,34 @@ test('a submenu list keeps its place through redraws', async ({ page }) => {
   }
 });
 
+test('a key pressed during a glide is not undone by it', async ({ page }) => {
+  const menus = await openMenus(page);
+  try {
+    const box = await page.evaluate(selector => {
+      const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+      return { x: x + width / 2, y: y + Math.min(height, 300 - y) / 2 };
+    }, MENU);
+    await page.mouse.move(box.x, box.y);
+    // A quick run of notches leaves the glide running when Home is pressed.
+    for (let index = 0; index < 8; index += 1) {
+      await page.mouse.wheel(0, 100);
+      await page.waitForTimeout(10);
+    }
+    expect(await scrollTop(page, MENU)).toBeLessThan(8 * await notch(page, MENU) - 20);
+    await page.keyboard.press('Home');
+    await page.waitForTimeout(700);
+    expect(await page.evaluate(() => document.activeElement?.dataset?.cid)).toBe('entry0');
+    // The first entry stays in view: the glide does not pull the list back down.
+    expect(await page.evaluate(selector => {
+      const list = document.querySelector(selector).getBoundingClientRect();
+      const entry = document.querySelector('[data-cid="entry0"]').getBoundingClientRect();
+      return entry.top >= list.top - 1 && entry.bottom <= list.bottom + 1;
+    }, MENU)).toBe(true);
+  } finally {
+    menus.stop();
+  }
+});
+
 test('a menu opened afresh starts at its top', async ({ page }) => {
   const menus = await openMenus(page);
   try {
