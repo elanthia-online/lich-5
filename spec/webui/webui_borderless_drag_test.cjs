@@ -110,3 +110,25 @@ test('the page drags only when the browser host removed the title bar itself', (
     assert.deepEqual(moves, [], JSON.stringify(options));
   }
 });
+
+test('the page selector window is never dragged by a borderless page it shows', () => {
+  const f = fixture(null);
+  const moves = [];
+  f.document.documentElement = { style: {}, setPointerCapture() {}, releasePointerCapture() {} };
+  f.window.getSelection = () => ({ removeAllRanges() {} });
+  f.window.moveTo = (x, y) => moves.push([x, y]);
+  f.receive({ type: 'hello', pages: [{ address: 'hud', title: 'HUD' }, { address: 'other', title: 'Other' }] });
+  const drag = () => {
+    for (const [type, at] of [['pointerdown', 100], ['pointermove', 150], ['pointerup', 150]]) {
+      f.documentEvents[type]?.({ type, button: 0, isPrimary: true, pointerId: 1, screenX: at, screenY: at,
+        target: { closest: () => null }, preventDefault() {} });
+    }
+  };
+  for (const [address, support] of [['hud', { borderless: true }], ['other', {}], ['hud', { borderless: true }]]) {
+    f.receive({ type: 'render', page: address, generation: moves.generation = (moves.generation || 0) + 1, window_presentation: support,
+      tree: { type: 'page', cid: 'page', props: { title: address }, children: [] },
+      facilities: { presentation: { borderless: address === 'hud' } } });
+    drag();
+  }
+  assert.equal(moves.length, 0);
+});

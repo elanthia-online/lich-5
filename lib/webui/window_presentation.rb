@@ -96,6 +96,15 @@ module Lich
           Lich.log("warning: WebUI window presentation failed: #{error.class}") if Lich.respond_to?(:log)
         end
 
+        # Says why a page that asked for borderless still has its title bar.
+        # @param pages [Integer] page surfaces found in the window; one is expected
+        # @return [void]
+        def warn_unclipped(pages)
+          return unless Lich.respond_to?(:log)
+
+          Lich.log("warning: WebUI window keeps its title bar: cannot measure the page (#{pages} page surfaces found, 1 expected)")
+        end
+
         # Names the presentation capabilities a window will lack after discovery
         # gives up; the window itself stays open and usable without them.
         # @param reason [String] authored cause; never window contents or URLs
@@ -179,6 +188,7 @@ module Lich
             if @hwnd
               apply
               clip
+              warn_unmeasured
             end
           end
         rescue StandardError => error
@@ -298,6 +308,17 @@ module Lich
           @frame.SetThreadDpiAwarenessContext(previous) if previous && !previous.to_i.zero?
         end
 
+        # A page that has rendered should be measurable, so failing then is
+        # reported, once until it works again. During discovery the page
+        # surface may simply not exist yet.
+        # @api private
+        # @return [void]
+        def warn_unmeasured
+          unmeasured = @desired[:borderless] && @unmeasured
+          WindowPresentation.warn_unclipped(@unmeasured) if unmeasured && !@warned_unmeasured
+          @warned_unmeasured = !!unmeasured
+        end
+
         # A resize may replace or remove the region while its expected height
         # is unchanged. Only clear a live region that matches our own clip.
         # @api private
@@ -328,7 +349,9 @@ module Lich
           end
           @frame.EnumChildWindows(@hwnd, callback, Fiddle::Pointer.new(0))
           top = tops.one? && tops.first ? tops.first - outer[1] : nil
-          top if top&.between?(0, 200)
+          top = nil unless top&.between?(0, 200)
+          @unmeasured = top ? nil : tops.size
+          top
         end
 
         # @api private

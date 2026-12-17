@@ -220,6 +220,27 @@ RSpec.describe Lich::WebUI::WindowPresentation::Controller do
     expect(native_calls(:set_region).size).to eq(1)
   end
 
+  it 'says once that the page could not be measured, and again only after it could' do
+    warned = []
+    allow(Lich::WebUI::WindowPresentation).to receive(:warn_unclipped) { |pages| warned << pages }
+    frame.children = []
+    controller.update(render(1, borderless: true))
+    discover
+    expect(warned).to be_empty # the page surface may not exist yet
+
+    frame.children = [content_hwnd, content_hwnd]
+    controller.update(render(2, borderless: true))
+    controller.update(render(3, borderless: true))
+    expect(warned).to eq([2])
+
+    frame.children = [content_hwnd]
+    controller.update(render(4, borderless: true))
+    frame.children = []
+    controller.update(render(5, borderless: true))
+    controller.update(render(6))
+    expect(warned).to eq([2, 0])
+  end
+
   it 'skips a page child that cannot be measured without raising inside the native callback' do
     frame.fail_child_rect = true
     expect(Lich::WebUI::WindowPresentation).not_to receive(:warn_failure)
