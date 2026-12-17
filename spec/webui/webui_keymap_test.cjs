@@ -27,11 +27,13 @@ function fixture(t) {
   // Records what a listener registered after the renderer's own would see.
   const reachedLater = [];
   dom.window.document.addEventListener('keydown', event => reachedLater.push(event.code));
-  // Presses a key on target; numLock simulates the lock state the browser reports.
+  // Presses a key on target; numLock and init.altGraph simulate the modifier state the browser reports.
   const press = (target, key, code, init = {}, numLock = false) => {
     target.focus();
     const event = new dom.window.KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true, ...init });
-    Object.defineProperty(event, 'getModifierState', { value: name => (name === 'NumLock' ? numLock : false) });
+    Object.defineProperty(event, 'getModifierState', {
+      value: name => (name === 'NumLock' ? numLock : name === 'AltGraph' ? init.altGraph === true : false)
+    });
     target.dispatchEvent(event);
     return event;
   };
@@ -206,4 +208,64 @@ test('focus_caret places the caret when the focus facility moves into a text fie
   render(2, 'go', 2, 500);
   const next = document.querySelector('[data-cid="cmd"] input');
   assert.deepEqual([next.selectionStart, next.selectionEnd], [2, 2]);
+});
+
+test('a hidden page neither takes nor swallows a key that a visible page binds', t => {
+  const { dom, receive, press, sent } = fixture(t);
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'hidden' }] });
+  receive({ type: 'pages', pages: [{ address: 'hidden' }, { address: 'shown' }] });
+  const hidden = commandPage('hidden', [{ code: 'F1', state: 0 }]);
+  hidden.tree.props.presentation = { hidden: true };
+  receive(hidden);
+  receive(commandPage('shown', [{ code: 'F1', state: 0 }]));
+  assert.equal(document.querySelectorAll('.webui-page[hidden]').length, 1);
+  document.activeElement?.blur?.();
+  assert.equal(press(document.body, 'F1', 'F1').defaultPrevented, true);
+  assert.deepEqual(sent.filter(message => message.event === 'keymap').map(message => message.page), ['shown']);
+});
+
+test('an open context menu keeps its own keys, arrows included; the command line still gets them after', t => {
+  const { dom, receive, press, keymaps } = fixture(t);
+  const { document, MouseEvent } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'main' }] });
+  receive(commandPage('main', [{ code: 'ArrowDown', state: 0, in_text: true }, { code: 'F1', state: 0 }], {
+    children: [
+      { type: 'group', cid: 'surface', props: { context_menu: 'menu' } },
+      { type: 'group', cid: 'menu', props: { menu: 'context', key: 'menu' }, children: [
+        { type: 'button', cid: 'first', props: { label: 'First' } },
+        { type: 'button', cid: 'second', props: { label: 'Second' } }
+      ] }
+    ]
+  }));
+  document.querySelector('[data-cid="surface"]').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 }));
+  const first = document.querySelector('button[data-cid="first"]');
+  const second = document.querySelector('button[data-cid="second"]');
+  first.focus();
+  assert.equal(document.activeElement, first);
+  const down = new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', code: 'ArrowDown', bubbles: true, cancelable: true });
+  first.dispatchEvent(down);
+  assert.equal(document.activeElement, second, 'ArrowDown moves through the menu');
+  press(second, 'F1', 'F1');
+  assert.deepEqual(keymaps(), []);
+  press(document.querySelector('[data-cid="cmd"] input'), 'ArrowDown', 'ArrowDown');
+  assert.deepEqual(keymaps(), ['ArrowDown:0']);
+});
+
+test('a character typed with AltGr in a text field types; Ctrl+Alt and AltGr non-characters still reach the page', t => {
+  const { dom, receive, press, keymaps } = fixture(t);
+  const { document } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'main' }] });
+  receive(commandPage('main', [{ code: 'KeyQ', state: 12 }, { code: 'F2', state: 12 }]));
+  const cmd = document.querySelector('[data-cid="cmd"] input');
+  const go = document.querySelector('button[data-cid="go"]');
+  const altGr = { ctrlKey: true, altKey: true, altGraph: true };
+  const observed = {
+    altGrAt: press(cmd, '@', 'KeyQ', altGr).defaultPrevented,
+    altGrF2: press(cmd, 'F2', 'F2', altGr).defaultPrevented,
+    ctrlAltQ: press(cmd, 'q', 'KeyQ', { ctrlKey: true, altKey: true }).defaultPrevented,
+    altGrOutsideText: press(go, '@', 'KeyQ', altGr).defaultPrevented
+  };
+  assert.deepEqual(observed, { altGrAt: false, altGrF2: true, ctrlAltQ: true, altGrOutsideText: true });
+  assert.deepEqual(keymaps(), ['F2:12', 'KeyQ:12', 'KeyQ:12']);
 });

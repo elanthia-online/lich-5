@@ -116,6 +116,7 @@ RSpec.describe Lich::WebUI::TreeBuilder do
       input = builder.text_input(key: 'cmd', value: 'look')
       builder.keymap(keys)
       builder.focus(input.cid)
+      builder.focus_revision(1)
       builder.focus_caret(3)
       builder.build
 
@@ -145,6 +146,13 @@ RSpec.describe Lich::WebUI::TreeBuilder do
       fresh.text_input(key: 'cmd', value: '')
       fresh.focus_caret(0)
       expect { fresh.build }.to raise_error(Lich::WebUI::SchemaViolationError, /focus caret requires a focus target/)
+    end
+
+    it 'refuses a focus caret without a focus revision, which would reset the caret on every render' do
+      input = fresh.text_input(key: 'cmd', value: 'look')
+      fresh.focus(input.cid)
+      fresh.focus_caret(2)
+      expect { fresh.build }.to raise_error(Lich::WebUI::SchemaViolationError, /focus caret requires a focus revision/)
     end
   end
 

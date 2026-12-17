@@ -45,6 +45,7 @@ module Lich
                        ), max: BOUNDS[:collection]), scope: :shared,
         },
         # Caret offset applied when the focus facility moves focus into a text field.
+        # Requires focus and focus_revision: the caret is placed once per revision.
         focus_caret: { shape: integer(min: 0, max: 65_536), scope: :viewer },
       }.freeze
 

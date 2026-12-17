@@ -36,3 +36,42 @@ test('keymap keys in a text_input are taken once without submitting it or reload
   await expect(input).toHaveValue('q');
   expect(await page.evaluate(() => window.keymapProbe)).toBe('still here');
 });
+
+// An open context menu owns its keys: arrows move through it even when the
+// page binds bare arrows (command recall), and nothing is sent as keymap.
+test('arrow keys navigate an open context menu instead of firing bound keymap entries', async ({ page }) => {
+  const { sent, receive } = await openRenderer(page);
+  receive({ type: 'hello', pages: [{ address: 'main' }] });
+  await expect.poll(() => sent.some(message => message.type === 'attach' && message.page === 'main')).toBe(true);
+  receive({ type: 'render', page: 'main', generation: 1,
+    bindings: { root: ['keymap'], cmd: ['submit'] },
+    facilities: { focus: 'cmd', keymap: [
+      { code: 'ArrowDown', state: 0, in_text: true }, { code: 'ArrowUp', state: 0, in_text: true }
+    ] },
+    tree: { type: 'page', cid: 'root', props: { title: 'Main' }, children: [
+      { type: 'text_input', cid: 'cmd', props: { value: '' } },
+      { type: 'group', cid: 'surface', props: { context_menu: 'menu' }, children: [
+        { type: 'label', cid: 'hint', props: { text: 'Right-click here' } }
+      ] },
+      { type: 'group', cid: 'menu', props: { menu: 'context', key: 'menu' }, children: [
+        { type: 'button', cid: 'first', props: { label: 'First' } },
+        { type: 'button', cid: 'second', props: { label: 'Second' } },
+        { type: 'button', cid: 'third', props: { label: 'Third' } }
+      ] }
+    ] } });
+  await page.locator('[data-cid="surface"]').click({ button: 'right' });
+  await expect(page.locator('button[data-cid="first"]')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('button[data-cid="second"]')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('button[data-cid="third"]')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('button[data-cid="second"]')).toBeFocused();
+  const keymaps = () => sent.filter(message => message.event === 'keymap').map(message => message.payload);
+  expect(keymaps()).toEqual([]);
+
+  await page.keyboard.press('Escape');
+  await page.locator('[data-cid="cmd"] input').focus();
+  await page.keyboard.press('ArrowUp');
+  await expect.poll(keymaps).toEqual([{ code: 'ArrowUp', state: 0 }]);
+});
