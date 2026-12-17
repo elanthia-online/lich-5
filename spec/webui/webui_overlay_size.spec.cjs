@@ -52,3 +52,28 @@ test('a clipping positioned overlay keeps its children hit-testable in the first
   expect(fresh.filter(sample => !sample.hit)).toEqual([]);
   expect(samples.filter(sample => !sample.hit)).toEqual([]);
 });
+
+// The remembered size only bridges the first frame. A child sized against the
+// overlay (the stock log has min-height: 100%) must not read the remembered
+// size back as its own, or the overlay could never shrink again.
+test('a positioned overlay still shrinks when a child is sized as a percentage of it', async ({ page }) => {
+  const layers = withButton => ({ type: 'page', cid: 'root', props: { title: withButton ? 'Tall' : 'Short' }, children: [
+    { type: 'overlay', cid: 'placed', props: { positioned: true }, children: [
+      { type: 'log', cid: 'feed', placement: { x: 0, y: 0 }, props: { lines: ['one line'], max_lines: 50 } },
+      ...(withButton ? [{ type: 'button', cid: 'low', placement: { x: 0, y: 200 }, props: { label: 'Low' } }] : [])
+    ] }
+  ] });
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'board' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'board')).toBe(true);
+  const height = () => page.locator('[data-cid="placed"]').evaluate(overlay => parseFloat(overlay.style.minHeight) || 0);
+
+  wire.receive({ type: 'render', page: 'board', generation: 1, tree: layers(true) });
+  await expect.poll(height).toBeGreaterThan(200);
+  for (let generation = 2; generation < 5; generation += 1) {
+    wire.receive({ type: 'render', page: 'board', generation, tree: layers(false) });
+    await expect(page.locator('h1')).toHaveText('Short');
+    await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 60)));
+  }
+  await expect.poll(height).toBeLessThan(100);
+});
