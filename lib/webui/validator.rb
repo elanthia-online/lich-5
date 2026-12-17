@@ -239,7 +239,7 @@ module Lich
 
       def validate_enum(shape, value, context, path)
         normalized = value.is_a?(Symbol) ? value.to_s : value
-        unless (normalized.is_a?(String) || normalized.is_a?(Integer)) && shape.fetch(:values).include?(normalized)
+        unless enum_member?(shape, value)
           violation!("must be one of #{shape.fetch(:values).map(&:to_s).uniq.join(', ')}", context, path)
         end
         normalized.is_a?(String) ? normalized.dup.freeze : normalized
@@ -277,8 +277,24 @@ module Lich
         end.freeze
       end
 
+      # Tries a union's variants in order and returns the first that accepts the value.
+      # Every refused variant raises, which is costly in a page with many union values
+      # (a composite layer is a union told apart by its required `kind`), so variants
+      # that union_candidate? proves cannot match are skipped first. Only certain
+      # refusals are skipped, so the first candidate that validates is the variant the
+      # full loop returns. If none validates, the full loop runs to build the same
+      # refusal message as before.
       def validate_union(shape, value, context, path)
-        failures = shape.fetch(:variants).filter_map do |variant|
+        variants = shape.fetch(:variants)
+        candidates = variants.select { |variant| union_candidate?(variant, value) }
+        if candidates.size < variants.size
+          candidates.each do |variant|
+            return validate_shape(variant, value, context, path)
+          rescue SchemaViolationError
+            next
+          end
+        end
+        failures = variants.filter_map do |variant|
           begin
             return validate_shape(variant, value, context, path)
           rescue SchemaViolationError => error
@@ -286,6 +302,45 @@ module Lich
           end
         end
         violation!("matches no permitted shape: #{failures.join(' | ')}", context, path)
+      end
+
+      # Returns false only when validate_shape would certainly refuse the value: the
+      # wrong Ruby class for a scalar or array variant, or a record variant whose
+      # required enum field (such as a layer's `kind`) is absent or outside the enum.
+      # Field names are looked up as a Symbol and as a String, the spellings
+      # normalize_hash_keys accepts. Anything it cannot decide cheaply is a candidate.
+      # @param shape [Hash] one variant of a union shape
+      # @param value [Object] authored value
+      # @return [Boolean] whether the variant could accept the value
+      # @api private
+      def union_candidate?(shape, value)
+        case shape[:kind]
+        when :string then value.is_a?(String)
+        when :integer then value.is_a?(Integer)
+        when :number then value.is_a?(Numeric)
+        when :boolean then value == true || value == false
+        when :array then value.is_a?(Array)
+        when :enum then enum_member?(shape, value)
+        when :record then record_candidate?(shape, value)
+        else true
+        end
+      end
+
+      def record_candidate?(shape, value)
+        return false unless value.is_a?(Hash)
+        return true if value.compare_by_identity?
+
+        shape.fetch(:fields).all? do |name, definition|
+          next true unless definition[:required] && definition.dig(:shape, :kind) == :enum
+
+          key = [name, name.to_s].find { |candidate| value.key?(candidate) }
+          !key.nil? && enum_member?(definition[:shape], value[key])
+        end
+      end
+
+      def enum_member?(shape, value)
+        normalized = value.is_a?(Symbol) ? value.to_s : value
+        (normalized.is_a?(String) || normalized.is_a?(Integer)) && shape.fetch(:values).include?(normalized)
       end
 
       def validate_component_invariants!(type, props, context)

@@ -269,11 +269,17 @@ module Lich
         apply_component_values(component, overrides)
       end
 
+      # TreeBuilder validated every component's props while building the tree, and
+      # they are frozen, so only a component with shared-value overrides is checked again.
       def apply_component_values(component, overrides)
-        props = component.props.merge(overrides.fetch(component.cid, {}))
-        validated = @validator.validate_component!(
-          component.type, props, owner: owner_label, page_id: id, cid: component.cid
-        )
+        validated = if overrides.key?(component.cid)
+                      @validator.validate_component!(
+                        component.type, component.props.merge(overrides.fetch(component.cid)),
+                        owner: owner_label, page_id: id, cid: component.cid
+                      )
+                    else
+                      component.props
+                    end
         Component.new(
           type: component.type, cid: component.cid, props: validated,
           children: component.children.map { |child| apply_component_values(child, overrides) },
