@@ -177,6 +177,34 @@ for higher in v5.27.0-beta.0 v5.26.1-beta.0 v15.26.0-beta.0; do
     "computed v5.26.0-beta.0 below existing ${higher}: rejected"
 done
 
+# Print the script's error message for a run in a repository.
+# Args: $1 = repository path, remaining args = script arguments
+run_message() {
+  local repo="$1"
+  shift
+  (cd "$repo" && bash "$PIN_SCRIPT" "$@" 2>&1 >/dev/null) || true
+}
+
+# Succeed when a message names the release_as value to re-run with.
+# Args: $1 = message, $2 = expected version, $3 = test name
+assert_suggests() {
+  local message="$1" version="$2" test_name="$3"
+  local found="no"
+  [[ "$message" == *"re-run with release_as=${version}"* ]] && found="yes"
+  assert_equals "yes" "$found" "$test_name"
+}
+
+suggest_repo="${WORK_DIR}/suggest"
+new_repo "$suggest_repo"
+git -C "$suggest_repo" tag v5.27.0
+git -C "$suggest_repo" checkout -q -b pre/beta
+add_commit "$suggest_repo" "feat(all): a feature on the beta"
+tag_off_branch "$suggest_repo" v5.29.0-beta.3
+assert_suggests "$(run_message "$suggest_repo" main HEAD)" v5.29.0-beta.4 \
+  "below the highest beta: error names the next number to pin"
+assert_suggests "$(run_message "$suggest_repo" --pin v5.28.0-beta.0 main)" v5.29.0-beta.4 \
+  "pin below the highest beta: error names the next number to pin"
+
 # --- Computed version below a pin that is not tagged yet ----------------------
 # A pin exists only as a Release-As footer until its release PR merges; a later
 # computed run must not replace it with a lower version.
@@ -191,6 +219,8 @@ add_commit "$pending_repo" "fix(all): curated after the pin"
 
 assert_equals "rejected" "$(run_status "$pending_repo" main HEAD)" \
   "computed v5.28.0-beta.0 below untagged pin v5.29.0-beta.0: rejected"
+assert_suggests "$(run_message "$pending_repo" main HEAD)" v5.29.0-beta.0 \
+  "below an untagged pin: error names that pin"
 
 same_repo="${WORK_DIR}/pending-same"
 new_repo "$same_repo"

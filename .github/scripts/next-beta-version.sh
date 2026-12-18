@@ -83,7 +83,7 @@ check_above_betas() {
   highest="$(highest_beta)"
   if [[ -n "$highest" ]] && ! version_above "$parts" "$highest"; then
     set -- $highest
-    fail "$version is not above the highest existing beta v$1.$2.$3-beta.$4; the updater would never offer it"
+    fail "$version is not above the highest existing beta v$1.$2.$3-beta.$4, so the updater would never offer it; re-run with release_as=v$1.$2.$3-beta.$(($4 + 1))"
   fi
 }
 
@@ -131,7 +131,7 @@ check_pending_pin() {
     fi
   done < <(git log --format='%(trailers:key=Release-As,valueonly)' "${stable}..${head_ref}")
   if [[ -n "$best" ]] && version_above "$best" "$mine"; then
-    fail "$head_ref already pins $best_tag, above the computed $version; pin it again with release_as to keep it"
+    fail "$head_ref already pins $best_tag, above the computed $version; re-run with release_as=$best_tag to keep it"
   fi
 }
 
