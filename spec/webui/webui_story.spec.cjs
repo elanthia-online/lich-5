@@ -117,11 +117,26 @@ test('find brings a match in a middle chunk into view, not a row at the same pla
   // It stays there once the glide and the chunks above have settled.
   await page.waitForTimeout(600);
   expect(await inView('story line 120')).toBe(true);
-  // Enter steps on: lines 20 and 120 both hold "line 20" once the query is shorter.
-  await find.fill('line 20');
-  await expect.poll(() => inView('story line 20')).toBe(true);
+  // Enter steps to the older match and Shift+Enter back to the newer one. "line 12"
+  // is in line 12 (first chunk) and in lines 120 to 129 (third chunk), newest first.
+  const count = page.locator('.webui-story-find-count');
+  await find.fill('line 12');
+  await expect(count).toHaveText('11/11');
+  await expect.poll(() => inView('story line 129')).toBe(true);
+  for (let step = 0; step < 9; step += 1) await find.press('Enter');
+  await expect(count).toHaveText('2/11');
+  await expect.poll(() => inView('story line 120')).toBe(true);
+  // The next step crosses from the third chunk to the first.
+  await find.press('Enter');
+  await expect(count).toHaveText('1/11');
+  await expect.poll(() => inView('story line 12')).toBe(true);
   await page.waitForTimeout(600);
-  expect(await inView('story line 20')).toBe(true);
+  expect(await inView('story line 12')).toBe(true);
+  await find.press('Shift+Enter');
+  await expect(count).toHaveText('2/11');
+  await expect.poll(() => inView('story line 120')).toBe(true);
+  await page.waitForTimeout(600);
+  expect(await inView('story line 120')).toBe(true);
 });
 
 const typingPage = (generation, extra) => ({ type: 'render', page: 'story', generation,
