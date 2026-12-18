@@ -307,10 +307,9 @@ test('a larger pixel step never moves a list less than a smaller one', async ({ 
   expect(Math.abs(moved[6] - await notch(page, OWN))).toBeLessThanOrEqual(1);
 });
 
-test('the wheel over a focused number box scrolls its list and leaves the number alone', async ({ page }) => {
-  // As without the glide. Chrome steps a focused number box only when a wheel
-  // listener sees the event and does not cancel it, so letting it through here
-  // would start changing values a user only meant to scroll past.
+test('the wheel over a focused number box steps the number, and scrolls its list once the box is not focused', async ({ page }) => {
+  // As on main: the browser steps a focused number box on the wheel and the
+  // list stays put. The glide leaves that event alone.
   await page.setViewportSize({ width: 600, height: 400 });
   const wire = await openRenderer(page);
   wire.receive({ type: 'hello', pages: [{ address: 'numbers' }] });
@@ -327,7 +326,16 @@ test('the wheel over a focused number box scrolls its list and leaves the number
   await amount.focus();
   await page.mouse.move(at.x + 10, at.y + at.height / 2);
   await page.mouse.wheel(0, 100);
+  const changes = () => wire.sent.filter(message => message.type === 'event' && message.cid === 'amount' && message.event === 'change');
+  await expect.poll(() => amount.inputValue()).toBe('4');
+  await expect.poll(() => changes().length).toBe(1);
+  await page.waitForTimeout(400);
+  expect(await scrollTop(page, BOX)).toBe(0);
+
+  // Not focused, the same notch is the list's.
+  await amount.evaluate(input => input.blur());
+  await page.mouse.wheel(0, 100);
   await expect.poll(() => scrollTop(page, BOX)).toBeGreaterThan(20);
-  expect(await amount.inputValue()).toBe('5');
-  expect(wire.sent.filter(message => message.type === 'event' && message.cid === 'amount' && message.event === 'change')).toEqual([]);
+  expect(await amount.inputValue()).toBe('4');
+  expect(changes().length).toBe(1);
 });
