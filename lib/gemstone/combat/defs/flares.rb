@@ -418,11 +418,18 @@ module Lich
           # Parser, so the definitions load and parse on their own.
           ANY_TAG = /<[^>]*>/.freeze
 
-          # Parse a flare announce line.
+          # Parses a flare announcement.
           #
-          # @return [Hash, nil] { name:, damaging:, aoe:, spawns:, target:, weapon: }
-          #   target is the named capture when the pattern has one (may be nil);
-          #   weapon is { id:, name: } when the line links the flaring weapon.
+          # @param line [String] game output line, optionally containing XML markup
+          # @return [Hash{Symbol => Symbol, Boolean, String, Hash{Symbol => Integer, String}}, nil]
+          #   nil if no definition matches. A match includes :name, :damaging, :aoe,
+          #   and :spawns. Optional keys are :target and :attacker (raw captures)
+          #   and :weapon (linked weapon with an Integer :id and String :name).
+          # @note The parser omits :attacker when the capture is absent or reads
+          #   "you", "your", or "yourself" after removing tags and trimming spaces
+          #   (case-insensitive). The recorder sets flares.ours to 1 when :attacker
+          #   is nil or reads "you" or "your" after trimming spaces (case-insensitive),
+          #   provided the event has no foreign caster. It stores 0 otherwise.
           def self.parse(line)
             table = TABLE
             return nil if table.rejects?(line)

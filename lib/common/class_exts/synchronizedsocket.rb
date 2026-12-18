@@ -449,6 +449,13 @@ module Lich
         !@stream_stack.empty?
       end
 
+      # Updates the frontend stream stack from one queued write argument.
+      # A push adds an ID or an anonymous entry. A pop removes the most recent
+      # matching ID, or the top entry if there is no match. A prompt clears the stack.
+      #
+      # @param payload [Object] queued write argument scanned via #to_s
+      # @return [String] the string scanned for stream tags
+      # @api private
       def note_stream_xml!(payload)
         payload.to_s.scan(/<[^<>]+>/) do |tag|
           if tag.match?(/\A<pushStream\b/i)
