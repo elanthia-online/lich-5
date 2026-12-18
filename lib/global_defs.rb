@@ -1480,8 +1480,9 @@ end
 # @param lines [Numeric, String, Regexp, Array] optional line count followed by
 #   optional patterns. Arguments are flattened. A leading Numeric, or a leading
 #   String whose #to_i is nonzero, supplies the count before filtering. The
-#   count is meant to be positive: 0 keeps the whole buffer and a negative
-#   count drops that many of the oldest lines. A
+#   count is meant to be positive: 0 keeps the whole buffer, and a negative
+#   count drops that many of the oldest lines or, if it is larger than the
+#   buffer, raises NoMethodError. A
 #   Regexp cannot come first: the count test calls #to_i on the first argument
 #   and Regexp has none, so put a count before it. Patterns are joined with |
 #   into a regexp compiled with /i. Strings match case-insensitively; a Regexp
