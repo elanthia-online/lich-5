@@ -30,6 +30,10 @@ on:
         description: "Force the first prerelease to end in .0 (e.g., 5.13.0-beta.0)"
         type: boolean
         default: true
+      release_as:
+        description: "Pin this prerelease version (e.g., v5.28.0-beta.0); empty computes it"
+        required: false
+        default: ""
 
   # workflow_run:
   #   workflows: ["Curate Pre Branch (Cherry-pick PRs)"]
@@ -169,7 +173,7 @@ jobs:
 
       # Seed a Release-As footer ONLY for the first prerelease on this branch
       - name: Seed Release-As for initial beta.0 (first run only)
-        if: ${{ inputs.seed_beta_zero }}
+        if: ${{ inputs.seed_beta_zero && inputs.release_as == '' }}
         shell: bash
         run: |
           # If destination branch existed at job start, do not seed .0 again
@@ -254,18 +258,46 @@ jobs:
 
       - name: Smart Release-As based on commit types
         shell: bash
+        env:
+          RELEASE_AS: ${{ inputs.release_as }}
         run: |
           set -euo pipefail
           git fetch --tags origin main
 
-          # Next minor when a feat commit exists since the latest stable tag,
-          # else next patch; the beta number follows the highest existing beta
-          # tag for that version (beta.0 when there is none). Empty when no
-          # stable tag exists.
-          NEXT="$(bash .github/scripts/next-beta-version.sh origin/main HEAD)"
-          if [[ -z "$NEXT" ]]; then
-            echo "No stable tag detected; skipping pin."
-            exit 0
+          if [[ -n "$RELEASE_AS" ]]; then
+            # Explicit pin, for when the next stable version is decided but
+            # not yet tagged (its release PR is still open on main).
+            NEXT="v${RELEASE_AS#v}"
+            if ! [[ "$NEXT" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
+              echo "::error::release_as must look like v5.28.0-beta.0 (got '$RELEASE_AS')"
+              exit 1
+            fi
+            if git rev-parse -q --verify "refs/tags/$NEXT" >/dev/null; then
+              echo "::error::Tag $NEXT already exists"
+              exit 1
+            fi
+            # The beta channel offers a prerelease only when its base is above
+            # the latest stable tag; a pin at or below it strands beta users.
+            STABLE="$(git tag -l 'v[0-9]*' --merged origin/main \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+            BASE="${NEXT%%-*}"
+            if [[ -n "$STABLE" ]]; then
+              TOP="$(printf '%s\n%s\n' "$STABLE" "$BASE" | sort -V | tail -n1)"
+              if [[ "$BASE" == "$STABLE" || "$TOP" != "$BASE" ]]; then
+                echo "::error::release_as base $BASE is not above the latest stable tag $STABLE"
+                exit 1
+              fi
+            fi
+          else
+            # Next minor when a feat commit exists since the latest stable tag,
+            # else next patch; the beta number follows the highest existing
+            # beta tag for that version (beta.0 when there is none). Empty when
+            # no stable tag exists.
+            NEXT="$(bash .github/scripts/next-beta-version.sh origin/main HEAD)"
+            if [[ -z "$NEXT" ]]; then
+              echo "No stable tag detected; skipping pin."
+              exit 0
+            fi
           fi
 
           echo "Setting Release-As: ${NEXT}"
