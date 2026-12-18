@@ -305,3 +305,50 @@ test('a render that removes the control under the pointer during the delay opens
   await page.waitForTimeout(800);
   expect(await page.evaluate(() => window.tipTexts)).toEqual([]);
 });
+
+test('a tip whose target loses it hides on a page redrawn faster than the second look', async ({ page }) => {
+  const { wire, center, tip } = await openStill(page);
+  const still = tooltip => ({ type: 'page', cid: 'root', props: { title: 'Tips' }, children: [
+    { type: 'stack', cid: 'outer', props: {}, children: [
+      { type: 'button', cid: 'go', props: tooltip ? { label: 'Go', tooltip } : { label: 'Go' } },
+      { type: 'text', cid: 'words', props: { content: 'Words with no tip of their own' } }
+    ] }
+  ] });
+  let generation = 2, tooltip = 'Go tip';
+  const send = () => wire.receive({ type: 'render', page: 'tips', generation: generation += 1, bindings: {}, tree: still(tooltip) });
+  send();
+  // Faster than the 120 ms the second look waits.
+  const ticker = setInterval(send, 100);
+  try {
+    await page.mouse.move(...await center('[data-cid="go"]'));
+    await expect.poll(tip, { timeout: 3000 }).toBe('Go tip');
+    tooltip = null;
+    await expect.poll(tip, { timeout: 2500 }).toBeNull();
+  } finally {
+    clearInterval(ticker);
+  }
+});
+
+test('a press on one table cell leaves the other cells their tips', async ({ page }) => {
+  const { wire, tip } = await openStill(page);
+  wire.receive({ type: 'render', page: 'tips', generation: 2, bindings: { notes: ['selection_change'] },
+    tree: { type: 'page', cid: 'root', props: { title: 'Tips' }, children: [
+      { type: 'table', cid: 'notes', props: { headers: true, selection: 'single',
+        columns: [{ key: 'name', label: 'Name', width: 120, resizable: true }, { key: 'note', label: 'Note', width: 160, resizable: true }],
+        rows: [{ key: 'a', cells: { name: 'Alpha', note: 'First note' } }, { key: 'b', cells: { name: 'Beta', note: 'Second note' } }] } }
+    ] } });
+  const cell = text => page.evaluate(text => {
+    const rect = [...document.querySelectorAll('td')].find(td => td.textContent === text).getBoundingClientRect();
+    return [rect.x + rect.width / 2, rect.y + rect.height / 2];
+  }, text);
+  await expect(page.locator('td', { hasText: 'Second note' })).toBeVisible();
+  await page.mouse.move(...await cell('Alpha'));
+  await expect.poll(tip, { timeout: 3000 }).toBe('Alpha');
+  await page.mouse.click(...await cell('Alpha'));
+  expect(await tip()).toBeNull();
+  // The pressed cell stays quiet; another cell is another thing.
+  await page.mouse.move(...await cell('Second note'));
+  await expect.poll(tip, { timeout: 3000 }).toBe('Second note');
+  await page.mouse.move(...await cell('Alpha'));
+  await expect.poll(tip, { timeout: 3000 }).toBe('Alpha');
+});
