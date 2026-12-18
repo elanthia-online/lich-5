@@ -237,7 +237,8 @@ RSpec.describe Lich::Common::ScriptListFeed do
     end
 
     it 'folds a burst of changes into one send' do
-      stub_const("#{described_class}::SETTLE", 0.5)
+      settle = 0.5
+      stub_const("#{described_class}::SETTLE", settle)
       described_class.start
 
       # Pace the burst so it spans more than one scheduler pass.
@@ -246,9 +247,12 @@ RSpec.describe Lich::Common::ScriptListFeed do
         described_class.changed!
         sleep 0.02
       end
+      # Wait for the first send: a feed thread that wakes late left none after a
+      # fixed sleep.
       deadline = Time.now + 2
       sleep 0.01 until subscriber.written.any? || Time.now > deadline
-      sleep 0.7
+      # Then past one more settle, so a second send would have come by now.
+      sleep settle + 0.2
       expect(subscriber.written).to contain_exactly(a_string_ending_with('s0:0,s1:0,s2:0"/>'))
     end
   end
