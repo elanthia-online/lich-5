@@ -292,6 +292,13 @@ test('a taken key sends no key_release; a pass key, a key not bound and a later 
   assert.equal(reached, 1, 'other listeners still see the release');
   assert.deepEqual(during(() => { fire('keydown', 'r', 'KeyR'); fire('keyup', 'r', 'KeyR'); }), ['key_press', 'key_release']);
   assert.deepEqual(during(() => { fire('keydown', 'p', 'KeyP'); fire('keyup', 'p', 'KeyP'); }), ['keymap', 'key_press', 'key_release']);
+  // The modifier is let go first: the repeats are plain presses, so the release follows them.
+  assert.deepEqual(during(() => {
+    fire('keydown', 'r', 'KeyR', { ctrlKey: true });
+    fire('keydown', 'r', 'KeyR', { repeat: true });
+    fire('keydown', 'r', 'KeyR', { repeat: true });
+    fire('keyup', 'r', 'KeyR');
+  }), ['keymap', 'key_press', 'key_press', 'key_release']);
   // The release went to another window: the next press starts clean.
   assert.deepEqual(during(() => {
     fire('keydown', 'r', 'KeyR', { ctrlKey: true });
