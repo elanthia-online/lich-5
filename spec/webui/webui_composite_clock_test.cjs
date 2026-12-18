@@ -83,6 +83,19 @@ test('a compact countdown shows the largest unit, rounded up, and steps down thr
   assert.deepEqual(read(), ['2h', '59s', 'done']);
 });
 
+test('a compact countdown crossing an hour goes from 1h to 59m, never 60m', t => {
+  const { render, advance } = fixture(t);
+  const label = render([{ kind: 'label', x: 0, y: 0, text: '', countdown: { end: T0 + 3_600_500, format: 'compact' } }])
+    .querySelector('.composite-label');
+  const seen = [label.textContent];
+  // Sampled mid-second: 3601 s left, then 3600, 3599, 3541 and 3540.
+  for (const step of [1_000, 1_000, 58_000, 1_000]) {
+    advance(step);
+    seen.push(label.textContent);
+  }
+  assert.deepEqual(seen, ['2h', '1h', '1h', '1h', '59m']);
+});
+
 test('a countdown already past its end shows the text and arms no timer', t => {
   const { render, pending } = fixture(t);
   const label = render([{ kind: 'label', x: 0, y: 0, text: 'Ready', countdown: { end: T0 - 1 } }])
