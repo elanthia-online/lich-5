@@ -256,16 +256,48 @@ test('a redraw between the click and the check does not take the focus from an o
   await expect(cmd).not.toBeFocused();
 });
 
-test('a focused listbox option keeps the focus, and the rest of the listbox does not', async ({ page }) => {
+test('a listbox option reached by keyboard keeps the focus when it is activated', async ({ page }) => {
+  await openHome(page);
+  const choice = page.locator('button[data-cid="choice"]');
+  await choice.focus();
+  for (const key of ['Space', 'Enter']) {
+    await page.keyboard.press(key);
+    await page.waitForTimeout(50);
+    await expect(choice).toBeFocused();
+  }
+});
+
+test('a clicked listbox option keeps the focus only where the click focuses it', async ({ page }) => {
   const { cmd } = await openHome(page);
   const choice = page.locator('button[data-cid="choice"]');
-  // WebKit does not focus a button on a click; a keyboard user gets there by Tab.
-  await choice.focus();
+  // Chromium focuses a button on a click and the option keeps it. WebKit on
+  // Windows and macOS leaves the focus on <body>, and the caret goes home.
+  await page.evaluate(() => window.addEventListener('pointerup', () => {
+    window.clickFocusedOption = document.activeElement?.dataset.cid === 'choice';
+  }, { capture: true, once: true }));
+  await blur(page);
   await choice.click();
   await page.waitForTimeout(50);
-  await expect(choice).toBeFocused();
+  const focused = await page.evaluate(() => window.clickFocusedOption);
+  expect(typeof focused).toBe('boolean');
+  await expect(focused ? choice : cmd).toBeFocused();
+  // The rest of the listbox takes no focus, so the caret goes home everywhere.
   await blur(page);
   await page.locator('[data-cid="choices-title"]').click();
+  await expect(cmd).toBeFocused();
+});
+
+test('a click on a listbox option that leaves the focus on the page goes home', async ({ page }) => {
+  const { cmd } = await openHome(page);
+  const choice = page.locator('button[data-cid="choice"]');
+  // What WebKit on Windows and macOS does with a clicked button, in any engine:
+  // the mousedown takes the focus off the focused option and gives it to nothing.
+  await choice.evaluate(button => button.addEventListener('mousedown', event => {
+    event.preventDefault();
+    document.activeElement?.blur();
+  }));
+  await choice.focus();
+  await choice.click();
   await expect(cmd).toBeFocused();
 });
 
