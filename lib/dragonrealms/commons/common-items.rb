@@ -949,6 +949,116 @@ module Lich
         THROWN_AWAY_LOCK.synchronize { Array(@thrown_away_ids).include?(id) }
       end
 
+      # A leading article on an inventory feed item's long name ("some dried
+      # red flowers").
+      FEED_NAME_ARTICLE = /\A(?:an?|some|the)\s+/i.freeze
+
+      # The reply to `count #<id>` of a stack: "You count out 25 pieces of
+      # material there."
+      STACK_COUNT_PATTERN = /^You count out (\d+) pieces/.freeze
+
+      # The start of the reply to `count #<id>` of a stack of one piece:
+      # "There is only one part left of the burnt incense."
+      STACK_ONE_PART = 'There is only one part'
+
+      # Replies to `count #<id>`: the count, one part, or nothing by that id.
+      STACK_COUNT_REPLIES = [STACK_COUNT_PATTERN, /^#{STACK_ONE_PART}/, /^I could not find/, /^What were you/].freeze
+
+      # An inventory feed item's full name: its long name, else its short
+      # name, without the leading article, lowercased.
+      #
+      # @param item [Lich::Common::Inventory::Item]
+      # @return [String] e.g. "dried red flowers"
+      # @example Feed item long="some dried red flowers"
+      #   DRCI.feed_full_name(item) #=> "dried red flowers"
+      def feed_full_name(item)
+        (item.long || item.name).to_s.sub(FEED_NAME_ARTICLE, '').strip.downcase
+      end
+
+      # Whether a get by id reaches an inventory feed item: it sits directly
+      # in an open container ("in" relation), not in one reached another way
+      # (an eddy's +in_selector+), not in a trash can (a worn bucket lists
+      # what was dropped in until it is flushed, {trash_storage}, the player's
+      # +custom_trash_storage+ included), and was not thrown away
+      # ({thrown_away?}).
+      #
+      # @param item [Lich::Common::Inventory::Item]
+      # @return [Boolean]
+      def reachable_feed_item?(item)
+        bag = item.parent_item
+        return false unless item.relation == 'in' && !bag.nil? && bag.container? && !bag.closed? && bag.in_selector.nil?
+
+        !trash_storage.include?(bag.noun.to_s.downcase) && !thrown_away?(item.id)
+      end
+
+      # The items carried whose full name is exactly +full_name+
+      # ({feed_full_name}) and that a get by id reaches
+      # ({reachable_feed_item?}), in the feed's order. Built for stacks whose
+      # name the game's adjective and noun matching can't reach: the shop's
+      # "dried red flowers" answer to `tap my red flower` but not to `tap my
+      # dried flower`, and "red flower" reaches the fresh "red flowers" too.
+      #
+      # @param full_name [String] e.g. "dried red flowers"; a leading article
+      #   and the case are ignored
+      # @param snapshot [Lich::Common::Inventory::Snapshot, nil] the listing
+      #   to search; nil asks the feed for one ({Lich::Common::Inventory.refresh})
+      # @return [Array<Lich::Common::Inventory::Item>, nil] nil when the feed
+      #   gives no listing
+      # @example
+      #   DRCI.stacks_named('dried red flowers')&.map(&:id) #=> ["79829034"]
+      def stacks_named(full_name, snapshot: nil)
+        snapshot ||= Lich::Common::Inventory.refresh
+        return nil unless snapshot
+
+        wanted = full_name.to_s.sub(FEED_NAME_ARTICLE, '').strip.downcase
+        snapshot.all.select { |item| reachable_feed_item?(item) && feed_full_name(item) == wanted }
+      end
+
+      # The items carried that a name means, in hand or directly in an open
+      # container a get reaches ({reachable_feed_item?}), in the feed's order.
+      # The name's last word is the item's noun (a trailing "s" aside) and each
+      # other word is a word of the item's full name ({feed_full_name}): "coal
+      # nugget" means "a massive coal nugget", "alcohol" means "some grain
+      # alcohol". Stricter than the game's TAP, which takes the last word as
+      # the start of a noun, so "water" would also mean a waterskin. One
+      # listing answers any number of names, where {exists?} sends a TAP each.
+      #
+      # @param name [String] e.g. "coal nugget"; a leading article and the
+      #   case are ignored
+      # @param snapshot [Lich::Common::Inventory::Snapshot, nil] the listing
+      #   to search; nil asks the feed for one ({Lich::Common::Inventory.refresh})
+      # @return [Array<Lich::Common::Inventory::Item>, nil] nil when the feed
+      #   gives no listing; empty for a blank name
+      # @example
+      #   DRCI.carried_named('coal nugget')&.map(&:id) #=> ["79862047"]
+      def carried_named(name, snapshot: nil)
+        snapshot ||= Lich::Common::Inventory.refresh
+        return nil unless snapshot
+
+        words = name.to_s.strip.sub(FEED_NAME_ARTICLE, '').downcase.split
+        return [] if words.empty?
+
+        noun = words.last.delete_suffix('s')
+        snapshot.all.select do |item|
+          item.noun.to_s.downcase.delete_suffix('s') == noun && (words[0..-2] - feed_full_name(item).split).empty? &&
+            (item.held? || reachable_feed_item?(item))
+        end
+      end
+
+      # The pieces in one stack, by its id (`count #<id>`).
+      #
+      # @param id [String, Integer] the stack's id, with or without "#"
+      # @return [Integer] the pieces; 1 for a one-piece stack; 0 when nothing
+      #   has that id or the reply gives no count
+      # @example
+      #   DRCI.count_stack('79829034') #=> 25
+      def count_stack(id)
+        reply = DRC.bput("count ##{id.to_s.delete_prefix('#')}", *STACK_COUNT_REPLIES).to_s
+        return 1 if reply.start_with?(STACK_ONE_PART)
+
+        reply[STACK_COUNT_PATTERN, 1].to_i
+      end
+
       # Disposes of an item already in hand. Never GETs: see {dispose_trash}.
       #
       # @return [Boolean] true if disposed, false if not
