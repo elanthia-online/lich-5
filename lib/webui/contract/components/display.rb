@@ -25,7 +25,7 @@ module Lich
               properties: {
                 lines: property(array(union(string(:log_line), array(string(:log_line), max: BOUNDS[:collection])), max: BOUNDS[:log_lines]), required: true),
                 max_lines: property(integer(min: 1, max: BOUNDS[:log_lines]), required: true),
-                follow: property(BOOL, default: true), wrap: property(enum(:word, :word_char, :none), default: :word),
+                follow: property(BOOL, default: true), wrap: property(enum(:word, :word_char, :none), default: 'word'),
               }, children: :none, events: {}, value: nil,
             },
             progress: {
