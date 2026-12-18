@@ -79,8 +79,11 @@ test('selected text keeps the browser context menu, but only over the selection'
   const { point, browserMenu, selectPlain } = await openMenus(page);
   await selectPlain();
   expect(await browserMenu(await point('[data-cid="plain"]'))).toBe(true);
-  // A right-click on empty space drops the selection first, so that proves
-  // nothing. A button keeps it: the selection is still there, elsewhere.
+  // Empty space is an ancestor of the selected text, not the selection: the
+  // browser drops the selection on that press, and its page menu would open.
+  await selectPlain();
+  expect(await browserMenu([560, 780])).toBe(false);
+  // A button leaves the selection where it is, elsewhere.
   await selectPlain();
   expect(await browserMenu(await point('[data-cid="press"]'))).toBe(false);
   expect(await page.evaluate(() => getSelection().toString())).toContain('Plain words');
