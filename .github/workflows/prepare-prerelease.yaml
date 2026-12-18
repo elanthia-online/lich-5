@@ -58,6 +58,7 @@ jobs:
         env:
           RAW_TARGET: ${{ inputs.target_branch }}
           RAW_BASE:   ${{ inputs.base_branch }}
+          RELEASE_AS: ${{ inputs.release_as }}
         run: |
           set -euo pipefail
           die(){ echo "::error::$*"; exit 1; }
@@ -84,6 +85,18 @@ jobs:
               TARGET="pre/beta/$TARGET"
             else
               die "Target '$TARGET' must be 'pre/beta' or 'pre/beta/<slug>'."
+            fi
+          fi
+
+          # Check the release_as format here, before any step pushes. The checks
+          # that need tags run in the pin step (next-beta-version.sh --pin, which
+          # applies this same pattern).
+          if [[ -n "${RELEASE_AS:-}" ]]; then
+            NUM='(0|[1-9][0-9]*)'
+            if ! [[ "v${RELEASE_AS#v}" =~ ^v${NUM}\.${NUM}\.${NUM}-beta\.${NUM}$ ]]; then
+              # Non-printing characters are replaced so a line break in the
+              # input cannot start a workflow command in the log.
+              die "release_as must look like v5.28.0-beta.0, with no leading zeros (got '${RELEASE_AS//[^[:print:]]/?}')."
             fi
           fi
       
@@ -264,36 +277,30 @@ jobs:
           set -euo pipefail
           git fetch --tags origin main
 
+          # With release_as, pin that version (a stable release is decided but not
+          # yet tagged); otherwise compute it. Either way the helper refuses a
+          # version that is not above the highest existing beta, and a pin whose
+          # base is not above the latest stable tag.
+          #
+          # The helper is read from origin/main, not from the prerelease branch
+          # checked out here, which may predate the current helper.
+          helper() {
+            git show origin/main:.github/scripts/next-beta-version.sh | bash -s -- "$@"
+          }
           if [[ -n "$RELEASE_AS" ]]; then
-            # Explicit pin, for when the next stable version is decided but
-            # not yet tagged (its release PR is still open on main).
-            NEXT="v${RELEASE_AS#v}"
-            if ! [[ "$NEXT" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-beta\.[0-9]+$ ]]; then
-              echo "::error::release_as must look like v5.28.0-beta.0 (got '$RELEASE_AS')"
+            if ! NEXT="$(helper --pin "$RELEASE_AS" origin/main)"; then
+              echo "::error::release_as rejected; see the message above."
               exit 1
-            fi
-            if git rev-parse -q --verify "refs/tags/$NEXT" >/dev/null; then
-              echo "::error::Tag $NEXT already exists"
-              exit 1
-            fi
-            # The beta channel offers a prerelease only when its base is above
-            # the latest stable tag; a pin at or below it strands beta users.
-            STABLE="$(git tag -l 'v[0-9]*' --merged origin/main \
-              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
-            BASE="${NEXT%%-*}"
-            if [[ -n "$STABLE" ]]; then
-              TOP="$(printf '%s\n%s\n' "$STABLE" "$BASE" | sort -V | tail -n1)"
-              if [[ "$BASE" == "$STABLE" || "$TOP" != "$BASE" ]]; then
-                echo "::error::release_as base $BASE is not above the latest stable tag $STABLE"
-                exit 1
-              fi
             fi
           else
             # Next minor when a feat commit exists since the latest stable tag,
             # else next patch; the beta number follows the highest existing
             # beta tag for that version (beta.0 when there is none). Empty when
             # no stable tag exists.
-            NEXT="$(bash .github/scripts/next-beta-version.sh origin/main HEAD)"
+            if ! NEXT="$(helper origin/main HEAD)"; then
+              echo "::error::No prerelease version pinned; see the message above."
+              exit 1
+            fi
             if [[ -z "$NEXT" ]]; then
               echo "No stable tag detected; skipping pin."
               exit 0
