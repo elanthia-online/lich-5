@@ -299,6 +299,32 @@ test('a taken key sends no key_release; a pass key, a key not bound and a later 
     fire('keydown', 'r', 'KeyR', { repeat: true });
     fire('keyup', 'r', 'KeyR');
   }), ['keymap', 'key_press', 'key_press', 'key_release']);
+  // The modifier comes down late: the page saw the press, so it gets the release.
+  assert.deepEqual(during(() => {
+    fire('keydown', 'r', 'KeyR');
+    fire('keydown', 'r', 'KeyR', { ctrlKey: true, repeat: true });
+    fire('keyup', 'r', 'KeyR');
+  }), ['key_press', 'key_release']);
+  // The modifier goes up and comes back down within one hold.
+  assert.deepEqual(during(() => {
+    fire('keydown', 'r', 'KeyR', { ctrlKey: true });
+    fire('keydown', 'r', 'KeyR', { repeat: true });
+    fire('keydown', 'r', 'KeyR', { ctrlKey: true, repeat: true });
+    fire('keyup', 'r', 'KeyR');
+  }), ['keymap', 'key_press', 'key_release']);
+  // Every hold of one to five keydowns, each with or without the modifier:
+  // the page gets key_release exactly when it got a key_press.
+  for (let length = 1; length <= 5; length += 1) {
+    for (let mask = 0; mask < 2 ** length; mask += 1) {
+      const held = Array.from({ length }, (_unused, index) => Boolean(mask & (1 << index)));
+      const seen = during(() => {
+        held.forEach((ctrlKey, index) => fire('keydown', 'r', 'KeyR', { ctrlKey, repeat: index > 0 }));
+        fire('keyup', 'r', 'KeyR');
+      });
+      assert.equal(seen.includes('key_release'), seen.includes('key_press'), `hold ${held.map(ctrl => (ctrl ? 'C' : '-')).join('')}: ${seen}`);
+      assert.equal(seen.filter(name => name === 'key_release').length <= 1, true);
+    }
+  }
   // The release went to another window: the next press starts clean.
   assert.deepEqual(during(() => {
     fire('keydown', 'r', 'KeyR', { ctrlKey: true });
