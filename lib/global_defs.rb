@@ -1073,9 +1073,10 @@ end
 #   keeps its own flags.
 # @return [String, Integer, nil] With no patterns, the title before the first
 #   comma with a leading '[' removed, or nil if the title has no first segment.
-#   A title with no comma keeps its closing ']'. With patterns, the match
-#   offset in that segment (counting any leading bracket), or nil if there is
-#   no match.
+#   The familiar title is the raw line, so a title with no comma keeps the
+#   rest of it: the closing ']', any room number the game prints, and the
+#   trailing newline. With patterns, the match offset in that segment
+#   (counting any leading bracket), or nil if there is no match.
 def checkfamarea(*strings)
   strings.flatten!
   if strings.empty? then return XMLData.familiar_room_title.split(',').first.delete_prefix('[') end
@@ -1478,7 +1479,9 @@ end
 #
 # @param lines [Numeric, String, Regexp, Array] optional line count followed by
 #   optional patterns. Arguments are flattened. A leading Numeric, or a leading
-#   String whose #to_i is nonzero, supplies the count before filtering. A
+#   String whose #to_i is nonzero, supplies the count before filtering. The
+#   count is meant to be positive: 0 keeps the whole buffer and a negative
+#   count drops that many of the oldest lines. A
 #   Regexp cannot come first: the count test calls #to_i on the first argument
 #   and Regexp has none, so put a count before it. Patterns are joined with |
 #   into a regexp compiled with /i. Strings match case-insensitively; a Regexp
