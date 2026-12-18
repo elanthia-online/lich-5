@@ -6,6 +6,7 @@ require_relative '../gui/utilities'
 require_relative '../gui/account_manager'
 require_relative '../gui/game_selection'
 require_relative 'authenticator'
+require_relative 'account_characters'
 require_relative 'login_helpers'
 
 module Lich
@@ -450,29 +451,21 @@ module Lich
               legacy: true
             )
 
-            # An instance with no characters adds no entries, so the instances --prune may
-            # clear come from what the server listed, not from the characters returned.
-            prune_codes = prune ? prunable_game_codes(auth_data, game_codes) : []
-            skipped_codes = prune ? incomplete_prune_codes(auth_data, game_codes) : []
-
-            unless auth_data.is_a?(Array) && (!auth_data.empty? || !prune_codes.empty?)
-              puts "error: Authentication failed or no characters found"
-              Lich.log "error: CLI refresh characters failed - game server authentication failed for '#{account}'"
+            begin
+              selection = AccountCharacters.select(auth_data, game_codes: game_codes, prune: prune)
+            rescue AccountCharacters::Error => e
+              puts "error: #{e.message}"
+              detail = if e.reason == :auth_failed
+                         'game server authentication failed'
+                       else
+                         "no characters on #{game_codes.join(', ')}"
+                       end
+              Lich.log "error: CLI refresh characters failed - #{detail} for '#{account}'"
               return 3
             end
 
             Lich.log "info: Authentication successful - found #{auth_data.length} character(s)"
-
-            if game_codes
-              instances = game_codes.join(', ')
-              auth_data = auth_data.select { |char_data| char_data.is_a?(Hash) && game_codes.include?(char_data[:game_code]) }
-              if auth_data.empty? && prune_codes.empty?
-                puts "error: No characters found on #{instances}"
-                Lich.log "error: CLI refresh characters failed - no characters on #{instances} for '#{account}'"
-                return 3
-              end
-              Lich.log "info: Keeping #{auth_data.length} character(s) on #{instances}"
-            end
+            Lich.log "info: Keeping #{selection.characters.length} character(s) on #{game_codes.join(', ')}" if game_codes
             found = game_codes ? "found on #{game_codes.join(', ')}" : 'found'
 
             # Determine frontend
@@ -490,37 +483,16 @@ module Lich
                                   end
                                 end
 
-            # Convert authentication data to character list
-            character_list = Lich::Common::GUI::AccountManager.convert_auth_data_to_characters(
-              auth_data,
-              selected_frontend || 'stormfront'
-            )
-
-            # Defensive guard: on the only production path here (EAccess.auth's legacy
-            # branch) every entry carries char_name/game_name/game_code, so this can't
-            # currently happen. Guards against convert_auth_data_to_characters's filter (or
-            # the auth path) changing later and silently reporting "success (0 found)" -
-            # or, with prune, removing every stored character because none were converted.
-            # An empty auth_data only gets here with prune, when a listed instance really
-            # has no characters.
-            if character_list.empty? && !auth_data.empty?
-              puts "error: No valid characters found after conversion"
+            begin
+              changes = AccountCharacters.changes(selection, yaml_data['accounts'][account]['characters'], selected_frontend)
+            rescue AccountCharacters::Error => e
+              puts "error: #{e.message}"
               Lich.log "error: CLI refresh characters failed - conversion produced no characters for '#{account}'"
               return 3
             end
-
-            # Keep only characters the server reports that aren't already stored. A stored
-            # character is the user's own record - they chose its frontend, custom launch,
-            # and favorite flag - so a refresh must not restate it. add_or_update_account
-            # keys character identity on char_name+game_code+frontend+custom_launch, and
-            # every record built here carries the one selected frontend and a nil custom
-            # launch, so handing it a stored character under any other frontend or launch
-            # config would append a second entry rather than match the existing one.
-            stored_characters = yaml_data['accounts'][account]['characters']
-            new_characters = reject_stored_characters(character_list, stored_characters)
-            # Listed means what the server returned, not what conversion kept, so a
-            # conversion that drops some entries can't turn them into removals.
-            unlisted = prune ? unlisted_characters(stored_characters, auth_data.grep(Hash), prune_codes) : []
+            new_characters = changes.new_characters
+            unlisted = changes.unlisted
+            skipped_codes = selection.skipped_codes
 
             # Merge into existing account using AccountManager (preserves other data)
             unless new_characters.empty? ||
@@ -553,7 +525,7 @@ module Lich
 
             summary = [new_characters.empty? ? 'no new characters' : "#{new_characters.length} added"]
             summary << "#{removed.length} removed" if prune
-            summary << "#{character_list.length} #{found}"
+            summary << "#{changes.found} #{found}"
             puts "success: Characters refreshed for account '#{account}' (#{summary.join(', ')})"
             Lich.log "info: Characters refreshed for account '#{account}' (#{summary.join(', ')})"
             if !new_characters.empty? && (selected_frontend.nil? || selected_frontend.empty?)
@@ -595,10 +567,9 @@ module Lich
           account = account.upcase
 
           data_dir = DATA_DIR
-          yaml_file = Lich::Common::Authentication::EntryStore.yaml_file_path(data_dir)
 
           begin
-            selected_frontend = frontend || determine_predominant_frontend(yaml_file, account) || 'stormfront'
+            selected_frontend = frontend || AccountCharacters.default_frontend(data_dir, account)
 
             character_data = {
               char_name: char_name,
@@ -744,89 +715,40 @@ module Lich
         end
 
         # @api private
-        # The instances whose stored characters a prune may remove: those the legacy
-        # enumeration listed, narrowed to game_codes when given. A result without
-        # that list (anything but an EAccess::LegacyCharacterList) prunes nothing.
-        #
+        # @see AccountCharacters.prunable_game_codes
         # @param auth_data [Object] the legacy authentication result
         # @param game_codes [Array<String>, nil] the --game-code filter, if any
         # @return [Array<String>] game codes that may be pruned
         def self.prunable_game_codes(auth_data, game_codes)
-          return [] unless auth_data.respond_to?(:enumerated_game_codes)
-
-          listed = auth_data.enumerated_game_codes
-          game_codes ? listed & game_codes : listed.dup
+          AccountCharacters.prunable_game_codes(auth_data, game_codes)
         end
 
         # @api private
-        # The instances a prune skips because their character list came back
-        # incomplete (see EAccess.character_count_matches?), narrowed to game_codes
-        # when given.
-        #
+        # @see AccountCharacters.incomplete_prune_codes
         # @param auth_data [Object] the legacy authentication result
         # @param game_codes [Array<String>, nil] the --game-code filter, if any
         # @return [Array<String>] game codes read in part
         def self.incomplete_prune_codes(auth_data, game_codes)
-          return [] unless auth_data.respond_to?(:incomplete_game_codes)
-
-          incomplete = auth_data.incomplete_game_codes
-          game_codes ? incomplete & game_codes : incomplete.dup
+          AccountCharacters.incomplete_prune_codes(auth_data, game_codes)
         end
 
         # @api private
-        # The stored characters a prune removes: those on a prunable instance that the
-        # server's list no longer includes. Identity is char_name + game_code, as in
-        # reject_stored_characters, so each character appears once however many
-        # records (frontends, custom launches) it has.
-        #
-        # A stored name is kept when a name listed on the same instance is a strict,
-        # case-insensitive prefix of it. A C reply cut inside its last name still
-        # has as many pairs as its header says (see EAccess.character_count_matches?),
-        # so "Idavoll" cut to "Ida" would otherwise read as Idavoll gone. The cost
-        # is that a real "Ida" keeps a moved "Idavoll" from being pruned.
-        #
+        # @see AccountCharacters.unlisted_characters
         # @param stored [Array<Hash>, nil] the account's entry.yaml characters (string keys)
         # @param fetched [Array<Hash>] the character hashes the server returned (symbol keys)
         # @param game_codes [Array<String>] instances that may be pruned
         # @return [Array<Array(String, String)>] [char_name, game_code] pairs to remove
         def self.unlisted_characters(stored, fetched, game_codes)
-          listed = fetched.map do |char|
-            [Lich::Common::Authentication::EntryStore.normalize_character_name(char[:char_name]), char[:game_code]]
-          end
-
-          (stored || []).filter_map { |char|
-            next unless game_codes.include?(char['game_code'])
-
-            key = [Lich::Common::Authentication::EntryStore.normalize_character_name(char['char_name']), char['game_code']]
-            next if listed.include?(key)
-            next if listed.any? { |name, code| code == key[1] && name.size < key[0].size && key[0].downcase.start_with?(name.downcase) }
-
-            key
-          }.uniq
+          AccountCharacters.unlisted_characters(stored, fetched, game_codes)
         end
 
         # @api private
-        # Drops any freshly-fetched character already represented in the account's
-        # stored records, so a refresh only ever appends genuinely new characters.
-        #
-        # Identity here is char_name + game_code, deliberately coarser than the
-        # char_name + game_code + frontend + custom_launch that add_or_update_account
-        # uses. A single character legitimately has several stored records - one per
-        # frontend or custom launch config the user set up - and all of them describe
-        # a character the server has already told us about, so any of them is enough
-        # to consider it known.
-        #
+        # @see AccountCharacters.reject_stored_characters
         # @param fetched [Array<Hash>] characters built from the auth response (symbol keys)
         # @param stored [Array<Hash>, nil] the account's entry.yaml characters (string keys)
         # @return [Array<Hash>] the subset of fetched not already present in stored
         def self.reject_stored_characters(fetched, stored)
-          known = (stored || []).map do |char|
-            [Lich::Common::Authentication::EntryStore.normalize_character_name(char['char_name']), char['game_code']]
-          end
-
-          fetched.reject do |char|
-            known.include?([Lich::Common::Authentication::EntryStore.normalize_character_name(char[:char_name]), char[:game_code]])
-          end
+          AccountCharacters.reject_stored_characters(fetched, stored)
         end
 
         # @api private
@@ -838,21 +760,7 @@ module Lich
         # @param account [String] Account username (already upcased) to scope the count to
         # @return [String, nil] Predominant frontend or nil
         def self.determine_predominant_frontend(yaml_file, account)
-          return nil unless File.exist?(yaml_file)
-
-          yaml_data = YAML.safe_load_file(yaml_file, permitted_classes: [Symbol])
-          account_data = yaml_data['accounts'] && yaml_data['accounts'][account]
-          return nil unless account_data && account_data['characters']
-
-          frontend_counts = Hash.new(0)
-          account_data['characters'].each do |char|
-            fe = char['frontend']
-            frontend_counts[fe] += 1 if fe && !fe.empty?
-          end
-
-          return nil if frontend_counts.empty?
-
-          frontend_counts.max_by { |_fe, count| count }&.first
+          AccountCharacters.predominant_frontend(yaml_file, account)
         end
 
         # @api private
