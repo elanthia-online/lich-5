@@ -181,7 +181,22 @@ RSpec.describe Lich::Gemstone::Experience do
     end
   end
 
-  describe 'freshness helpers (keyed off the total_experience timestamp)' do
+  describe 'freshness helpers' do
+    before do
+      allow(infomon).to receive(:get).with('experience.parsed_at').and_return(nil)
+    end
+
+    it 'uses a recent parse time when the total experience last changed long ago' do
+      parsed_at = Time.now - 60
+      timestamp = parsed_at.to_i * 1_000_000_000 + parsed_at.nsec
+      allow(infomon).to receive(:get).with('experience.parsed_at').and_return(timestamp)
+      allow(infomon).to receive(:get_updated_at).with('experience.total_experience').and_return((Time.now - 26.hours).to_f)
+
+      expect(described_class.updated_at).to eq(Time.at(0, timestamp, :nanosecond))
+      expect(described_class.stale?).to be(false)
+      expect(described_class.recently_updated?).to be(true)
+    end
+
     context 'with a recent total_experience timestamp' do
       before do
         allow(infomon).to receive(:get_updated_at).with('experience.total_experience').and_return(Time.now.to_i)

@@ -299,8 +299,14 @@ module Lich
       end
 
       # === LAST UPDATED ===
-      # Returns Time when enhancive data was last refreshed, or nil if never
+      # Gets the time of the last parsed enhancive totals output.
+      #
+      # @return [Time, nil] Parse time, or nil if no totals data is recorded
+      # @note Until the first parse after upgrading, uses the last enhancive item count change.
       def self.last_updated
+        parsed_at = Infomon.get("enhancive.parsed_at")
+        return Time.at(0, parsed_at, :nanosecond) if parsed_at
+
         timestamp = Infomon.get_updated_at("enhancive.stats.item_count")
         timestamp ? Time.at(timestamp) : nil
       end

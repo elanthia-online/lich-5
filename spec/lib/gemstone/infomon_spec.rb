@@ -73,6 +73,122 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, ".parse" do
     Lich::Gemstone::Infomon.reset!
   end
 
+  context "block parse timestamps" do
+    let(:infomon) { Lich::Gemstone::Infomon }
+    let(:first_parse) { Time.utc(2026, 1, 1) }
+    let(:second_parse) { first_parse + Rational(1, 1_000) }
+    let(:pending_keys) { [] }
+
+    before do
+      allow(infomon.queue).to receive(:<<).and_wrap_original do |enqueue, item|
+        pending_keys << item.last if item.is_a?(Array)
+        enqueue.call(item)
+      end
+      allow(Process).to receive(:clock_gettime).and_call_original
+    end
+
+    def parse_at(time, lines)
+      allow(Time).to receive(:now).and_return(time)
+      allow(Process).to receive(:clock_gettime).with(Process::CLOCK_REALTIME, :nanosecond).and_return(unix_nanoseconds(time))
+      pending_keys.clear
+      results = lines.map { |line| described_class.parse(line) }
+      barrier = Queue.new
+      infomon.queue << barrier
+      Timeout.timeout(5) { barrier.pop }
+      results
+    end
+
+    def unix_nanoseconds(time)
+      time.to_i * 1_000_000_000 + time.nsec
+    end
+
+    it "queues only the parse timestamp when EXPERIENCE totals are unchanged" do
+      output = [
+        "   Level: 100                         Fame: 4,804,958",
+        "   Total Exp: 41,307,131         Death's Sting: None",
+        "   Exp until lvl: 30,000",
+      ]
+
+      expect(parse_at(first_parse, output)).to eq([:ok, :ok, :ok])
+      expect(infomon.get_updated_at("experience.total_experience")).to eq(first_parse.to_f)
+      expect(infomon.get("experience.parsed_at")).to eq(unix_nanoseconds(first_parse))
+
+      expect(parse_at(second_parse, output)).to eq([:ok, :ok, :ok])
+      expect(pending_keys).to eq([["experience.parsed_at"]])
+      expect(infomon.get_updated_at("experience.total_experience")).to eq(first_parse.to_f)
+      expect(infomon.table[key: "experience.parsed_at"][:value]).to eq(unix_nanoseconds(second_parse))
+
+      expect(parse_at(second_parse, output)).to eq([:ok, :ok, :ok])
+      expect(pending_keys).to be_empty
+      expect(infomon.get("experience.parsed_at")).to eq(unix_nanoseconds(second_parse))
+    end
+
+    it "stamps RESOURCE once and keeps unchanged profession resource timestamps" do
+      output = [
+        "Health: 140/140     Mana: 407/407     Stamina: 110/110     Spirit: 11/11",
+        "Voln Favor: 39,613,200",
+        "Essence: 34,000/50,000 (Weekly)     78,507/200,000 (Total)",
+        "Suffused Essence: 1,678",
+      ]
+
+      expect(parse_at(first_parse, output)).to all(eq(:ok))
+      expect(infomon.get_updated_at("resources.weekly")).to eq(first_parse.to_f)
+      expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(first_parse))
+
+      expect(parse_at(second_parse, output)).to all(eq(:ok))
+      expect(pending_keys).to eq([["resources.parsed_at"]])
+      expect(infomon.get_updated_at("resources.weekly")).to eq(first_parse.to_f)
+      expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(second_parse))
+    end
+
+    it "stamps a RESOURCE header whose Health or Mana is negative" do
+      dead = "Health: -54/235     Mana: 442/443     Stamina: 202/202     Spirit: 10/10"
+      drained = "Health: 125/125     Mana: -20/305     Stamina: 110/110     Spirit: 11/11"
+
+      expect(parse_at(first_parse, [dead])).to eq([:ok])
+      expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(first_parse))
+      expect(parse_at(second_parse, [drained])).to eq([:ok])
+      expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(second_parse))
+    end
+
+    it "stamps a RESOURCE header alone and leaves its timestamp alone on WEALTH output" do
+      header = "Health: 140/140     Mana: 407/407     Stamina: 110/110     Spirit: 11/11"
+      expect(parse_at(first_parse, [header])).to eq([:ok])
+      expect(parse_at(second_parse, ["You are carrying 16 gigas artifact fragments."])).to eq([:ok])
+
+      expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(first_parse))
+      expect(infomon.get("currency.gigas_artifact_fragments")).to eq(16)
+    end
+
+    it "stamps enhancive totals on every parse" do
+      output = [
+        "Stats:",
+        "      Strength (STR): 12/40",
+        "Statistics:",
+        "  Enhancive Items: 42",
+        "For more details, see INVENTORY ENHANCIVE TOTALS DETAILS.",
+      ]
+
+      expect(parse_at(first_parse, output)).to all(eq(:ok))
+      expect(infomon.get_updated_at("enhancive.stats.item_count")).to eq(first_parse.to_f)
+      expect(Lich::Gemstone::Enhancive.last_updated).to eq(first_parse)
+
+      expect(parse_at(second_parse, output)).to all(eq(:ok))
+      expect(infomon.get("enhancive.parsed_at")).to eq(unix_nanoseconds(second_parse))
+      expect(Lich::Gemstone::Enhancive.last_updated).to eq(second_parse)
+    end
+
+    it "stamps empty enhancive totals" do
+      output = ["No enhancive item bonuses found."]
+
+      expect(parse_at(first_parse, output)).to eq([:ok])
+      expect(parse_at(second_parse, output)).to eq([:ok])
+      expect(pending_keys).to eq([["enhancive.parsed_at"]])
+      expect(Lich::Gemstone::Enhancive.last_updated).to eq(second_parse)
+      expect(infomon.get_updated_at("enhancive.stats.item_count")).to eq(first_parse.to_f)
+    end
+  end
+
   context "citizenship" do
     it "handles citizenship in a town" do
       Lich::Gemstone::Infomon::Parser.parse %[You currently have full citizenship in Wehnimer's Landing.]

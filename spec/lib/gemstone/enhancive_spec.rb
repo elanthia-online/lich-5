@@ -168,6 +168,17 @@ RSpec.describe Lich::Gemstone::Enhancive do
       expect(Lich::Gemstone::Enhancive.property_count).to eq(134)
       expect(Lich::Gemstone::Enhancive.total_amount).to eq(910)
     end
+
+    it "uses the last item count change until a totals parse timestamp exists" do
+      infomon = Lich::Gemstone::Infomon
+      timestamp = Time.utc(2026, 1, 1)
+      infomon.upsert(key: "enhancive.stats.item_count", value: 42, updated_at: timestamp.to_f)
+      expect(described_class.last_updated).to eq(timestamp)
+
+      parsed_at = timestamp + 60
+      infomon.set("enhancive.parsed_at", parsed_at.to_i * 1_000_000_000)
+      expect(described_class.last_updated).to eq(parsed_at)
+    end
   end
 
   describe "active state" do

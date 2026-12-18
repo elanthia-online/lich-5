@@ -48,6 +48,7 @@ module Lich
           UnlearnPSM = /^You decide to unlearn rank (?<rank>\d+) of (?<psm>[A-Za-z\s\-':]+), regaining \d+ (?<cat>[A-Za-z]+) .*?points\.$/
           UnlearnTechnique = /^\[You have decreased to rank (?<rank>\d+) of (?<cat>[A-Za-z]+).*: (?<psm>[A-Za-z\s\-':]+)\.\]$/.freeze
           LostTechnique = /^\[You are no longer trained in (?<cat>[A-Za-z]+) .*: (?<psm>[A-Za-z\s\-':]+)\.\]$/.freeze
+          ResourceHeader = /^Health: -?\d+\/\d+\s+Mana: -?\d+\/\d+\s+Stamina: -?\d+\/\d+\s+Spirit: -?\d+\/\d+\s*$/.freeze
           Resource = /^(?:Essence|Necrotic Energy|Lore Knowledge|Motes of Tranquility|Devotion|Nature's Grace|Grit|Luck Inspiration|Guile|Vitality): (?<weekly>[0-9,]+)\/50,000 \(Weekly\)\s+(?<total>[0-9,]+)\/200,000 \(Total\)$/.freeze
           Suffused = /^Suffused (?<type>(?:Essence|Necrotic Energy|Lore Knowledge|Motes of Tranquility|Devotion|Nature's Grace|Grit|Luck Inspiration|Guile|Vitality)): (?<suffused>[0-9,]+)$/.freeze
           VolnFavor = /^Voln Favor: (?<favor>[-\d,]+)$/.freeze
@@ -142,7 +143,7 @@ module Lich
                       BindNoActive, SilenceActive, SilenceNoActive, CalmActive, CalmNoActive, CutthroatActiveStart,
                       CutthroatNoActive, SpellUpMsgs, SpellTargetUpMsgs, SpellDnMsgs, Warcries, NoWarcries, SocietyJoin, SocietyStep,
                       SocietyResign, LearnPSM, UnlearnPSM, LostTechnique, LearnTechnique, UnlearnTechnique,
-                      Resource, Suffused, VolnFavor, GigasArtifactFragments, RedsteelMarks, TicketGeneral, TicketGold,
+                      ResourceHeader, Resource, Suffused, VolnFavor, GigasArtifactFragments, RedsteelMarks, TicketGeneral, TicketGold,
                       TicketBlackscrip, TicketBloodscrip, TicketEtherealScrip, TicketSoulShards, TicketRaikhen, TicketAevit,
                       WealthSilver, WealthSilverContainer, WealthSilverTotal, WealthNotes, GoalsDetected, GoalsEnded, InnCheckedOut, SpellsongRenewed,
                       ThornPoisonStart, ThornPoisonProgression, ThornPoisonDeprogression, ThornPoisonEnd, CovertArtsCharges,
@@ -244,6 +245,14 @@ module Lich
           db_name && "#{cat.downcase}.#{db_name[:short_name]}"
         end
 
+        # The value of a <block>.parsed_at key: Unix time in nanoseconds, as an
+        # Integer because Infomon stores no Float. It differs from the stored
+        # one on every parse, so the write is never skipped as unchanged.
+        def self.parse_timestamp
+          Process.clock_gettime(Process::CLOCK_REALTIME, :nanosecond)
+        end
+        private_class_method :parse_timestamp
+
         # Updates character data from one game-output line.
         #
         # @param line [String] One physical line of game output
@@ -327,7 +336,7 @@ module Lich
               :ok
             when Pattern::ExprEnd
               begin
-                Infomon.upsert_batch(@expr_hold)
+                Infomon.upsert_batch(@expr_hold + [['experience.parsed_at', parse_timestamp]])
               ensure
                 Infomon.mutex_unlock
               end
@@ -494,6 +503,11 @@ module Lich
               return :noop unless key
 
               Infomon.set(key, 0)
+              :ok
+            when Pattern::ResourceHeader
+              # RESOURCE has no last line every character gets; this first one
+              # is there even when no resource rows follow.
+              Infomon.set('resources.parsed_at', parse_timestamp)
               :ok
             when Pattern::Resource
               match = Regexp.last_match
@@ -859,7 +873,7 @@ module Lich
             when Pattern::EnhanciveEnd
               if State.enhancive_state?
                 begin
-                  Infomon.upsert_batch(@enhancive_hold)
+                  Infomon.upsert_batch(@enhancive_hold + [['enhancive.parsed_at', parse_timestamp]])
                 ensure
                   Infomon.mutex_unlock
                   State.set(State::Ready)
@@ -871,6 +885,7 @@ module Lich
             when Pattern::EnhanciveNone
               # Player has no enhancives - reset all values to 0
               Lich::Gemstone::Enhancive.reset_all
+              Infomon.set('enhancive.parsed_at', parse_timestamp)
               :ok
             when Pattern::EnhanciveOn
               Infomon.set('enhancive.active', true)

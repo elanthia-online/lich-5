@@ -228,6 +228,11 @@ module Lich
         end
       end
 
+      # Gets the last time this key's value changed in the database.
+      #
+      # @param key [String, Symbol] Infomon key
+      # @return [Float, nil] Unix timestamp in seconds, or nil if unavailable
+      # @note Pending writes may still be in the background queue.
       def self.get_updated_at(key)
         key = self._key(key)
         begin
