@@ -955,7 +955,7 @@ module Lich
 
       # The reply to `count #<id>` of a stack: "You count out 25 pieces of
       # material there."
-      STACK_COUNT_PATTERN = /You count out (\d+) pieces/.freeze
+      STACK_COUNT_PATTERN = /^You count out (\d+) pieces/.freeze
 
       # The start of the reply to `count #<id>` of a stack of one piece:
       # "There is only one part left of the burnt incense."
@@ -978,8 +978,9 @@ module Lich
       # Whether a get by id reaches an inventory feed item: it sits directly
       # in an open container ("in" relation), not in one reached another way
       # (an eddy's +in_selector+), not in a trash can (a worn bucket lists
-      # what was dropped in until it is flushed, {TRASH_STORAGE}), and was not
-      # thrown away ({thrown_away?}).
+      # what was dropped in until it is flushed, {trash_storage}, the player's
+      # +custom_trash_storage+ included), and was not thrown away
+      # ({thrown_away?}).
       #
       # @param item [Lich::Common::Inventory::Item]
       # @return [Boolean]
@@ -987,7 +988,7 @@ module Lich
         bag = item.parent_item
         return false unless item.relation == 'in' && !bag.nil? && bag.container? && !bag.closed? && bag.in_selector.nil?
 
-        !TRASH_STORAGE.include?(bag.noun.to_s.downcase) && !thrown_away?(item.id)
+        !trash_storage.include?(bag.noun.to_s.downcase) && !thrown_away?(item.id)
       end
 
       # The items carried whose full name is exactly +full_name+
@@ -1022,7 +1023,8 @@ module Lich
       # the start of a noun, so "water" would also mean a waterskin. One
       # listing answers any number of names, where {exists?} sends a TAP each.
       #
-      # @param name [String] e.g. "coal nugget"
+      # @param name [String] e.g. "coal nugget"; a leading article and the
+      #   case are ignored
       # @param snapshot [Lich::Common::Inventory::Snapshot, nil] the listing
       #   to search; nil asks the feed for one ({Lich::Common::Inventory.refresh})
       # @return [Array<Lich::Common::Inventory::Item>, nil] nil when the feed
@@ -1033,7 +1035,7 @@ module Lich
         snapshot ||= Lich::Common::Inventory.refresh
         return nil unless snapshot
 
-        words = name.to_s.downcase.split
+        words = name.to_s.strip.sub(FEED_NAME_ARTICLE, '').downcase.split
         return [] if words.empty?
 
         noun = words.last.delete_suffix('s')
