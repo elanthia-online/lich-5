@@ -90,7 +90,14 @@ module Lich
         !XMLData.fashlonae.nil?
       end
 
+      # Gets the time of the last parsed EXPERIENCE output.
+      #
+      # @return [Time, nil] Parse time, or nil if no experience data is recorded
+      # @note Until the first parse after upgrading, uses the last total experience change.
       def self.updated_at
+        parsed_at = Infomon.get("experience.parsed_at")
+        return Time.at(0, parsed_at, :nanosecond) if parsed_at
+
         timestamp = Infomon.get_updated_at("experience.total_experience")
         timestamp ? Time.at(timestamp) : nil
       end
