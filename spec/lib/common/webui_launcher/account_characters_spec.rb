@@ -73,7 +73,7 @@ RSpec.describe Lich::Common::WebUILauncher, 'account character tools' do
 
   let(:accounts) do
     {
-      'DOUG' => { 'password' => 'doug-secret', 'characters' => [
+      'DOUG'  => { 'password' => 'doug-secret', 'characters' => [
         { 'char_name' => 'Ann', 'game_code' => 'DR', 'game_name' => 'DragonRealms', 'frontend' => 'wizard' },
         { 'char_name' => 'Bob', 'game_code' => 'DR', 'game_name' => 'DragonRealms', 'frontend' => 'wizard',
           'is_favorite' => true, 'favorite_order' => 1 },
