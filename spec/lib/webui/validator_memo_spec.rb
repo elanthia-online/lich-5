@@ -137,6 +137,49 @@ RSpec.describe Lich::WebUI::Validator, 'component memo' do
     expect(checks.call).to eq(4)
   end
 
+  it 'keeps unchanged built props while a shared-value override changes every render' do
+    checks = counting(validator)
+    built = { value: 0.0, label: 'Mana' }
+    per_render = (1..8).map do |tick|
+      before = checks.call
+      validate(:progress, built, id: 'root/progress:mana')
+      validate(:progress, built.merge(value: tick / 10.0), id: 'root/progress:mana')
+      checks.call - before
+    end
+
+    # The first render checks both; after that only the new merged props.
+    expect(per_render).to eq([2, 1, 1, 1, 1, 1, 1, 1])
+  end
+
+  it 'stops copying props that change every render, and remembers them again once they settle' do
+    copies = 0
+    original = validator.method(:memo_copy)
+    validator.define_singleton_method(:memo_copy) do |value|
+      copies += 1 if value.equal?(@spec_top)
+      original.call(value)
+    end
+    check = lambda do |value|
+      validator.instance_variable_set(:@spec_top, value)
+      validate(:log, value, id: 'root/log:feed')
+    end
+    changing = (1..40).map { |tick| { lines: ["line #{tick}"], max_lines: 5 } }
+    changing.each { |value| expect(deep_snapshot(check.call(value))).to eq(deep_snapshot(fresh(:log, value))) }
+
+    # The first few misses each keep a copy; after that only every sixteenth does.
+    expect(copies).to eq(1 + (described_class::MEMO_COLD_AFTER - 1) + (39 / described_class::MEMO_RETRY))
+
+    # Settled, the props are found again within one retry round and stay found.
+    checks = counting(validator)
+    steady = { lines: ['steady'], max_lines: 5 }
+    results = Array.new(2 * described_class::MEMO_RETRY) { check.call(steady) }
+    expect(checks.call).to be <= described_class::MEMO_RETRY + 1
+    expect(results.last).to equal(results[-2])
+    before = checks.call
+    3.times { check.call(steady) }
+    expect(checks.call).to eq(before)
+    expect(deep_snapshot(results.last)).to eq(deep_snapshot(fresh(:log, steady)))
+  end
+
   it 'checks again when the same id arrives with another type' do
     checks = counting(validator)
     validate(:stack, {}, id: 'root/x')
