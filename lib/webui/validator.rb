@@ -16,11 +16,17 @@ module Lich
       # with the merged props on every render.
       MEMO_DEPTH = 2
       MEMO_SKIP = Object.new.freeze
+      # A component whose props missed this many times in a row is changing
+      # every render: comparing and copying its props would only add to each
+      # check, so both stop, and are tried again every MEMO_RETRY misses.
+      MEMO_COLD_AFTER = 4
+      MEMO_RETRY = 16
       private_constant :MEMO_SKIP
 
       # @return [Validator]
       def initialize
         @memo = {}
+        @memo_misses = {}
         @memo_mutex = Mutex.new
       end
 
@@ -185,11 +191,44 @@ module Lich
       def remembered_component(type, cid, props)
         return unless cid
 
-        entries = @memo_mutex.synchronize { @memo[cid] }
-        entries&.each do |entry_type, copy, result|
-          return result if entry_type == type && memo_match?(copy, props)
+        entries, misses = @memo_mutex.synchronize { [@memo[cid], @memo_misses[cid]] }
+        return if misses && !memo_kept?(misses)
+
+        entries&.each_with_index do |entry, index|
+          entry_type, copy, result = entry
+          next unless entry_type == type && memo_match?(copy, props)
+
+          settle_remembered(cid, entries, entry, promote: index.positive?) if misses || index.positive?
+          return result
         end
         nil
+      end
+
+      # Whether the miss that made this count kept a copy of its props.
+      # @param misses [Integer] misses in a row for one component id
+      # @return [Boolean]
+      # @api private
+      def memo_kept?(misses)
+        misses < MEMO_COLD_AFTER || (misses % MEMO_RETRY).zero?
+      end
+
+      # Ends a run of misses and, when asked, moves the entry just used to the
+      # front, so the next miss drops the one used longer ago. Without the
+      # move, a component whose shared-value override changes every render
+      # lost its unchanged built props every other render.
+      # @param cid [String] component identity
+      # @param entries [Array] the list the entry was found in
+      # @param entry [Array] the entry that matched
+      # @param promote [Boolean] whether the entry was found behind another
+      # @return [void]
+      # @api private
+      def settle_remembered(cid, entries, entry, promote:)
+        @memo_mutex.synchronize do
+          @memo_misses.delete(cid)
+          next unless promote && @memo[cid].equal?(entries)
+
+          @memo[cid] = [entry, *entries.reject { |other| other.equal?(entry) }].freeze
+        end
       end
 
       # A password input, or any input marked sensitive, keeps no copy of its props.
@@ -211,12 +250,19 @@ module Lich
       def remember_component(type, cid, props, result)
         return unless cid
 
+        # Counted only for an id that already has something remembered.
+        misses = @memo_mutex.synchronize { @memo_misses[cid] = @memo_misses.fetch(cid, 0) + 1 if @memo.key?(cid) }
+        return if misses && !memo_kept?(misses)
+
         copy = catch(MEMO_SKIP) { memo_copy(props) }
         return if copy.equal?(MEMO_SKIP)
 
         entry = [type, copy, result].freeze
         @memo_mutex.synchronize do
-          @memo.clear if @memo.size >= MEMO_LIMIT && !@memo.key?(cid)
+          if @memo.size >= MEMO_LIMIT && !@memo.key?(cid)
+            @memo.clear
+            @memo_misses.clear
+          end
           @memo[cid] = [entry, *@memo[cid]].first(MEMO_DEPTH).freeze
         end
       end
