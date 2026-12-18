@@ -135,6 +135,72 @@ test('shows what it has after a gap when the owner never answers, without anothe
   assert.match(f.main().querySelector('.webui-story-gap').textContent, /30 lines not shown/);
 });
 
+// The owner's wait is cut to 20 ms; everything else keeps its own delay.
+function shortWait(f) {
+  const { setTimeout: wait } = f.dom.window;
+  f.dom.window.setTimeout = (callback, delay) => wait.call(f.dom.window, callback, delay > 1000 ? 20 : delay);
+  return () => new Promise(resolve => setTimeout(resolve, 60));
+}
+
+test('keeps the lines of renders held while a history request waits, and shows them when no answer comes', async t => {
+  const f = storyFixture(t);
+  const timedOut = shortWait(f);
+  f.render({ lines: lines(500, 2), serial: 500, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  for (let serial = 502; serial <= 509; serial += 1) {
+    f.render({ lines: lines(serial, 1), serial, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  }
+  assert.deepEqual(f.texts(), []);
+  await timedOut();
+  assert.deepEqual(f.texts(), lines(500, 10));
+  const gaps = [...f.main().querySelectorAll('.webui-story-gap')];
+  assert.deepEqual(gaps.map(gap => gap.textContent.match(/\d+/)[0]), ['500']);
+  assert.equal(gaps[0].nextElementSibling.textContent.includes('line 500'), true, 'the gap comes before the kept lines');
+  f.render({ lines: lines(510, 1), serial: 510, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  assert.deepEqual(f.texts(), lines(500, 11), 'the story goes on from there');
+});
+
+test('held renders that skip serials get a gap of their own, and overlapping ones add each line once', async t => {
+  const f = storyFixture(t);
+  const timedOut = shortWait(f);
+  f.render({ lines: lines(500, 3), serial: 500, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  f.render({ lines: lines(501, 4), serial: 501, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  f.render({ lines: lines(520, 2), serial: 520, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  await timedOut();
+  assert.deepEqual(f.texts(), [...lines(500, 5), ...lines(520, 2)]);
+  assert.deepEqual([...f.main().querySelectorAll('.webui-story-gap')].map(gap => gap.textContent.match(/\d+/)[0]), ['500', '15']);
+});
+
+test('held renders keep no more than max_lines', async t => {
+  const f = storyFixture(t);
+  const timedOut = shortWait(f);
+  // Rows ever drawn: lines kept past max_lines would be drawn and then trimmed.
+  const drawn = new Set();
+  new f.dom.window.MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1 || !f.main().contains(record.target)) continue;
+        for (const row of node.matches('.webui-story-line') ? [node] : node.querySelectorAll('.webui-story-line')) drawn.add(row);
+      }
+    }
+  }).observe(f.dom.window.document.body, { childList: true, subtree: true });
+  for (let serial = 500; serial < 560; serial += 1) {
+    f.render({ lines: lines(serial, 1), serial, floor: 0, max_lines: 20, epoch: 'run-1' }, ['link', 'history']);
+  }
+  await timedOut();
+  assert.deepEqual(f.texts(), lines(540, 20));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(drawn.size, 20);
+});
+
+test('an answer that comes in time is shown whole, with nothing from the held renders twice', async t => {
+  const f = storyFixture(t);
+  f.render({ lines: lines(500, 2), serial: 500, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  f.render({ lines: lines(502, 3), serial: 502, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  f.render({ lines: lines(0, 505), serial: 0, floor: 0, epoch: 'run-1' }, ['link', 'history']);
+  assert.deepEqual(f.texts(), lines(0, 505));
+  assert.equal(f.main().querySelector('.webui-story-gap'), null);
+});
+
 for (const [max, total] of [[1, 5], [20, 20], [49, 130], [60, 120], [100, 260]]) {
   test(`keeps exactly the newest ${max} of ${total} lines, sent at once or one by one`, t => {
     const f = storyFixture(t);

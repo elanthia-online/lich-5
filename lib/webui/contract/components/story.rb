@@ -45,7 +45,10 @@ module Lich
         # renders. A new epoch (or a serial that goes back) starts it again.
         # An owner may send only its newest lines: with floor set and the
         # history event bound, a viewer that lacks older ones asks for them.
-        # If they do not come, it shows what it has after a gap marker.
+        # If they do not come within 1.5 seconds, it shows what it has after a
+        # gap marker, and an answer that comes later adds only lines newer than
+        # the last one shown. The history callback waits its turn on the owner's
+        # one callback thread, so a slow callback ahead of it can use up the wait.
         # @return [Hash] base schema keyed by type
         def story_schemas
           {
