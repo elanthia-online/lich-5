@@ -18,7 +18,8 @@ module Lich
       MEMO_SKIP = Object.new.freeze
       # A component whose props missed this many times in a row is changing
       # every render: comparing and copying its props would only add to each
-      # check, so both stop, and are tried again every MEMO_RETRY misses.
+      # check, so both stop, and are tried again for a few misses every
+      # MEMO_RETRY (see memo_kept?).
       MEMO_COLD_AFTER = 4
       MEMO_RETRY = 16
       private_constant :MEMO_SKIP
@@ -204,12 +205,15 @@ module Lich
         nil
       end
 
-      # Whether the miss that made this count kept a copy of its props.
+      # Whether the miss that made this count kept a copy of its props. A retry
+      # round keeps MEMO_DEPTH + 1 misses in a row, not one: a component with a
+      # shared-value override is checked twice per render, so a single kept copy
+      # would always be compared with the other of its two prop sets.
       # @param misses [Integer] misses in a row for one component id
       # @return [Boolean]
       # @api private
       def memo_kept?(misses)
-        misses < MEMO_COLD_AFTER || (misses % MEMO_RETRY).zero?
+        misses < MEMO_COLD_AFTER || (misses % MEMO_RETRY) <= MEMO_DEPTH
       end
 
       # Ends a run of misses and, when asked, moves the entry just used to the
