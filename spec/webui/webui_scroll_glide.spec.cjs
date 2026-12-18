@@ -307,9 +307,11 @@ test('a larger pixel step never moves a list less than a smaller one', async ({ 
   expect(Math.abs(moved[6] - await notch(page, OWN))).toBeLessThanOrEqual(1);
 });
 
-test('the wheel over a focused number box steps the number, and scrolls its list once the box is not focused', async ({ page }) => {
-  // As on main: the browser steps a focused number box on the wheel and the
-  // list stays put. The glide leaves that event alone.
+test('the wheel over a focused number box is left to the browser, and scrolls its list once the box is not focused', async ({ page, browserName }) => {
+  // As on main: the glide leaves that event alone. Chromium steps a focused
+  // number box on the wheel and the list stays put. WebKit does not step it
+  // and scrolls the list itself.
+  const steps = browserName !== 'webkit';
   await page.setViewportSize({ width: 600, height: 400 });
   const wire = await openRenderer(page);
   wire.receive({ type: 'hello', pages: [{ address: 'numbers' }] });
@@ -327,15 +329,25 @@ test('the wheel over a focused number box steps the number, and scrolls its list
   await page.mouse.move(at.x + 10, at.y + at.height / 2);
   await page.mouse.wheel(0, 100);
   const changes = () => wire.sent.filter(message => message.type === 'event' && message.cid === 'amount' && message.event === 'change');
-  await expect.poll(() => amount.inputValue()).toBe('4');
-  await expect.poll(() => changes().length).toBe(1);
-  await page.waitForTimeout(400);
-  expect(await scrollTop(page, BOX)).toBe(0);
+  if (steps) {
+    await expect.poll(() => amount.inputValue()).toBe('4');
+    await expect.poll(() => changes().length).toBe(1);
+    await page.waitForTimeout(400);
+    expect(await scrollTop(page, BOX)).toBe(0);
+  } else {
+    await expect.poll(() => scrollTop(page, BOX)).toBeGreaterThan(20);
+    await page.waitForTimeout(400);
+    expect(await amount.inputValue()).toBe('5');
+    expect(changes().length).toBe(0);
+  }
+  const value = await amount.inputValue();
+  const sent = changes().length;
+  const before = await scrollTop(page, BOX);
 
-  // Not focused, the same notch is the list's.
+  // Not focused, the same notch is the list's in every engine.
   await amount.evaluate(input => input.blur());
   await page.mouse.wheel(0, 100);
-  await expect.poll(() => scrollTop(page, BOX)).toBeGreaterThan(20);
-  expect(await amount.inputValue()).toBe('4');
-  expect(changes().length).toBe(1);
+  await expect.poll(() => scrollTop(page, BOX)).toBeGreaterThan(before + 20);
+  expect(await amount.inputValue()).toBe(value);
+  expect(changes().length).toBe(sent);
 });
