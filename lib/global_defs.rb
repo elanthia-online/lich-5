@@ -1028,11 +1028,18 @@ end
 # Reads or matches the area portion of the current room title.
 #
 # @param strings [String, Regexp, Array] patterns flattened and joined with |
-#   into a regexp compiled with /i
+#   into a regexp compiled with /i. Strings match case-insensitively; a Regexp
+#   keeps its own flags, so checkarea(/SQUARE/) does not match "Square".
 # @return [String, Integer, nil] With no patterns, the title before the first
 #   comma with a leading '[' removed, or nil if the title has no first segment.
-#   With patterns, the match offset in that segment (counting any leading bracket),
-#   or nil if there is no match.
+#   A title with no comma keeps its closing ']'. With patterns, the match
+#   offset in that segment (counting any leading bracket), or nil if there is
+#   no match.
+# @example No patterns
+#   # room title "[Town Square, Center]"
+#   checkarea #=> "Town Square"
+#   # room title "[Small Room]"
+#   checkarea #=> "Small Room]"
 def checkarea(*strings)
   strings.flatten!
   if strings.empty?
@@ -1062,11 +1069,13 @@ end
 # Reads or matches the area portion of the familiar's room title.
 #
 # @param strings [String, Regexp, Array] patterns flattened and joined with |
-#   into a regexp compiled with /i
+#   into a regexp compiled with /i. Strings match case-insensitively; a Regexp
+#   keeps its own flags.
 # @return [String, Integer, nil] With no patterns, the title before the first
 #   comma with a leading '[' removed, or nil if the title has no first segment.
-#   With patterns, the match offset in that segment (counting any leading bracket),
-#   or nil if there is no match.
+#   A title with no comma keeps its closing ']'. With patterns, the match
+#   offset in that segment (counting any leading bracket), or nil if there is
+#   no match.
 def checkfamarea(*strings)
   strings.flatten!
   if strings.empty? then return XMLData.familiar_room_title.split(',').first.delete_prefix('[') end
@@ -1472,7 +1481,8 @@ end
 #   String whose #to_i is nonzero, supplies the count before filtering. A
 #   Regexp cannot come first: the count test calls #to_i on the first argument
 #   and Regexp has none, so put a count before it. Patterns are joined with |
-#   into a regexp compiled with /i.
+#   into a regexp compiled with /i. Strings match case-insensitively; a Regexp
+#   keeps its own flags, so reget(5, /GOBLIN/) does not match "A goblin arrives".
 # @param core [Boolean] true allows calls outside scripts and preserves XML
 # @return [Array<String>, nil, false] With no count or patterns, all nonblank
 #   lines in the current buffer. With a count or patterns, the selected lines.
