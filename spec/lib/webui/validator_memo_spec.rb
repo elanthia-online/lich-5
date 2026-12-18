@@ -165,8 +165,9 @@ RSpec.describe Lich::WebUI::Validator, 'component memo' do
     changing = (1..40).map { |tick| { lines: ["line #{tick}"], max_lines: 5 } }
     changing.each { |value| expect(deep_snapshot(check.call(value))).to eq(deep_snapshot(fresh(:log, value))) }
 
-    # The first few misses each keep a copy; after that only every sixteenth does.
-    expect(copies).to eq(1 + (described_class::MEMO_COLD_AFTER - 1) + (39 / described_class::MEMO_RETRY))
+    # The first few misses each keep a copy; after that only the first three
+    # of every sixteen do (misses 16 to 18 and 32 to 34 here).
+    expect(copies).to eq(1 + (described_class::MEMO_COLD_AFTER - 1) + 6)
 
     # Settled, the props are found again within one retry round and stay found.
     checks = counting(validator)
@@ -178,6 +179,28 @@ RSpec.describe Lich::WebUI::Validator, 'component memo' do
     3.times { check.call(steady) }
     expect(checks.call).to eq(before)
     expect(deep_snapshot(results.last)).to eq(deep_snapshot(fresh(:log, steady)))
+  end
+
+  it 'finds both prop sets of an overridden component again after it went cold' do
+    checks = counting(validator)
+    render = lambda do |built, value|
+      before = checks.call
+      validate(:progress, built, id: 'root/progress:mana')
+      validate(:progress, built.merge(value: value), id: 'root/progress:mana')
+      checks.call - before
+    end
+    # The built label and the override both change for a while: every check misses.
+    6.times { |tick| expect(render.call({ value: 0.0, label: "Mana #{tick}" }, (tick + 1) / 10.0)).to eq(2) }
+
+    # The label settles and the override keeps changing: one check a render,
+    # the changing one, once a retry round has come round.
+    steady = { value: 0.0, label: 'Mana' }
+    changing = (1..40).map { |tick| render.call(steady, tick / 100.0) }
+    expect(changing.last(20)).to all(eq(1))
+
+    # The override settles too: nothing is checked.
+    settled = Array.new(40) { render.call(steady, 0.5) }
+    expect(settled.last(20)).to all(eq(0))
   end
 
   it 'checks again when the same id arrives with another type' do
