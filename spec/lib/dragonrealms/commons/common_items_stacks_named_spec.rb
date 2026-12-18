@@ -110,6 +110,35 @@ RSpec.describe Lich::DragonRealms::DRCI do
     end
   end
 
+  describe '.carried_named' do
+    let(:nugget) { feed_item('79862047', 'in,77343474', 'a massive coal,nugget', "long='a massive coal nugget'") }
+    let(:alcohol) { feed_item('79860697', 'in,77343474', 'some grain,alcohol', "long='some grain alcohol'") }
+
+    it 'finds a supply by its name\'s words: the last one its noun, each other one in its full name' do
+      snapshot = snapshot_of(duffel, nugget, alcohol)
+      expect(described_class.carried_named('coal nugget', snapshot: snapshot).map(&:id)).to eq(['79862047'])
+      expect(described_class.carried_named('nugget', snapshot: snapshot).map(&:id)).to eq(['79862047'])
+      expect(described_class.carried_named('alcohol', snapshot: snapshot).map(&:id)).to eq(['79860697'])
+    end
+
+    it 'finds one in hand' do
+      snapshot = snapshot_of(feed_item('79862047', 'righthand,player', 'a massive coal,nugget', "long='a massive coal nugget'"))
+      expect(described_class.carried_named('coal nugget', snapshot: snapshot).map(&:id)).to eq(['79862047'])
+    end
+
+    it 'leaves out another noun, a missing word, a noun the name only starts, and a closed container' do
+      closed = feed_item('6', 'worn,player', 'a,leather,pouch', "in_max='10' flags='closed'")
+      snapshot = snapshot_of(duffel, closed,
+                             feed_item('1', 'in,77343474', 'some coal,dust', "long='some coal dust'"),
+                             feed_item('2', 'in,77343474', 'a large iron,nugget', "long='a large iron nugget'"),
+                             feed_item('3', 'in,77343474', 'a,leather,waterskin', "long='a leather waterskin'"),
+                             feed_item('4', 'in,6', 'a massive coal,nugget', "long='a massive coal nugget'"))
+      expect(described_class.carried_named('coal nugget', snapshot: snapshot)).to eq([])
+      expect(described_class.carried_named('water', snapshot: snapshot)).to eq([])
+      expect(described_class.carried_named('', snapshot: snapshot)).to eq([])
+    end
+  end
+
   describe '.count_stack' do
     def replies(reply)
       allow(Lich::DragonRealms::DRC).to receive(:bput).and_return(reply)

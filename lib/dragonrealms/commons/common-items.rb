@@ -1013,6 +1013,36 @@ module Lich
         snapshot.all.select { |item| reachable_feed_item?(item) && feed_full_name(item) == wanted }
       end
 
+      # The items carried that a name means, in hand or directly in an open
+      # container a get reaches ({reachable_feed_item?}), in the feed's order.
+      # The name's last word is the item's noun (a trailing "s" aside) and each
+      # other word is a word of the item's full name ({feed_full_name}): "coal
+      # nugget" means "a massive coal nugget", "alcohol" means "some grain
+      # alcohol". Stricter than the game's TAP, which takes the last word as
+      # the start of a noun, so "water" would also mean a waterskin. One
+      # listing answers any number of names, where {exists?} sends a TAP each.
+      #
+      # @param name [String] e.g. "coal nugget"
+      # @param snapshot [Lich::Common::Inventory::Snapshot, nil] the listing
+      #   to search; nil asks the feed for one ({Lich::Common::Inventory.refresh})
+      # @return [Array<Lich::Common::Inventory::Item>, nil] nil when the feed
+      #   gives no listing; empty for a blank name
+      # @example
+      #   DRCI.carried_named('coal nugget')&.map(&:id) #=> ["79862047"]
+      def carried_named(name, snapshot: nil)
+        snapshot ||= Lich::Common::Inventory.refresh
+        return nil unless snapshot
+
+        words = name.to_s.downcase.split
+        return [] if words.empty?
+
+        noun = words.last.delete_suffix('s')
+        snapshot.all.select do |item|
+          item.noun.to_s.downcase.delete_suffix('s') == noun && (words[0..-2] - feed_full_name(item).split).empty? &&
+            (item.held? || reachable_feed_item?(item))
+        end
+      end
+
       # The pieces in one stack, by its id (`count #<id>`).
       #
       # @param id [String, Integer] the stack's id, with or without "#"
