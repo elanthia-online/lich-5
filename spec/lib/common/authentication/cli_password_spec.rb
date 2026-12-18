@@ -1159,6 +1159,23 @@ RSpec.describe Lich::Common::Authentication::CLIPassword do
         expect(Lich::Common::GUI::AccountManager).not_to have_received(:add_or_update_account)
       end
 
+      it 'logs why a refresh failed, never the password' do
+        allow(Lich).to receive(:log)
+        allow(Lich::Common::GUI::AccountManager).to receive(:convert_auth_data_to_characters).and_return([])
+
+        expect { Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard', game_codes: %w[GS3]) }
+          .to output.to_stdout
+        expect { Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard') }
+          .to output(/error: No valid characters found after conversion/).to_stdout
+        allow(Lich::Common::Authentication).to receive(:authenticate).and_return([])
+        expect { Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard') }
+          .to output(/error: Authentication failed or no characters found/).to_stdout
+
+        expect(Lich).to have_received(:log).with("error: CLI refresh characters failed - no characters on GS3 for 'DOUG'")
+        expect(Lich).to have_received(:log).with("error: CLI refresh characters failed - conversion produced no characters for 'DOUG'")
+        expect(Lich).to have_received(:log).with("error: CLI refresh characters failed - game server authentication failed for 'DOUG'")
+      end
+
       it 'considers every instance when game_codes is nil' do
         Lich::Common::Authentication::CLIPassword.refresh_characters('DOUG', 'wizard')
 
