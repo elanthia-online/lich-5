@@ -258,7 +258,7 @@ module Lich
         case copy
         when Hash
           value.instance_of?(Hash) && !value.compare_by_identity? && value.size == copy.size &&
-            copy.each_pair.zip(value.each_pair).all? do |(key, child), (other_key, other)|
+            copy.to_a.zip(value.to_a).all? do |(key, child), (other_key, other)|
               memo_match?(key, other_key) && memo_match?(child, other)
             end
         when Array
