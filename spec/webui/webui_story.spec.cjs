@@ -98,3 +98,87 @@ test('a scrolled-back view stays on its lines while the oldest are trimmed one b
   expect(Math.abs(moved - offset)).toBeLessThanOrEqual(2);
   expect(await page.locator('.webui-story-main .webui-story-line').count()).toBe(180);
 });
+
+test('find brings a match in a middle chunk into view, not a row at the same place in the first chunk', async ({ page }) => {
+  await openStory(page, { lines: lines(0, 200) });
+  await page.locator('.webui-story-main').click();
+  await page.keyboard.press('Control+f');
+  const find = page.locator('.webui-story-find input');
+  await expect(find).toBeFocused();
+  // Line 120 sits in the third chunk of fifty lines.
+  await find.fill('story line 120');
+  const inView = text => page.evaluate(text => {
+    const main = document.querySelector('.webui-story-main');
+    const row = [...main.querySelectorAll('.webui-story-line')].find(line => line.textContent === text);
+    const pane = main.getBoundingClientRect(), box = row.getBoundingClientRect();
+    return box.top >= pane.top - 1 && box.bottom <= pane.bottom + 1;
+  }, text);
+  await expect.poll(() => inView('story line 120')).toBe(true);
+  // It stays there once the glide and the chunks above have settled.
+  await page.waitForTimeout(600);
+  expect(await inView('story line 120')).toBe(true);
+  // Enter steps on: lines 20 and 120 both hold "line 20" once the query is shorter.
+  await find.fill('line 20');
+  await expect.poll(() => inView('story line 20')).toBe(true);
+  await page.waitForTimeout(600);
+  expect(await inView('story line 20')).toBe(true);
+});
+
+const typingPage = (generation, extra) => ({ type: 'render', page: 'story', generation,
+  bindings: { cmd: ['change'], tick: ['change'] }, facilities: { focus: 'cmd', focus_revision: 1 },
+  tree: { type: 'page', cid: 'root', props: { title: `Render ${generation}` }, children: [
+    { type: 'story', cid: 'feed', props: { width: 480, height: 160, serial: 0, epoch: 'run-1', lines: lines(0, 30), forward_typing: true } },
+    { type: 'checkbox', cid: 'tick', props: { label: 'A checkbox', checked: false } },
+    { type: 'expander', cid: 'more', props: { label: 'More', expanded: false }, children: [
+      { type: 'text', cid: 'inside', props: { content: 'Inside the expander' } }
+    ] },
+    { type: 'text_input', cid: 'cmd', props: { label: 'Command', value: '' } },
+    ...(extra || [])
+  ] } });
+
+async function openTyping(page, extra) {
+  const wire = await openRenderer(page);
+  wire.receive({ type: 'hello', pages: [{ address: 'story' }] });
+  await expect.poll(() => wire.sent.some(message => message.type === 'attach' && message.page === 'story')).toBe(true);
+  wire.receive(typingPage(1, extra));
+  await expect(page.locator('.webui-story-main .webui-story-line').last()).toHaveText('story line 29');
+  return wire;
+}
+
+test('with forward_typing, Space still toggles a focused checkbox and expander, and a letter goes to the command line', async ({ page }) => {
+  await openTyping(page);
+  const tick = page.locator('[data-cid="tick"] input[type="checkbox"]');
+  await tick.focus();
+  await page.keyboard.press('Space');
+  await expect(tick).toBeChecked();
+  await expect(tick).toBeFocused();
+  const summary = page.locator('[data-cid="more"] summary');
+  await summary.focus();
+  await page.keyboard.press('Space');
+  await expect(page.locator('[data-cid="more"] details, details[data-cid="more"]')).toHaveAttribute('open', '');
+  await expect(summary).toBeFocused();
+  // A letter typed on the checkbox still goes to the command line.
+  await tick.focus();
+  await page.keyboard.press('x');
+  const cmd = page.locator('[data-cid="cmd"] input, input[data-cid="cmd"]');
+  await expect(cmd).toBeFocused();
+  await expect(cmd).toHaveValue('x');
+});
+
+test('Ctrl+F behind an open dialog is left to the browser, and opens no find bar', async ({ page }) => {
+  await openTyping(page, [
+    { type: 'dialog', cid: 'ask', props: { title: 'Asking', buttons: [] }, children: [
+      { type: 'text', cid: 'question', props: { content: 'A question' } }
+    ] }
+  ]);
+  await expect(page.locator('dialog[open]')).toBeVisible();
+  await page.evaluate(() => {
+    window.findKeys = [];
+    window.addEventListener('keydown', event => {
+      if (event.key.toLowerCase() === 'f') setTimeout(() => window.findKeys.push(event.defaultPrevented), 0);
+    }, true);
+  });
+  await page.keyboard.press('Control+f');
+  await expect.poll(() => page.evaluate(() => window.findKeys)).toEqual([false]);
+  await expect(page.locator('.webui-story-find')).toBeHidden();
+});
