@@ -26,7 +26,8 @@ module Lich
         # The text box a primary click returns the focus to when the click leaves
         # nothing typeable focused (story text, empty space, a plain button, a
         # composite), and when the window regains focus with nothing focused.
-        # Selected text and an open menu, listbox, popover or dialog keep theirs.
+        # Selected text, an open menu, popover or dialog, and a focused listbox
+        # option keep theirs.
         focus_home: { shape: CID, scope: :viewer },
         announce: {
           shape: record(
