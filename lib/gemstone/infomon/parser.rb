@@ -48,7 +48,7 @@ module Lich
           UnlearnPSM = /^You decide to unlearn rank (?<rank>\d+) of (?<psm>[A-Za-z\s\-':]+), regaining \d+ (?<cat>[A-Za-z]+) .*?points\.$/
           UnlearnTechnique = /^\[You have decreased to rank (?<rank>\d+) of (?<cat>[A-Za-z]+).*: (?<psm>[A-Za-z\s\-':]+)\.\]$/.freeze
           LostTechnique = /^\[You are no longer trained in (?<cat>[A-Za-z]+) .*: (?<psm>[A-Za-z\s\-':]+)\.\]$/.freeze
-          ResourceHeader = /^Health: \d+\/\d+\s+Mana: \d+\/\d+\s+Stamina: \d+\/\d+\s+Spirit: \d+\/\d+\s*$/.freeze
+          ResourceHeader = /^Health: -?\d+\/\d+\s+Mana: -?\d+\/\d+\s+Stamina: -?\d+\/\d+\s+Spirit: -?\d+\/\d+\s*$/.freeze
           Resource = /^(?:Essence|Necrotic Energy|Lore Knowledge|Motes of Tranquility|Devotion|Nature's Grace|Grit|Luck Inspiration|Guile|Vitality): (?<weekly>[0-9,]+)\/50,000 \(Weekly\)\s+(?<total>[0-9,]+)\/200,000 \(Total\)$/.freeze
           Suffused = /^Suffused (?<type>(?:Essence|Necrotic Energy|Lore Knowledge|Motes of Tranquility|Devotion|Nature's Grace|Grit|Luck Inspiration|Guile|Vitality)): (?<suffused>[0-9,]+)$/.freeze
           VolnFavor = /^Voln Favor: (?<favor>[-\d,]+)$/.freeze
@@ -257,7 +257,6 @@ module Lich
         #
         # @param line [String] One physical line of game output
         # @return [Symbol] :ok when handled, or :noop when ignored
-        # @note The first line of RESOURCE returns :noop and records resources.parsed_at.
         # @note Parsing errors are reported to the user, logged, and suppressed; their return is unspecified.
         def self.parse(line)
           # O(1) vs O(N): the anchored union is attempted only at line start; mid-line
@@ -509,7 +508,7 @@ module Lich
               # RESOURCE has no last line every character gets; this first one
               # is there even when no resource rows follow.
               Infomon.set('resources.parsed_at', parse_timestamp)
-              :noop
+              :ok
             when Pattern::Resource
               match = Regexp.last_match
               Infomon.set('resources.weekly', match[:weekly].delete(',').to_i)

@@ -131,19 +131,29 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, ".parse" do
         "Suffused Essence: 1,678",
       ]
 
-      expect(parse_at(first_parse, output)).to eq([:noop, :ok, :ok, :ok])
+      expect(parse_at(first_parse, output)).to all(eq(:ok))
       expect(infomon.get_updated_at("resources.weekly")).to eq(first_parse.to_f)
       expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(first_parse))
 
-      expect(parse_at(second_parse, output)).to eq([:noop, :ok, :ok, :ok])
+      expect(parse_at(second_parse, output)).to all(eq(:ok))
       expect(pending_keys).to eq([["resources.parsed_at"]])
       expect(infomon.get_updated_at("resources.weekly")).to eq(first_parse.to_f)
       expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(second_parse))
     end
 
+    it "stamps a RESOURCE header whose Health or Mana is negative" do
+      dead = "Health: -54/235     Mana: 442/443     Stamina: 202/202     Spirit: 10/10"
+      drained = "Health: 125/125     Mana: -20/305     Stamina: 110/110     Spirit: 11/11"
+
+      expect(parse_at(first_parse, [dead])).to eq([:ok])
+      expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(first_parse))
+      expect(parse_at(second_parse, [drained])).to eq([:ok])
+      expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(second_parse))
+    end
+
     it "stamps a RESOURCE header alone and leaves its timestamp alone on WEALTH output" do
       header = "Health: 140/140     Mana: 407/407     Stamina: 110/110     Spirit: 11/11"
-      expect(parse_at(first_parse, [header])).to eq([:noop])
+      expect(parse_at(first_parse, [header])).to eq([:ok])
       expect(parse_at(second_parse, ["You are carrying 16 gigas artifact fragments."])).to eq([:ok])
 
       expect(infomon.get("resources.parsed_at")).to eq(unix_nanoseconds(first_parse))
