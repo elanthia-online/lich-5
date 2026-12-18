@@ -107,3 +107,41 @@ for (const focus of ['the trigger', 'the command line']) {
     await expect.poll(keymaps).toEqual(['Escape']);
   });
 }
+
+// The trigger of an open popover keeps its own keys, not only Escape: a bare
+// key the keymap names still moves into the panel or closes it from there.
+test('the trigger of an open popover keeps ArrowRight and Enter from the keymap', async ({ page }) => {
+  const { sent, receive } = await openRenderer(page);
+  receive({ type: 'hello', pages: [{ address: 'main' }] });
+  await expect.poll(() => sent.some(message => message.type === 'attach' && message.page === 'main')).toBe(true);
+  receive({ type: 'render', page: 'main', generation: 1,
+    bindings: { root: ['keymap'] },
+    facilities: { keymap: [{ code: 'ArrowRight', state: 0 }, { code: 'Enter', state: 0 }] },
+    tree: { type: 'page', cid: 'root', props: { title: 'Main' }, children: [
+      { type: 'group', cid: 'more', props: { menu: 'popover', label: 'More' }, children: [
+        { type: 'button', cid: 'inside', props: { label: 'Inside' } }
+      ] }
+    ] } });
+  const trigger = page.locator('[data-cid="more"] > .submenu-trigger');
+  const inside = page.locator('button[data-cid="inside"]');
+  const keymaps = () => sent.filter(message => message.event === 'keymap').map(message => message.payload.code);
+  await trigger.click();
+  await expect(inside).toBeVisible();
+
+  await trigger.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(inside).toBeFocused();
+  // In the panel the key is the panel's too.
+  await page.keyboard.press('ArrowRight');
+  await expect(inside).toBeFocused();
+  await trigger.focus();
+  await page.keyboard.press('Enter');
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(inside).toBeHidden();
+  expect(keymaps()).toEqual([]);
+
+  // On the closed trigger the same key is the keymap's.
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect.poll(keymaps).toEqual(['ArrowRight']);
+});
