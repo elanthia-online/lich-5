@@ -280,3 +280,28 @@ test('a tip waiting to show does not open once its page has gone', async ({ page
   await page.waitForTimeout(900);
   expect(await tip()).toBeNull();
 });
+
+test('a render that removes the control under the pointer during the delay opens no tip', async ({ page }) => {
+  const { wire, center, tip } = await openStill(page);
+  // Every text the box shows, so a tip that opens and closes between looks is caught.
+  await page.evaluate(() => {
+    window.tipTexts = [];
+    new MutationObserver(() => {
+      const box = document.querySelector('.webui-tip');
+      if (box && !box.hidden) window.tipTexts.push(box.textContent);
+    }).observe(document.documentElement, { attributes: true, childList: true, subtree: true });
+  });
+  await page.mouse.move(...await center('[data-cid="go"]'));
+  await page.waitForTimeout(400);
+  expect(await tip()).toBeNull();
+  // The button and its tip are gone, and nothing with a tip is left under the pointer.
+  wire.receive({ type: 'render', page: 'tips', generation: 2, bindings: {},
+    tree: { type: 'page', cid: 'root', props: { title: 'Tips' }, children: [
+      { type: 'stack', cid: 'outer', props: {}, children: [
+        { type: 'text', cid: 'words', props: { content: 'Words with no tip of their own' } }
+      ] }
+    ] } });
+  await expect(page.locator('[data-cid="go"]')).toHaveCount(0);
+  await page.waitForTimeout(800);
+  expect(await page.evaluate(() => window.tipTexts)).toEqual([]);
+});
