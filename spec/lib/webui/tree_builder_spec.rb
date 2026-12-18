@@ -99,6 +99,63 @@ RSpec.describe Lich::WebUI::TreeBuilder do
     end
   end
 
+  describe 'keymap and focus_caret facilities' do
+    let(:fresh) { described_class.new(owner: :fixture, page_id: 'keys', title: 'Keys') }
+
+    it 'declares the keymap facility and page event for scripts that detect them' do
+      expect(Lich::WebUI::Contract::FACILITIES).to include(:keymap, :focus_caret)
+      expect(Lich::WebUI::Contract.schema(:page)[:events]).to include(:keymap)
+      expect(Lich::WebUI::Contract::PAGE_LIFECYCLE_EVENTS.fetch(:keymap)).to include(ordered: true)
+    end
+
+    it 'accepts a keymap with every modifier bit and optional flags, and a caret on the focus target' do
+      keys = [
+        { code: 'F1', state: 0 },
+        { code: 'Numpad8', state: 15, numlock: true, in_text: true, pass: false }
+      ]
+      input = builder.text_input(key: 'cmd', value: 'look')
+      builder.keymap(keys)
+      builder.focus(input.cid)
+      builder.focus_revision(1)
+      builder.focus_caret(3)
+      builder.build
+
+      expect(builder.facilities[:keymap]).to eq(keys)
+      expect(builder.facilities[:focus_caret]).to eq(3)
+    end
+
+    it 'refuses keymap entries without a state, with an unknown modifier bit or field, or beyond the collection bound' do
+      [
+        [{ code: 'F1' }],
+        [{ state: 0 }],
+        [{ code: 'F1', state: 16 }],
+        [{ code: 'F1', state: -1 }],
+        [{ code: 'F1', state: 0, key: 'x' }],
+        [{ code: 'F1', state: 0, pass: 'yes' }],
+        [{ code: 'F1', state: 0 }] * (Lich::WebUI::Contract::BOUNDS[:collection] + 1)
+      ].each do |keys|
+        expect { fresh.keymap(keys) }.to raise_error(Lich::WebUI::SchemaViolationError), keys.first(2).inspect
+      end
+      expect { fresh.keymap([{ code: 'F1', state: 0 }] * Lich::WebUI::Contract::BOUNDS[:collection]) }.not_to raise_error
+    end
+
+    it 'refuses a focus caret outside its bound or without a focus target' do
+      expect { fresh.focus_caret(-1) }.to raise_error(Lich::WebUI::SchemaViolationError)
+      expect { fresh.focus_caret(65_537) }.to raise_error(Lich::WebUI::SchemaViolationError)
+
+      fresh.text_input(key: 'cmd', value: '')
+      fresh.focus_caret(0)
+      expect { fresh.build }.to raise_error(Lich::WebUI::SchemaViolationError, /focus caret requires a focus target/)
+    end
+
+    it 'refuses a focus caret without a focus revision, which would reset the caret on every render' do
+      input = fresh.text_input(key: 'cmd', value: 'look')
+      fresh.focus(input.cid)
+      fresh.focus_caret(2)
+      expect { fresh.build }.to raise_error(Lich::WebUI::SchemaViolationError, /focus caret requires a focus revision/)
+    end
+  end
+
   describe 'draft inspection' do
     it 'redacts a sensitive input value from the draft and from drafts that contain it' do
       secret = canary
