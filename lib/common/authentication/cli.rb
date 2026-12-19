@@ -114,8 +114,9 @@ module Lich
         # @param account_name [String] account name as stored in entry.yaml
         # @param game_code [String, nil] game instance code (e.g. "DR", "GS3")
         # @param frontend [String, Symbol, nil] requested frontend for the launched session.
-        #   When nil or the :__unset sentinel: 'profanity' for a headless launch, otherwise
-        #   the account's default (see AccountCharacters.default_frontend)
+        #   When nil or the :__unset sentinel: 'profanity' for a headless launch or one that
+        #   names a custom launch, otherwise the account's default (see
+        #   AccountCharacters.default_frontend)
         # @param custom_launch [String, Symbol, nil] custom launch command (the :__unset sentinel is treated as none)
         # @param custom_launch_dir [String, Symbol, nil] custom launch directory (the :__unset sentinel is treated as none)
         # @param data_dir [String, nil] directory containing saved login entries
