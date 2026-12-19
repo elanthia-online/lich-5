@@ -12,6 +12,11 @@
 #   - Target must be "pre/beta" or "pre/beta/<slug>"; normalized and guarded.
 #   - No sed edits to repo files; JSON edits via jq only.
 #   - Do NOT create a GitHub Release; PR only (skip-github-release: true).
+#   - The beta version comes from .github/scripts/next-beta-version.sh, read
+#     from origin/main. It is computed from the tags (continuing a beta that is
+#     already out), or pinned with the optional release_as input when a stable
+#     release is decided but not yet tagged. release_as is format-checked before
+#     anything is pushed.
 # =============================================================================
 name: Prepare Pre-release
 
@@ -278,9 +283,8 @@ jobs:
           git fetch --tags origin main
 
           # With release_as, pin that version (a stable release is decided but not
-          # yet tagged); otherwise compute it. Either way the helper refuses a
-          # version that is not above the highest existing beta, and a pin whose
-          # base is not above the latest stable tag.
+          # yet tagged); the helper refuses a pin whose base is not above the
+          # latest stable tag or whose tag already exists. Otherwise compute it.
           #
           # The helper is read from origin/main, not from the prerelease branch
           # checked out here, which may predate the current helper.
@@ -294,7 +298,8 @@ jobs:
             fi
           else
             # Next minor when a feat commit exists since the latest stable tag,
-            # else next patch; the beta number follows the highest existing
+            # else next patch, unless a beta already out has a higher base, which
+            # is then continued; the beta number follows the highest existing
             # beta tag for that version (beta.0 when there is none). Empty when
             # no stable tag exists.
             if ! NEXT="$(helper origin/main HEAD)"; then
