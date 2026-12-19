@@ -539,6 +539,87 @@ RSpec.describe 'do_client command dispatch' do
       RUBY
       expect(out).to include('R:--- Lich: invalid argument. Usage: ;debuglogs [number]')
     end
+
+    # The real accessors from lib/lich.rb against an in-memory database, as in
+    # 'persisted display command failures' below.
+    def real_retention_setup
+      <<~'RUBY'
+        require 'sqlite3'
+        load './lib/lich.rb'
+        db = SQLite3::Database.new(':memory:')
+        db.execute('CREATE TABLE lich_settings (name TEXT PRIMARY KEY, value TEXT)')
+        Lich.define_singleton_method(:db) { db }
+        Lich.define_singleton_method(:sleep) { |_| nil }
+        Lich.define_singleton_method(:log) { |_| nil }
+        stored = -> { SQLite3::Database.instance_method(:get_first_value).bind_call(db, "SELECT value FROM lich_settings WHERE name='max_debug_logs'") }
+        Script.define_singleton_method(:running) { [] }
+      RUBY
+    end
+
+    it 'reports a failed save without announcing success, keeps the old limit and lets the next command run' do
+      out = probe(<<~RUBY)
+        #{real_retention_setup}
+        do_client(';debuglogs 30')
+        attempts = 0
+        db.define_singleton_method(:execute) do |*|
+          attempts += 1
+          raise 'unbounded command write' if attempts > 2
+          raise SQLite3::BusyException, 'database is locked'
+        end
+        do_client(';debuglogs 50')
+        puts "ATTEMPTS \#{attempts}"
+        puts "LIMIT \#{Lich.max_debug_logs}"
+        puts "STORED \#{stored.call}"
+        do_client(';debuglogs')
+        do_client(';list')
+      RUBY
+      expect(out).to include('R:--- Lich: debug log retention set to 30 files')
+      expect(out).to include('R:--- Lich: could not update debug log retention: database is locked')
+      expect(out).not_to include('set to 50')
+      expect(out).to include('ATTEMPTS 2', 'LIMIT 30', 'STORED 30', 'Current limit:  30 files')
+      expect(out).to include('R:--- Lich: no active scripts')
+    end
+
+    it 'reports a failed first read and shows no part of the report' do
+      out = probe(<<~RUBY)
+        #{real_retention_setup}
+        db.execute("INSERT INTO lich_settings(name,value) VALUES('max_debug_logs','42')")
+        attempts = 0
+        real_read = db.method(:get_first_value)
+        db.define_singleton_method(:get_first_value) do |*|
+          attempts += 1
+          raise 'unbounded command read' if attempts > 2
+          raise SQLite3::BusyException, 'database is locked'
+        end
+        do_client(';debuglogs')
+        puts "ATTEMPTS \#{attempts}"
+        do_client(';list')
+        db.define_singleton_method(:get_first_value) { |*args| real_read.call(*args) }
+        do_client(';debuglogs')
+      RUBY
+      expect(out.scan('R:--- Lich: could not read debug log retention: database is locked').length).to eq(1)
+      expect(out).to include('ATTEMPTS 2', 'R:--- Lich: no active scripts')
+      expect(out.scan('Debug Log Retention ---').length).to eq(1)
+      expect(out).to include('Current limit:  42 files')
+    end
+
+    it 'saves on the second attempt after one busy answer' do
+      out = probe(<<~RUBY)
+        #{real_retention_setup}
+        attempts = 0
+        real_execute = db.method(:execute)
+        db.define_singleton_method(:execute) do |*args|
+          attempts += 1
+          raise SQLite3::BusyException, 'database is locked' if attempts == 1
+          real_execute.call(*args)
+        end
+        do_client(';debuglogs 50')
+        puts "ATTEMPTS \#{attempts}"
+        puts "STORED \#{stored.call}"
+      RUBY
+      expect(out).to include('R:--- Lich: debug log retention set to 50 files', 'ATTEMPTS 2', 'STORED 50')
+      expect(out).not_to include('could not')
+    end
   end
 
   describe 'lich5-update' do

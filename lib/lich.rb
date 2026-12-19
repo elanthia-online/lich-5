@@ -116,6 +116,7 @@ module Lich
 
   @@db_mutex ||= Mutex.new
   @display_settings_mutex ||= Mutex.new
+  @max_debug_logs_mutex ||= Mutex.new
 
   # Display caches are reset on reload, like the former individual fields.
   @display_settings_cache = {}
@@ -1274,7 +1275,12 @@ module Lich
   # calls. When no persisted value exists, falls back to
   # {MAX_DEBUG_LOGS_DEFAULT}.
   #
+  # The first read is tried {DISPLAY_SETTINGS_MAX_ATTEMPTS} times while the
+  # database is locked (about 10 seconds with the default busy timeout) and
+  # then raises. Nothing is cached in that case, so a later call reads again.
+  #
   # @return [Integer] the configured retention limit (>= {MAX_DEBUG_LOGS_MINIMUM})
+  # @raise [SQLite3::BusyException] when the database is still locked after the last attempt
   #
   # @example Query the current setting in-game
   #   ;e respond Lich.max_debug_logs
@@ -1282,24 +1288,33 @@ module Lich
   # @see Lich.max_debug_logs=
   # @see Lich.cleanup_debug_logs
   def Lich.max_debug_logs
-    if @@max_debug_logs.nil?
-      begin
-        val = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='max_debug_logs';")
-      rescue SQLite3::BusyException
-        sleep 0.1
-        retry
+    cached = @@max_debug_logs
+    return cached unless cached.nil?
+
+    # Loaded under the setter's lock, so a first read that overlaps a write
+    # cannot put the older stored value back in the cache after it.
+    @max_debug_logs_mutex.synchronize do
+      cached = @@max_debug_logs
+      return cached unless cached.nil?
+
+      val = with_display_settings_retry do
+        Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='max_debug_logs';")
       end
       @@max_debug_logs = val.nil? ? MAX_DEBUG_LOGS_DEFAULT : [val.to_i, MAX_DEBUG_LOGS_MINIMUM].max
     end
-    @@max_debug_logs
   end
 
   # Persists the maximum number of debug log files to retain. Values below
   # {MAX_DEBUG_LOGS_MINIMUM} are clamped to prevent accidental deletion of
   # all logs.
   #
+  # The value is saved first and cached only once the save succeeded. The save
+  # is tried {DISPLAY_SETTINGS_MAX_ATTEMPTS} times while the database is locked
+  # and then raises; the cached and the stored value both stay as they were.
+  #
   # @param val [#to_i] the desired retention limit
   # @return [void]
+  # @raise [SQLite3::BusyException] when the database is still locked after the last attempt
   #
   # @example Set retention to 50 files in-game
   #   ;e Lich.max_debug_logs = 50
@@ -1307,12 +1322,26 @@ module Lich
   # @see Lich.max_debug_logs
   # @see Lich.cleanup_debug_logs
   def Lich.max_debug_logs=(val)
-    @@max_debug_logs = [val.to_i, MAX_DEBUG_LOGS_MINIMUM].max
-    begin
-      Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('max_debug_logs',?);", [@@max_debug_logs.to_s.encode('UTF-8')])
-    rescue SQLite3::BusyException
-      sleep 0.1
-      retry
+    limit = [val.to_i, MAX_DEBUG_LOGS_MINIMUM].max
+    @max_debug_logs_mutex.synchronize do
+      # nil until the outcome is known: true once saved and cached, false when
+      # the database stayed busy and nothing was stored.
+      saved = nil
+      begin
+        with_display_settings_retry do
+          Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('max_debug_logs',?);", [limit.to_s.encode('UTF-8')])
+        end
+        @@max_debug_logs = limit
+        saved = true
+      rescue SQLite3::BusyException
+        saved = false
+        raise
+      ensure
+        # Any other way out (another database error, or the thread was killed
+        # or timed out part way) leaves it unknown whether the row was
+        # written, so the next read loads the stored value.
+        @@max_debug_logs = nil if saved.nil?
+      end
     end
   end
 
@@ -1321,7 +1350,8 @@ module Lich
   # (which encodes a timestamp), so the most recent files are retained.
   #
   # This method is called once during Lich startup (in +init.rb+) after the
-  # database has been initialized.
+  # database has been initialized. If the retention limit cannot be read, it
+  # logs that and deletes nothing.
   #
   # @param temp_dir [String] the directory containing debug log files
   # @return [void]
@@ -1330,7 +1360,14 @@ module Lich
   def Lich.cleanup_debug_logs(temp_dir)
     pattern = /^debug(?:-\d+)+\.log$/
     candidates = Dir.entries(temp_dir).select { |fn| fn.match?(pattern) }
-    limit = Lich.max_debug_logs
+    limit = begin
+      Lich.max_debug_logs
+    rescue SQLite3::Exception => e
+      # Without the saved limit there is no telling how many files the user
+      # wants kept, so nothing is deleted this time.
+      Lich.log "error: debug log cleanup skipped, could not read the retention limit: #{e.message}"
+      return
+    end
     return if candidates.length <= limit
 
     candidates.sort.reverse[limit..-1].each do |old_file|
