@@ -149,7 +149,7 @@ module Lich
             password: account_data[:password],
             char_name: 'NEW',
             game_code: game_code,
-            frontend: generator_frontend(frontend, canonical_name, data_dir, headless),
+            frontend: generator_frontend(frontend, canonical_name, data_dir, headless, custom_launch),
             custom_launch: unset_login_value?(custom_launch) ? nil : custom_launch,
             custom_launch_dir: unset_login_value?(custom_launch_dir) ? nil : custom_launch_dir,
             generator: true,
@@ -159,18 +159,22 @@ module Lich
         end
 
         # Chooses the frontend for a generator launch. A requested frontend always
-        # wins; otherwise a headless launch keeps 'profanity' and anything else uses
-        # the account's default frontend.
+        # wins; otherwise a headless launch, or one that names a custom launch,
+        # keeps 'profanity' and anything else uses the account's default frontend.
+        # An inferred frontend must not override an explicit custom launch: an
+        # inferred 'saga' would rewrite the launch data to GAME=SAGA, which main.rb
+        # refuses alongside a custom launch.
         #
         # @param frontend [String, Symbol, nil] requested frontend (nil/:__unset when absent)
         # @param account [String] account key as stored in entry.yaml
         # @param data_dir [String] directory containing entry.yaml
         # @param headless [Boolean] true for a --without-frontend launch
+        # @param custom_launch [String, Symbol, nil] requested custom launch (nil/:__unset when absent)
         # @return [String] frontend identifier
         # @api private
-        def self.generator_frontend(frontend, account, data_dir, headless)
+        def self.generator_frontend(frontend, account, data_dir, headless, custom_launch = nil)
           return frontend unless unset_login_value?(frontend)
-          return 'profanity' if headless
+          return 'profanity' if headless || !unset_login_value?(custom_launch)
 
           AccountCharacters.default_frontend(data_dir, account)
         end
