@@ -17,7 +17,8 @@ module Lich
   # connection, is not persisted in lich.db3, and does not affect SQLite
   # handles a script opens itself. Covered open paths: Lich.db,
   # Lich.open_sqlite_db, Lich.open_sequel_sqlite, the Settings lich.db3
-  # Sequel adapter, and the session summary adapter's fallback connections.
+  # Sequel adapter, the session summary adapter's fallback connections, and
+  # the per-script files that Script.db and Script.open_file('db3') open.
   #
   # Deliberate exception: the Settings adapter's data_version connection
   # (DatabaseAdapter#open_version_connection) uses a busy timeout of 0. It
