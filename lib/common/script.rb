@@ -311,7 +311,7 @@ module Lich
             respond '--- error: Script.db cannot be used by exec scripts'
             nil
           else
-            SQLite3::Database.new(File.join(DATA_DIR, "#{script.name.gsub(/\/|\\/, '_')}.db3"))
+            Lich.open_sqlite_db(File.join(DATA_DIR, "#{script.name.gsub(/\/|\\/, '_')}.db3"))
           end
         else
           respond '--- error: Script.db called by an unknown script'
@@ -330,7 +330,7 @@ module Lich
             respond '--- error: Script.open_file cannot be used by exec scripts'
             nil
           elsif ext.downcase == 'db3'
-            SQLite3::Database.new(File.join(DATA_DIR, "#{script.name.gsub(/\/|\\/, '_')}.db3"))
+            Lich.open_sqlite_db(File.join(DATA_DIR, "#{script.name.gsub(/\/|\\/, '_')}.db3"))
             # fixme: block gets elevated... why?
             #         elsif block
             #            File.open("#{DATA_DIR}/#{script.name.gsub(/\/|\\/, '_')}.#{ext.gsub(/\/|\\/, '_')}", mode, &block)
@@ -1669,10 +1669,51 @@ module Lich
         @@elevated_log.call(data)
       end
 
+      # Opens the calling script's own SQLite file, DATA_DIR/<script name>.db3.
+      #
+      # Each call opens a new connection; the script closes it. The connection
+      # comes from Lich.open_sqlite_db, so it may be used from more than one
+      # thread of the script (its main thread and a hook, say): its calls into
+      # SQLite run one at a time, and a kill or Timeout that arrives during one
+      # is held until SQLite returns. A bare SQLite3::Database has neither
+      # protection, and on Windows a second thread or an interrupt arriving
+      # while it waits for a lock can freeze the whole process (#2254).
+      #
+      # A statement that finds the file locked, by another character's Lich for
+      # example, waits up to Lich.sqlite_busy_timeout_ms for the lock and only
+      # then raises SQLite3::BusyException. Before this connection had a busy
+      # timeout it raised at once; a script that wants that back sets
+      # db.busy_timeout = 0 on the connection it is given.
+      #
+      # @return [SQLite3::Database, nil] nil, after a message, when the caller
+      #   is an exec script, a script named lich, or not a script
+      #
+      # @example Keep a table in the script's own file
+      #   db = Script.db
+      #   db.execute('CREATE TABLE IF NOT EXISTS seen (name TEXT PRIMARY KEY)')
+      #   db.execute('INSERT OR IGNORE INTO seen (name) VALUES (?)', [name])
+      #   before_dying { db.close }
+      #
+      # @note A script that opens any other database file from more than one
+      #   thread should open it with Lich.open_sqlite_db(path), or
+      #   Lich.open_sequel_sqlite(path) for Sequel, for the same reason.
+      # @see Lich.open_sqlite_db
       def Script.db
         @@elevated_db.call
       end
 
+      # Opens DATA_DIR/<script name>.<ext> for the calling script.
+      #
+      # @param ext [String] file extension. 'db3' (any case) returns the same
+      #   kind of SQLite connection as {Script.db}, and mode is ignored
+      # @param mode [String] File.open mode for any other extension
+      # @return [File, SQLite3::Database, nil] nil, after a message, when the
+      #   caller is an exec script, a script named lich or entry, or not a script
+      #
+      # @example The alias script's database
+      #   db = Script.open_file('db3')
+      #
+      # @see Script.db
       def Script.open_file(ext, mode = 'r', &block)
         @@elevated_open_file.call(ext, mode, block)
       end

@@ -1558,6 +1558,12 @@ module Lich
         end
       end
 
+      # Edits the outbound room title in place according to the display settings.
+      # A Lich ID goes inside the closing bracket. A displayed UID replaces any
+      # numeric game ID after the bracket.
+      #
+      # @param alt_string [String] outbound room-title string to edit in place
+      # @return [String] the same string object, with any applicable edits
       def modify_room_display(alt_string)
         uid_from_string = alt_string.match(/] \((?<uid>\d+)\)/)
         if uid_from_string.nil?

@@ -1025,6 +1025,21 @@ def percentencumbrance(num = nil)
   end
 end
 
+# Reads or matches the area portion of the current room title.
+#
+# @param strings [String, Regexp, Array] patterns flattened and joined with |
+#   into a regexp compiled with /i. Strings match case-insensitively; a Regexp
+#   keeps its own flags, so checkarea(/SQUARE/) does not match "Square".
+# @return [String, Integer, nil] With no patterns, the title before the first
+#   comma with a leading '[' removed, or nil if the title has no first segment.
+#   A title with no comma keeps its closing ']'. With patterns, the match
+#   offset in that segment (counting any leading bracket), or nil if there is
+#   no match.
+# @example No patterns
+#   # room title "[Town Square, Center]"
+#   checkarea #=> "Town Square"
+#   # room title "[Small Room]"
+#   checkarea #=> "Small Room]"
 def checkarea(*strings)
   strings.flatten!
   if strings.empty?
@@ -1051,6 +1066,17 @@ def outside?
   end
 end
 
+# Reads or matches the area portion of the familiar's room title.
+#
+# @param strings [String, Regexp, Array] patterns flattened and joined with |
+#   into a regexp compiled with /i. Strings match case-insensitively; a Regexp
+#   keeps its own flags.
+# @return [String, Integer, nil] With no patterns, the title before the first
+#   comma with a leading '[' removed, or nil if the title has no first segment.
+#   The familiar title is the raw line, so a title with no comma keeps the
+#   rest of it: the closing ']', any room number the game prints, and the
+#   trailing newline. With patterns, the match offset in that segment
+#   (counting any leading bracket), or nil if there is no match.
 def checkfamarea(*strings)
   strings.flatten!
   if strings.empty? then return XMLData.familiar_room_title.split(',').first.delete_prefix('[') end
@@ -1446,6 +1472,27 @@ def get?
   Script.current.gets?
 end
 
+# Reads recent game output from the server buffer without consuming it.
+# Scripts use the default mode, which strips XML unless the calling script
+# requests downstream XML. Lich core callers use core: true to read output
+# with XML preserved, including when there is no calling script.
+#
+# @param lines [Numeric, String, Regexp, Array] optional line count followed by
+#   optional patterns. Arguments are flattened. A leading Numeric, or a leading
+#   String whose #to_i is nonzero, supplies the count before filtering. The
+#   count is meant to be positive: 0 keeps the whole buffer, and a negative
+#   count drops that many of the oldest lines, and returns nil once that
+#   reaches the buffer size. A
+#   Regexp cannot come first: the count test calls #to_i on the first argument
+#   and Regexp has none, so put a count before it. Patterns are joined with |
+#   into a regexp compiled with /i. Strings match case-insensitively; a Regexp
+#   keeps its own flags, so reget(5, /GOBLIN/) does not match "A goblin arrives".
+# @param core [Boolean] true allows calls outside scripts and preserves XML
+# @return [Array<String>, nil, false] With no count or patterns, all nonblank
+#   lines in the current buffer. With a count or patterns, the selected lines.
+#   Returns nil if no lines remain. In default mode, reports an error and
+#   returns false if the calling script cannot be identified.
+# @see #regetall Reads archived history as well as the current buffer.
 def reget(*lines, core: false)
   unless (script = Script.current) || core.eql?(true)
     respond('--- reget: Unable to identify calling script.')
