@@ -120,6 +120,30 @@ RSpec.describe Lich::WebUI::Page do
     expect { non_focusable.render }.to raise_error(Lich::WebUI::SchemaViolationError, /unknown or non-focusable/)
   end
 
+  it 'requires focus_home to name a rendered text box' do
+    line = described_class.new(owner: owner, id: 'home-line', title: 'Line') do
+      input = text_input(key: 'command', value: '')
+      focus_home(input.cid)
+    end
+    notes = described_class.new(owner: owner, id: 'home-notes', title: 'Notes') do
+      box = textarea(key: 'notes', value: '')
+      focus_home(box.cid)
+    end
+    unknown = described_class.new(owner: owner, id: 'home-unknown', title: 'Unknown') do
+      focus_home('page:home-unknown/text_input:missing')
+    end
+    not_text = described_class.new(owner: owner, id: 'home-button', title: 'Button') do
+      go = button(key: 'go', label: 'Go')
+      focus_home(go.cid)
+    end
+
+    expect(Lich::WebUI::Contract::FACILITIES.fetch(:focus_home)[:scope]).to eq(:viewer)
+    expect(line.render.facilities[:focus_home]).to end_with('/text_input:command')
+    expect(notes.render.facilities[:focus_home]).to end_with('/textarea:notes')
+    expect { unknown.render }.to raise_error(Lich::WebUI::SchemaViolationError, /focus home is unknown or not a text box/)
+    expect { not_text.render }.to raise_error(Lich::WebUI::SchemaViolationError, /focus home is unknown or not a text box/)
+  end
+
   it 'validates named slots' do
     page = described_class.new(owner: owner, id: 'split', title: 'Split') do
       split(orientation: :horizontal) do
