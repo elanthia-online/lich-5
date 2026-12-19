@@ -80,6 +80,22 @@ module Lich
         @facilities = {}
       end
 
+      # Names this builder by page id only. The default inspect would print every
+      # validated props hash as written, so a sensitive input's value would bypass
+      # the redaction each Draft applies. Ruby's pp prints through it too.
+      # @return [String] bounded inspection text
+      def inspect
+        "#<#{self.class.name} page_id=#{@page_id.inspect}>"
+      end
+
+      # Serializes as the same bounded summary as inspect, so YAML never walks
+      # the drafts, their props or the validator.
+      # @param coder [Psych::Coder] coder receiving the scalar
+      # @return [void]
+      def encode_with(coder)
+        coder.scalar = inspect
+      end
+
       # Adds a validated control under the current parent and evaluates its children.
       # Stable keys are mandatory inside variable collections; positional IDs serve fixed layouts.
       # A position counts only the unkeyed siblings before it, so keyed members never shift it.
