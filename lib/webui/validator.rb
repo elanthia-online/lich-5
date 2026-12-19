@@ -8,7 +8,41 @@ module Lich
     class Validator
       Context = Data.define(:owner, :page_id, :cid)
 
+      # Most component ids a validator remembers accepted props for; all are
+      # forgotten when a new id would exceed it.
+      MEMO_LIMIT = 4096
+      # Accepted prop sets remembered per component id. Two, because a component
+      # with a shared-value override is checked with its built props and then
+      # with the merged props on every render.
+      MEMO_DEPTH = 2
+      MEMO_SKIP = Object.new.freeze
+      # A component whose props missed this many times in a row is changing
+      # every render: comparing and copying its props would only add to each
+      # check, so both stop, and are tried again for a few misses every
+      # MEMO_RETRY (see memo_kept?).
+      MEMO_COLD_AFTER = 4
+      MEMO_RETRY = 16
+      private_constant :MEMO_SKIP
+
+      # @return [Validator]
+      def initialize
+        @memo = {}
+        @memo_misses = {}
+        @memo_mutex = Mutex.new
+      end
+
       # Validates property names/shapes/defaults and type-specific relationships.
+      #
+      # A page usually re-renders because one part of it changed, so most of its
+      # components arrive with the same props as last time. For a component id,
+      # the validator remembers frozen copies of the last accepted props and
+      # returns the earlier result when the new props are the same plain data:
+      # Hash, Array, String, Symbol, Integer, Float, true, false or nil, of exactly
+      # those classes, with equal String encodings and no negative zero. The
+      # result depends only on the type and props (the other arguments only name
+      # the component in errors) and is deeply frozen, so it is safe to share.
+      # Refusals, props without a cid, password inputs, sensitive inputs and
+      # props holding any other object are never remembered.
       # @param type [Symbol, String] contracted component type
       # @param props [Hash] authored properties, before normalization and defaults
       # @param owner [Object] diagnostic owner identity
@@ -18,11 +52,16 @@ module Lich
       # @raise [Error] for unknown types/properties or invalid values
       def validate_component!(type, props, owner:, page_id:, cid:)
         normalized_type = Contract.normalize_type(type)
+        remembered = remembered_component(normalized_type, cid, props)
+        return remembered if remembered
+
         schema = Contract.schema(normalized_type)
         context = Context.new(owner, page_id, cid)
         normalized = validate_properties(schema.fetch(:properties), props, context)
         validate_component_invariants!(normalized_type, normalized, context)
         normalized.freeze
+        remember_component(normalized_type, cid, props, normalized) unless sensitive_component?(schema, normalized)
+        normalized
       end
 
       # Validates a supported event payload against the current control properties.
@@ -143,6 +182,151 @@ module Lich
 
       private
 
+      # Returns the result remembered for props that are the same plain data as
+      # props accepted earlier for this component id and type.
+      # @param type [Symbol] normalized component type
+      # @param cid [String, nil] component identity
+      # @param props [Object] authored properties
+      # @return [Hash, nil] the remembered frozen result, or nil
+      # @api private
+      def remembered_component(type, cid, props)
+        return unless cid
+
+        entries, misses = @memo_mutex.synchronize { [@memo[cid], @memo_misses[cid]] }
+        return if misses && !memo_kept?(misses)
+
+        entries&.each_with_index do |entry, index|
+          entry_type, copy, result = entry
+          next unless entry_type == type && memo_match?(copy, props)
+
+          settle_remembered(cid, entries, entry, promote: index.positive?) if misses || index.positive?
+          return result
+        end
+        nil
+      end
+
+      # Whether the miss that made this count kept a copy of its props. A retry
+      # round keeps MEMO_DEPTH + 1 misses in a row, not one: a component with a
+      # shared-value override is checked twice per render, so a single kept copy
+      # would always be compared with the other of its two prop sets.
+      # @param misses [Integer] misses in a row for one component id
+      # @return [Boolean]
+      # @api private
+      def memo_kept?(misses)
+        misses < MEMO_COLD_AFTER || (misses % MEMO_RETRY) <= MEMO_DEPTH
+      end
+
+      # Ends a run of misses and, when asked, moves the entry just used to the
+      # front, so the next miss drops the one used longer ago. Without the
+      # move, a component whose shared-value override changes every render
+      # lost its unchanged built props every other render.
+      # @param cid [String] component identity
+      # @param entries [Array] the list the entry was found in
+      # @param entry [Array] the entry that matched
+      # @param promote [Boolean] whether the entry was found behind another
+      # @return [void]
+      # @api private
+      def settle_remembered(cid, entries, entry, promote:)
+        @memo_mutex.synchronize do
+          @memo_misses.delete(cid)
+          next unless promote && @memo[cid].equal?(entries)
+
+          @memo[cid] = [entry, *entries.reject { |other| other.equal?(entry) }].freeze
+        end
+      end
+
+      # A password input, or any input marked sensitive, keeps no copy of its props.
+      # @param schema [Hash] component contract schema
+      # @param result [Hash] validated properties
+      # @return [Boolean]
+      # @api private
+      def sensitive_component?(schema, result)
+        schema[:sensitive] == true || result[:sensitive] == true
+      end
+
+      # Remembers accepted props unless they are not plain data.
+      # @param type [Symbol] normalized component type
+      # @param cid [String, nil] component identity
+      # @param props [Object] authored properties that were just accepted
+      # @param result [Hash] the frozen validated properties
+      # @return [void]
+      # @api private
+      def remember_component(type, cid, props, result)
+        return unless cid
+
+        # Counted only for an id that already has something remembered.
+        misses = @memo_mutex.synchronize { @memo_misses[cid] = @memo_misses.fetch(cid, 0) + 1 if @memo.key?(cid) }
+        return if misses && !memo_kept?(misses)
+
+        copy = catch(MEMO_SKIP) { memo_copy(props) }
+        return if copy.equal?(MEMO_SKIP)
+
+        entry = [type, copy, result].freeze
+        @memo_mutex.synchronize do
+          if @memo.size >= MEMO_LIMIT && !@memo.key?(cid)
+            @memo.clear
+            @memo_misses.clear
+          end
+          @memo[cid] = [entry, *@memo[cid]].first(MEMO_DEPTH).freeze
+        end
+      end
+
+      # Copies plain data into a frozen copy that later changes to the props
+      # cannot reach; throws MEMO_SKIP for anything else.
+      # @param value [Object] authored value
+      # @return [Object] frozen deep copy
+      # @api private
+      def memo_copy(value)
+        if value.instance_of?(Hash) && !value.compare_by_identity?
+          value.each_with_object({}) { |(key, child), copy| copy[memo_copy(key)] = memo_copy(child) }.freeze
+        elsif value.instance_of?(Array)
+          value.map { |child| memo_copy(child) }.freeze
+        elsif value.instance_of?(String)
+          value.frozen? ? value : value.dup.freeze
+        elsif value.instance_of?(Float)
+          throw MEMO_SKIP, MEMO_SKIP if negative_zero?(value)
+
+          value
+        elsif value.instance_of?(Symbol) || value.instance_of?(Integer) || value.nil? || value.equal?(true) || value.equal?(false)
+          value
+        else
+          throw MEMO_SKIP, MEMO_SKIP
+        end
+      end
+
+      # Whether value is the same plain data as a memo_copy. Stricter than eql?,
+      # which accepts subclasses, an ASCII String in another encoding and -0.0
+      # for 0.0; each of those can validate to a different result. Hashes that
+      # compare by identity are refused too, as memo_copy refuses them. Hash
+      # keys are held to the same rule as values, in their authored order: a
+      # table cell map keeps both in its result (:a and 'a' name one column).
+      # @param copy [Object] value made by memo_copy
+      # @param value [Object] authored value
+      # @return [Boolean]
+      # @api private
+      def memo_match?(copy, value)
+        case copy
+        when Hash
+          value.instance_of?(Hash) && !value.compare_by_identity? && value.size == copy.size &&
+            copy.to_a.zip(value.to_a).all? do |(key, child), (other_key, other)|
+              memo_match?(key, other_key) && memo_match?(child, other)
+            end
+        when Array
+          value.instance_of?(Array) && value.size == copy.size &&
+            copy.each_index.all? { |index| memo_match?(copy[index], value[index]) }
+        when String
+          value.instance_of?(String) && value.encoding == copy.encoding && value == copy
+        when Float
+          value.instance_of?(Float) && value == copy && !negative_zero?(value)
+        else
+          copy.eql?(value)
+        end
+      end
+
+      def negative_zero?(value)
+        value.zero? && (1.0 / value).negative?
+      end
+
       def validate_properties(definitions, props, context)
         violation!('properties must be a Hash', context, :properties) unless props.is_a?(Hash)
 
@@ -239,7 +423,7 @@ module Lich
 
       def validate_enum(shape, value, context, path)
         normalized = value.is_a?(Symbol) ? value.to_s : value
-        unless (normalized.is_a?(String) || normalized.is_a?(Integer)) && shape.fetch(:values).include?(normalized)
+        unless enum_member?(shape, value)
           violation!("must be one of #{shape.fetch(:values).map(&:to_s).uniq.join(', ')}", context, path)
         end
         normalized.is_a?(String) ? normalized.dup.freeze : normalized
@@ -277,8 +461,24 @@ module Lich
         end.freeze
       end
 
+      # Tries a union's variants in order and returns the first that accepts the value.
+      # Every refused variant raises, which is costly in a page with many union values
+      # (a composite layer is a union told apart by its required `kind`), so variants
+      # that union_candidate? proves cannot match are skipped first. Only certain
+      # refusals are skipped, so the first candidate that validates is the variant the
+      # full loop returns. If none validates, the full loop runs to build the same
+      # refusal message as before.
       def validate_union(shape, value, context, path)
-        failures = shape.fetch(:variants).filter_map do |variant|
+        variants = shape.fetch(:variants)
+        candidates = variants.select { |variant| union_candidate?(variant, value) }
+        if candidates.size < variants.size
+          candidates.each do |variant|
+            return validate_shape(variant, value, context, path)
+          rescue SchemaViolationError
+            next
+          end
+        end
+        failures = variants.filter_map do |variant|
           begin
             return validate_shape(variant, value, context, path)
           rescue SchemaViolationError => error
@@ -286,6 +486,45 @@ module Lich
           end
         end
         violation!("matches no permitted shape: #{failures.join(' | ')}", context, path)
+      end
+
+      # Returns false only when validate_shape would certainly refuse the value: the
+      # wrong Ruby class for a scalar or array variant, or a record variant whose
+      # required enum field (such as a layer's `kind`) is absent or outside the enum.
+      # Field names are looked up as a Symbol and as a String, the spellings
+      # normalize_hash_keys accepts. Anything it cannot decide cheaply is a candidate.
+      # @param shape [Hash] one variant of a union shape
+      # @param value [Object] authored value
+      # @return [Boolean] whether the variant could accept the value
+      # @api private
+      def union_candidate?(shape, value)
+        case shape[:kind]
+        when :string then value.is_a?(String)
+        when :integer then value.is_a?(Integer)
+        when :number then value.is_a?(Numeric)
+        when :boolean then value == true || value == false
+        when :array then value.is_a?(Array)
+        when :enum then enum_member?(shape, value)
+        when :record then record_candidate?(shape, value)
+        else true
+        end
+      end
+
+      def record_candidate?(shape, value)
+        return false unless value.is_a?(Hash)
+        return true if value.compare_by_identity?
+
+        shape.fetch(:fields).all? do |name, definition|
+          next true unless definition[:required] && definition.dig(:shape, :kind) == :enum
+
+          key = [name, name.to_s].find { |candidate| value.key?(candidate) }
+          !key.nil? && enum_member?(definition[:shape], value[key])
+        end
+      end
+
+      def enum_member?(shape, value)
+        normalized = value.is_a?(Symbol) ? value.to_s : value
+        (normalized.is_a?(String) || normalized.is_a?(Integer)) && shape.fetch(:values).include?(normalized)
       end
 
       def validate_component_invariants!(type, props, context)
