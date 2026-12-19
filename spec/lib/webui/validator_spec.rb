@@ -92,6 +92,69 @@ RSpec.describe Lich::WebUI::Validator do
     expect { validator.validate_component!(:composite, base.merge(clip_layers: 'true'), **context) }.to raise_error(Lich::WebUI::SchemaViolationError)
   end
 
+  describe 'time-driven composite layers' do
+    let(:now) { 1_700_000_000_000 }
+    let(:image) { { kind: 'image', src: 'ring.png', x: 0, y: 0, w: 32, h: 32 } }
+    let(:label) { { kind: 'label', x: 0, y: 0, w: 32, h: 32, text: 'Ready' } }
+    let(:bar) { { kind: 'bar', x: 0, y: 0, w: 32, h: 4, value: 0.5 } }
+
+    def layers_of(*layers)
+      validator.validate_component!(:composite, { width: 32, height: 32, layers: layers }, **context)[:layers]
+    end
+
+    def refuse(layer)
+      expect { layers_of(layer) }.to raise_error(Lich::WebUI::Error)
+    end
+
+    it 'accepts sweep, countdown and shown_from/shown_until in epoch milliseconds' do
+      window = { shown_from: now, shown_until: now + 5000 }
+      image_layer, label_layer, bar_layer = layers_of(
+        image.merge(sweep: { start: now, end: now + 5000 }, **window),
+        label.merge(countdown: { end: now + 5000 }, **window),
+        bar.merge(**window)
+      )
+      expect(image_layer[:sweep]).to eq(start: now, end: now + 5000, clockwise: true)
+      expect(image_layer).to include(window)
+      expect(label_layer[:countdown]).to eq(end: now + 5000, format: 'seconds')
+      expect(label_layer).to include(window)
+      expect(bar_layer).to include(window)
+      expect(layers_of(image.merge(sweep: { start: now, end: now + 1, clockwise: false })).first[:sweep][:clockwise]).to be(false)
+      expect(layers_of(label.merge(countdown: { end: now, format: :compact })).first[:countdown][:format]).to eq('compact')
+    end
+
+    it 'leaves layers without clock fields unchanged' do
+      image_layer, label_layer, bar_layer = layers_of(image, label, bar)
+      [image_layer, label_layer, bar_layer].each do |layer|
+        expect(layer.keys).not_to include(:sweep, :countdown, :shown_from, :shown_until)
+      end
+    end
+
+    it 'refuses negative, non-integer, incomplete and unknown clock values' do
+      # 1_700_000_000 is Time.now.to_i: seconds, not milliseconds.
+      [-1, 0, 1.5, 1_700_000_000, 946_684_799_999, '1700000000000', 4_102_444_800_001].each do |time|
+        refuse(image.merge(shown_from: time))
+        refuse(bar.merge(shown_until: time))
+        refuse(label.merge(countdown: { end: time }))
+        refuse(image.merge(sweep: { start: time, end: now }))
+      end
+      refuse(image.merge(sweep: { start: now }))
+      refuse(image.merge(sweep: { end: now }))
+      refuse(image.merge(sweep: { start: now, end: now + 1, clockwise: 'yes' }))
+      refuse(image.merge(sweep: { start: now, end: now + 1, css: 'animation: none' }))
+      refuse(label.merge(countdown: {}))
+      refuse(label.merge(countdown: { end: now, format: '%d' }))
+      refuse(label.merge(countdown: { end: now, format: 'minutes' }))
+    end
+
+    it 'keeps sweep on images and countdown on labels' do
+      refuse(label.merge(sweep: { start: now, end: now + 1 }))
+      refuse(bar.merge(sweep: { start: now, end: now + 1 }))
+      refuse(image.merge(countdown: { end: now }))
+      refuse(bar.merge(countdown: { end: now }))
+      refuse({ kind: 'region', key: 'area', x1: 0, y1: 0, x2: 1, y2: 1, shown_from: now })
+    end
+  end
+
   it 'bounds fragment typography independently from literal content' do
     fragment = { content: 'COMBATICAL', font_size: 22, font_unit: :pt, font_weight: 900, letter_spacing: 4 }
     expect(validator.validate_component!(:text, { content: '', fragments: [fragment] }, **context)[:fragments][0])
