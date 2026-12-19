@@ -192,6 +192,40 @@ RSpec.describe Lich::Common::WebUILauncher, 'account character tools' do
       end
     end
 
+    it 'abandons the launch when Cancel is pressed while the generator login is running' do
+      self.auth_result = lambda do |_|
+        respond('create-character-dialog', 'cancel')
+        { 'key' => 'generator-key' }
+      end
+      select_row(ann_key)
+      click('accounts-create-character')
+      respond('create-character-dialog', 'create')
+
+      expect(auth_calls.length).to eq(1)
+      expect(launches).to be_empty
+      expect(launcher.lifecycle).not_to eq(:closed)
+      expect(modal).to be_nil
+      expect(launcher.active_operations).to be_empty
+    end
+
+    context 'with persistent launcher mode, cancelled during the login' do
+      let(:persistent) { true }
+
+      it 'starts no child session' do
+        self.auth_result = lambda do |_|
+          respond('create-character-dialog', 'cancel')
+          { 'key' => 'generator-key' }
+        end
+        select_row(ann_key)
+        click('accounts-create-character')
+        respond('create-character-dialog', 'create')
+
+        expect(spawns).to be_empty
+        expect(notice).to be_nil
+        expect(launcher.active_operations).to be_empty
+      end
+    end
+
     it 'explains an account that cannot create a character on that game' do
       self.auth_result = ->(_) { raise Lich::Common::Authentication::FatalAuthError, 'Error(GENERATOR_NOT_AVAILABLE)' }
       select_row(ann_key)
@@ -295,6 +329,38 @@ RSpec.describe Lich::Common::WebUILauncher, 'account character tools' do
 
       expect(saved.map { |char| char['char_name'] }).to eq(%w[Ann Bob Cy Late])
       expect(notice[:text]).to include('no new characters, 0 removed')
+    end
+
+    it 'with Prune, writes nothing when Cancel is pressed while the server is being asked, and can run again' do
+      self.auth_result = lambda do |_|
+        respond('refresh-characters-dialog', 'cancel')
+        server_list(%w[DR GS3], %w[Ann DR], %w[Cy GS3])
+      end
+      before = File.read(path)
+      refresh_with('checkbox:refresh-prune' => true)
+
+      expect(File.read(path)).to eq(before)
+      expect(modal).to be_nil
+      expect(notice).to be_nil
+      expect(launcher.active_operations).to be_empty
+
+      self.auth_result = server_list(%w[DR GS3], %w[Ann DR], %w[Cy GS3])
+      refresh_with('checkbox:refresh-prune' => true)
+      expect(saved.map { |char| char['char_name'] }).to eq(%w[Ann Cy])
+    end
+
+    it 'shows a write that was admitted before a late Cancel' do
+      self.auth_result = server_list(%w[DR GS3], %w[Ann DR], %w[Cy GS3])
+      allow(launcher).to receive(:complete).and_wrap_original do |original, operation, &block|
+        respond('refresh-characters-dialog', 'cancel') if operation.kind == :refresh_characters && modal
+        original.call(operation, &block)
+      end
+      refresh_with('checkbox:refresh-prune' => true)
+
+      expect(saved.map { |char| char['char_name'] }).to eq(%w[Ann Cy])
+      expect(launcher.send(:render_state)[:entries].map(&:char_name)).to contain_exactly('Ann', 'Cy')
+      expect(modal).to be_nil
+      expect(launcher.active_operations).to be_empty
     end
 
     it 'keeps the dialog open with the reason, and entry.yaml untouched, when the server returns nothing' do

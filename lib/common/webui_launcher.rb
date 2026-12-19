@@ -715,7 +715,7 @@ module Lich
       # @api private
       # @param operation [Operation] launch token still owned by the worker
       # @param launch [Array] prepared frontend launch data
-      # @param origin [Symbol] :manual or :saved_entry
+      # @param origin [Symbol] :manual, :saved_entry or :generator
       # @return [Boolean] whether launch was admitted
       def terminal_launch(operation, launch, origin)
         accepted = commit(operation) do
