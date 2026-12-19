@@ -1,5 +1,29 @@
 # Changelog
 
+## [5.27.0](https://github.com/elanthia-online/lich-5/compare/v5.26.0...v5.27.0) (2026-12-19)
+
+
+### Features
+
+* **dr:** add DRCI.stacks_named, carried_named and count_stack to find items by full name and id ([#2688](https://github.com/elanthia-online/lich-5/issues/2688)) ([c22186f](https://github.com/elanthia-online/lich-5/commit/c22186f184d41dc2e43c95a88374ad509470318d))
+* **gs:** add per-block parsed_at keys to Infomon ([#2687](https://github.com/elanthia-online/lich-5/issues/2687)) ([c556c57](https://github.com/elanthia-online/lich-5/commit/c556c57930d92ad184ae52164d766c62d01ae327))
+
+
+### Bug Fixes
+
+* **all:** open Script.db and Script.open_file('db3') through Lich.open_sqlite_db ([#2696](https://github.com/elanthia-online/lich-5/issues/2696)) ([935f596](https://github.com/elanthia-online/lich-5/commit/935f5961cb5c5e0048f339efa2d251da52802da3))
+
+
+### Performance
+
+* **all:** skip timeleft for inactive spells in Spell#active? ([#2672](https://github.com/elanthia-online/lich-5/issues/2672)) ([9b46ebb](https://github.com/elanthia-online/lich-5/commit/9b46ebbb9945179637a8d75e8c85a6b6917f762f))
+* **gs:** gate attackerless_line? on pattern literals ([#2666](https://github.com/elanthia-online/lich-5/issues/2666)) ([d077ac7](https://github.com/elanthia-online/lich-5/commit/d077ac72c1330ec73fcad3463e077b93cc94a9b8))
+
+
+### Documentation
+
+* **all:** document YARD contracts for markup, room display and script helpers ([#2684](https://github.com/elanthia-online/lich-5/issues/2684)) ([741e2ac](https://github.com/elanthia-online/lich-5/commit/741e2ac469f91626a4dc86d2e2aacd59646d7f74))
+
 ## [5.26.0](https://github.com/elanthia-online/lich-5/compare/v5.25.1...v5.26.0) (2026-12-16)
 
 
