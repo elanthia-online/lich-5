@@ -30,7 +30,7 @@ module Lich
       # @param event [WebUI::Runtime::EventContext] dialog response with the game and frontend selects
       # @return [void]
       def create_character_response(event)
-        return cancel_modal unless event.payload[:button] == 'create'
+        return cancel_character_dialog(:generator) unless event.payload[:button] == 'create'
 
         modal = @mutex.synchronize { @modal&.dup if @modal&.fetch(:kind, nil) == :create_character }
         return unless modal
@@ -70,7 +70,7 @@ module Lich
       # @param event [WebUI::Runtime::EventContext] dialog response with the frontend select and prune checkbox
       # @return [void]
       def refresh_characters_response(event)
-        return cancel_modal unless event.payload[:button] == 'refresh'
+        return cancel_character_dialog(:refresh_characters) unless event.payload[:button] == 'refresh'
 
         modal = @mutex.synchronize { @modal&.dup if @modal&.fetch(:kind, nil) == :refresh_characters }
         return unless modal
@@ -142,16 +142,16 @@ module Lich
         credential.consume { |password| auth = @authenticator.authenticate(account: account, password: password, legacy: true) }
         selection = Authentication::AccountCharacters.select(auth, prune: choice.fetch(:prune))
         result = nil
+        # The reload shares the write's gate: a Cancel that arrives after the
+        # write was admitted then still finds the catalog showing what was saved.
         return unless commit(operation) do
           result = @catalog.refresh_account_characters(account) do |stored|
             Authentication::AccountCharacters.changes(selection, stored, choice.fetch(:frontend))
           end
+          @mutex.synchronize { reload_catalog_locked }
         end
 
-        complete(operation) do
-          @modal = nil
-          reload_catalog_locked
-        end
+        complete(operation) { @modal = nil }
         set_notice(refresh_summary(account, result, selection, choice.fetch(:prune)), :info)
       rescue StandardError => error
         message = case error
@@ -209,6 +209,23 @@ module Lich
         return 'Choose a supported front end.' if @frontend_options.none? { |option| option[:value] == frontend }
 
         nil
+      end
+
+      # Closes a character dialog and abandons its running operation, so work
+      # still waiting on the game server can no longer write or launch. A write
+      # or launch already admitted through {#commit} finishes first, because
+      # this waits on the same gate.
+      # @param kind [Symbol] operation the dialog starts (:generator or :refresh_characters)
+      # @return [void]
+      # @api private
+      def cancel_character_dialog(kind)
+        @commit_mutex.synchronize do
+          @mutex.synchronize do
+            @active.delete(kind)
+            @modal = nil
+          end
+        end
+        refresh
       end
 
       # Redisplays a dialog with the user's choices and a refusal.
