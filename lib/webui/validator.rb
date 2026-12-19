@@ -31,6 +31,22 @@ module Lich
         @memo_mutex = Mutex.new
       end
 
+      # Names this validator by how many component ids it remembers. The default
+      # inspect would print every remembered props copy. Ruby's pp prints
+      # through it too.
+      # @return [String] bounded inspection text
+      def inspect
+        "#<#{self.class.name} remembered=#{@memo.size}>"
+      end
+
+      # Serializes as the same bounded summary as inspect, so YAML never walks
+      # the remembered props.
+      # @param coder [Psych::Coder] coder receiving the scalar
+      # @return [void]
+      def encode_with(coder)
+        coder.scalar = inspect
+      end
+
       # Validates property names/shapes/defaults and type-specific relationships.
       #
       # A page usually re-renders because one part of it changed, so most of its

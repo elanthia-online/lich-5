@@ -2,6 +2,7 @@
 
 require_relative '../../spec_helper'
 require 'pp'
+require 'psych'
 require 'webui/tree_builder'
 
 RSpec.describe Lich::WebUI::TreeBuilder do
@@ -109,6 +110,23 @@ RSpec.describe Lich::WebUI::TreeBuilder do
       expect(group.inspect).to include(Lich::WebUI::SensitiveValue::REDACTION)
       expect(visible.inspect).to include('visible-name')
       expect(group.children.first.props[:value]).to eq(canary)
+    end
+  end
+
+  describe 'builder inspection' do
+    it 'keeps a sensitive input value out of inspect, to_s, pp and YAML of the builder' do
+      secret = canary
+      seen = []
+      group = builder.group do
+        text_input(key: 'token', value: secret, sensitive: true)
+        textarea(key: 'note', value: secret, sensitive: true)
+        seen.push(inspect, to_s, PP.pp(self, +''), Psych.dump(self))
+      end
+      seen.push(builder.inspect, PP.pp(builder, +''), Psych.dump(builder))
+
+      seen.each { |text| expect(text).not_to include(canary) }
+      expect(builder.inspect).to eq('#<Lich::WebUI::TreeBuilder page_id="spec-page">')
+      expect(group.children.map { |child| child.props[:value] }).to eq([canary, canary])
     end
   end
   it 'normalizes a single Draft in keyword and post-render submission scopes' do
