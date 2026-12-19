@@ -395,18 +395,25 @@ module Lich
         command(/^debuglogs?\s+(?<val>\d+)$/i) do |m|
           Lich.max_debug_logs = m[:val].to_i
           respond "--- Lich: debug log retention set to #{Lich.max_debug_logs} files"
+        rescue SQLite3::Exception => e
+          respond "--- Lich: could not update debug log retention: #{e.message}"
         end
 
         command(/^debuglogs?$/i) do
+          # Read before the first line goes out, so a failed read shows only
+          # the error and not half of the report.
+          limit = Lich.max_debug_logs
           respond
           respond '--- Lich: Debug Log Retention ---'
-          respond "  Current limit:  #{Lich.max_debug_logs} files"
+          respond "  Current limit:  #{limit} files"
           respond "  Default:        #{Lich::MAX_DEBUG_LOGS_DEFAULT} files"
           respond
           respond 'Usage:'
           respond "  #{$clean_lich_char}debuglogs            show current setting"
           respond "  #{$clean_lich_char}debuglogs <number>   set retention limit"
           respond
+        rescue SQLite3::Exception => e
+          respond "--- Lich: could not read debug log retention: #{e.message}"
         end
 
         command(/^debuglogs?\b/i) do
