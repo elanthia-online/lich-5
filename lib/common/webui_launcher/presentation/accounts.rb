@@ -21,6 +21,29 @@ module Lich
         end
       end
 
+      # Orders Accounts rows for a chosen sort. Every account's rows stay together:
+      # the Account column orders the accounts, and the Character or Game column
+      # orders the rows inside each account. No chosen sort keeps the given order.
+      # @param rows [Array<Hash>] table rows with string-keyed :cells
+      # @param sort [Hash, nil] :column and :direction strings
+      # @return [Array<Hash>] rows in display order
+      # @api private
+      def account_rows_in_order(rows, sort)
+        return rows unless sort
+
+        cell = ->(row, column) { row[:cells][column].to_s.downcase }
+        column = sort[:column]
+        sign = sort[:direction] == 'desc' ? -1 : 1
+        rows.each_with_index.sort do |(left, left_index), (right, right_index)|
+          accounts = cell.call(left, 'account') <=> cell.call(right, 'account')
+          next accounts * (column == 'account' ? sign : 1) unless accounts.zero?
+
+          within = column == 'account' ? 0 : (cell.call(left, column) <=> cell.call(right, column)) * sign
+          within = cell.call(left, 'character') <=> cell.call(right, 'character') if within.zero?
+          within.zero? ? left_index <=> right_index : within
+        end.map(&:first)
+      end
+
       # Builds saved-account rows and their selected-record actions.
       # @param ui [WebUI::TreeBuilder] builder receiving this presentation family
       # @param state [Hash] captured credential-free presentation state
@@ -40,13 +63,20 @@ module Lich
                                                                 'game' => '-', 'frontend' => '-', 'favorite' => '-' } }
         end
         account_selected = !state[:draft_entry_key].nil? || rows.any? { |row| row[:key] == state[:draft_account_key] }
+        sort = state[:accounts_sort]
+        rows = account_rows_in_order(rows, sort)
+        # The launcher orders the rows itself (sort_mode :model) so an account's
+        # characters stay together, as they did in the GTK Account Manager.
+        table_props = { key: 'accounts-table', sortable: true, sort_mode: :model, columns: [
+          { key: 'account', label: 'Account', sortable: true }, { key: 'character', label: 'Character', sortable: true },
+          { key: 'game', label: 'Game', sortable: true }, { key: 'frontend', label: 'Frontend' },
+          { key: 'favorite', label: 'Favorite' },
+        ], rows: rows, selection: :single, selected: Array(state[:draft_entry_key] || state[:draft_account_key]),
+                        on: { selection_change: ->(event) { launcher.select_managed_entry(event) },
+                              sort_change: ->(event) { launcher.accounts_sort_changed(event) } } }
+        table_props[:sort] = { column: sort[:column], direction: sort[:direction].to_sym } if sort
         ui.group(label: 'Saved Accounts and Characters', key: 'accounts-table-section') do
-          table(key: 'accounts-table', columns: [
-                  { key: 'account', label: 'Account' }, { key: 'character', label: 'Character' },
-                  { key: 'game', label: 'Game' }, { key: 'frontend', label: 'Frontend' },
-                  { key: 'favorite', label: 'Favorite' },
-                ], rows: rows, selection: :single, selected: Array(state[:draft_entry_key] || state[:draft_account_key]),
-                on: { selection_change: ->(event) { launcher.select_managed_entry(event) } })
+          table(**table_props)
           columns(count: 5, weights: [1, 1, 1, 1, 1]) do
             button(slot: '0', key: 'accounts-refresh', label: 'Refresh', on: { activate: ->(_event) { launcher.refresh_catalog } })
             button(slot: '1', key: 'accounts-edit', label: 'Edit Character', disabled: state[:draft_entry_key].nil?,
