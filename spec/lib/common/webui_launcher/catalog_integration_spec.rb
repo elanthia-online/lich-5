@@ -74,6 +74,20 @@ RSpec.describe Lich::Common::WebUILauncher::Catalog, 'real entry-store integrati
     expect(YAML.safe_load_file(path)).to eq(expected)
   end
 
+  it 'keeps the previous entry.yaml as entry.yaml.bak on each save, as the GTK launcher did' do
+    path = File.join(data_dir, 'entry.yaml')
+    expect(File.exist?("#{path}.bak")).to be(false)
+
+    previous = File.binread(path)
+    expect(catalog.toggle_favorite(catalog.entries.first.key)).to be(true)
+    expect(File.binread("#{path}.bak")).to eq(previous)
+
+    previous = File.binread(path)
+    expect(catalog.remove_account('DOUG')).to be(true)
+    expect(File.binread(path)).not_to eq(previous)
+    expect(File.binread("#{path}.bak")).to eq(previous)
+  end
+
   it 'reports an indeterminate favorite state when persistence fails' do
     entry = catalog.entries.first
     allow(catalog).to receive(:write_yaml).and_return(false)
