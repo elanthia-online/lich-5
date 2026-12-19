@@ -254,7 +254,54 @@ function expectClosed(result, number = 6) {
       assert.equal(outputs.should_test, expected, `${eventName}: ${paths.join(', ')}`);
       preflightCases++;
     }
+    // The cases the ci.yml header spells out: an ignored workflow test alone
+    // skips RSpec, the same test beside an RSpec example runs it, and a
+    // dependency lock file alone runs it.
+    for (const [paths, expected] of [
+      [['.github/tests/test-guard-pre-branch-pr.sh'], 'false'],
+      [['.github/tests/test-guard-pre-branch-pr.sh', 'spec/lib/windows_runtime_observer_spec.rb'], 'true'],
+      [['Gemfile.lock'], 'true']
+    ]) {
+      assert.equal(await shouldTest(eventName, paths), expected, `${eventName}: ${paths.join(', ')}`);
+      preflightCases++;
+    }
   }
-  console.log(`PASS: RSpec preflight; ${preflightCases} inert cases`);
+
+  // A lookup that fails is not a lookup that found nothing. When the API call
+  // rejects, the preflight rejects too and sets no output: the step fails,
+  // and neither RSpec nor the "skipped" step runs (see the checks below).
+  let lookupFailures = 0;
+  for (const eventName of ['pull_request', 'push']) {
+    const outputs = {};
+    const unavailable = async () => { throw new Error('API unavailable'); };
+    await assert.rejects(classify.runInNewContext({
+      context: { repo: { owner: 'fixture', repo: 'fixture' }, eventName,
+        payload: { pull_request: { number: 6 }, before: 'before' }, sha: 'after' },
+      github: { paginate: unavailable, rest: {
+        pulls: { listFiles: () => {} },
+        repos: { compareCommits: unavailable }
+      } },
+      core: { notice: () => {}, setOutput: (key, value) => { outputs[key] = value; } }
+    }), /API unavailable/, `${eventName}: a rejected lookup must reject the preflight`);
+    assert.ok(!('should_test' in outputs), `${eventName}: a rejected lookup must not set should_test`);
+    lookupFailures++;
+  }
+  // That failure stays a failure only while no later step opts in to running
+  // after one: the preflight must not continue on error, and every other
+  // step of the job must be gated on should_test without a status function,
+  // so GitHub's implicit success() skips them all.
+  const testSteps = ci.jobs.test.steps;
+  const preflightStep = testSteps.find(step => step.id === 'preflight');
+  assert.ok(!('continue-on-error' in preflightStep), 'the preflight step must not continue on error');
+  assert.ok(!('continue-on-error' in ci.jobs.test), 'the test job must not continue on error');
+  for (const step of testSteps.filter(step => step !== preflightStep)) {
+    const label = step.name || step.uses;
+    const gate = String(step.if || '');
+    assert.match(gate, /^steps\.preflight\.outputs\.should_test [!=]= 'true'$/, `${label}: gate on should_test`);
+    assert.doesNotMatch(gate, /always\(\)|failure\(\)|cancelled\(\)/, `${label}: must not run after a failed preflight`);
+  }
+  const skipSteps = testSteps.filter(step => String(step.if || '').includes("!= 'true'"));
+  assert.equal(skipSteps.length, 1, 'exactly one step reports the skip');
+  console.log(`PASS: RSpec preflight; ${preflightCases} inert cases, ${lookupFailures} rejected lookups, failure stays red`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
 JS
