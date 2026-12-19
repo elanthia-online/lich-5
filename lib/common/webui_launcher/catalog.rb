@@ -555,9 +555,12 @@ module Lich
         end
 
         # Delegates atomic persistence to EntryStore and reports ordinary failures to the caller.
+        # The previous file is kept as entry.yaml.bak first, as the GTK launcher did on
+        # every save, so one earlier state of the saved entries stays recoverable.
+        # @param data [Hash] complete catalog to persist
         # @return [Boolean] persistence result
         def write_yaml(data)
-          @entry_store.write_yaml_file(@entry_store.yaml_file_path(data_dir), data)
+          @entry_store.write_yaml_file(@entry_store.yaml_file_path(data_dir), data, backup: true)
           true
         rescue StandardError => error
           Lich.log("error: unable to persist launcher catalog: #{error.class}: #{error.message}") if Lich.respond_to?(:log)
