@@ -480,3 +480,67 @@ button.danger { color: white; background: var(--danger); border: 1px solid var(-
 .webui-tabs.account-tabs-left > .tab-list > button[aria-selected="true"],
 .webui-tabs.account-tabs-left > .tab-header > .tab-list > button[aria-selected="true"] { border-right-color: var(--surface); border-bottom-color: var(--border); }
 .webui-tabs.account-tabs-left[data-tab-actions="true"] { display: grid; }
+
+/* Story windows (renderers_story.js). */
+.webui-story-host { position: relative; display: flex; min-width: 0; min-height: 0; overflow: hidden; }
+.webui-story {
+  --webui-story-link: #7faaff;
+  --webui-story-accent: rgba(232, 196, 96, 0.55);
+  --webui-story-padding: 4px;
+  position: relative; display: flex; flex-direction: column; flex: 1 1 auto;
+  width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden;
+  user-select: text; cursor: auto; line-height: 1.25;
+}
+.webui-story [hidden] { display: none !important; }
+.webui-story-main, .webui-story-live {
+  position: relative; overflow-x: hidden; overflow-y: auto; overflow-anchor: none; min-height: 0;
+  scrollbar-width: thin; scrollbar-color: rgba(150, 158, 172, 0.55) transparent;
+}
+.webui-story-main { flex: 1 1 auto; }
+.webui-story-live { flex: 1 1 0; }
+.webui-story-nowrap .webui-story-main { overflow-x: auto; }
+.webui-story-lines {
+  padding: 2px var(--webui-story-padding); white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+}
+.webui-story-nowrap .webui-story-lines { white-space: pre; }
+.webui-story-anywhere .webui-story-lines { overflow-wrap: anywhere; }
+.webui-story-line { min-height: 1lh; }
+.webui-story-chunk { content-visibility: auto; contain-intrinsic-size: auto 600px; }
+.webui-story-nowrap .webui-story-chunk { width: max-content; min-width: 100%; }
+.webui-story-time { display: none; opacity: 0.55; margin-right: 0.75ch; user-select: none; }
+.webui-story-times .webui-story-time { display: inline; }
+.webui-story-mono { font-family: var(--webui-story-mono, "Fira Code", Consolas, ui-monospace, monospace); }
+.webui-story-link { color: var(--webui-story-link); cursor: pointer; }
+.webui-story-link:hover { text-decoration: underline; }
+.webui-story-gap, .webui-story-empty { opacity: 0.6; font-style: italic; padding: 2px var(--webui-story-padding); }
+.webui-story-seam {
+  position: relative; flex: 0 0 7px; cursor: row-resize; touch-action: none;
+  background: linear-gradient(transparent 2px, var(--webui-story-accent) 2px, var(--webui-story-accent) 4px, transparent 4px);
+}
+.webui-story-seam-close, .webui-story-jump, .webui-story-find-step {
+  font: inherit; color: #e8c460; background: rgba(20, 22, 28, 0.88); border: 1px solid rgba(232, 196, 96, 0.5);
+  border-radius: 4px; cursor: pointer; padding: 0; line-height: 1;
+}
+.webui-story-seam-close { position: absolute; right: 14px; top: -6px; width: 18px; height: 18px; font-size: 13px; }
+.webui-story-jump {
+  position: absolute; right: 14px; top: 8px; z-index: 2; width: 32px; height: 32px; font-size: 18px;
+  border-radius: 6px; opacity: 0.5; transition: opacity 120ms;
+}
+.webui-story-jump:hover { opacity: 0.85; }
+.webui-story-jump[data-count]::after {
+  content: attr(data-count); position: absolute; right: -4px; bottom: -8px; min-width: 14px; padding: 1px 3px;
+  font-size: 9px; line-height: 12px; border-radius: 7px; color: #111; background: #e8c460;
+}
+.webui-story-find {
+  display: flex; gap: 4px; align-items: center; padding: 3px 6px; flex: 0 0 auto;
+  background: rgba(20, 22, 28, 0.95); border-bottom: 1px solid rgba(150, 158, 172, 0.35);
+}
+.webui-story-find input {
+  flex: 1 1 auto; min-width: 60px; font: inherit; color: inherit; background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(150, 158, 172, 0.45); border-radius: 3px; padding: 1px 4px;
+}
+.webui-story-find-count { min-width: 5ch; opacity: 0.75; text-align: right; }
+.webui-story-find-step { width: 22px; height: 20px; font-size: 11px; }
+.webui-story ::selection { background: rgba(110, 150, 255, 0.45); }
+::highlight(webui-story-find) { background-color: rgba(232, 196, 96, 0.35); }
+::highlight(webui-story-find-current) { background-color: rgba(255, 150, 40, 0.9); color: #111; }

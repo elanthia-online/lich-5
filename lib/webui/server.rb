@@ -58,6 +58,7 @@ module Lich
         '/assets/renderers_display.js' => ['renderers_display.js', 'text/javascript; charset=utf-8'],
         '/assets/renderers_inputs.js'  => ['renderers_inputs.js', 'text/javascript; charset=utf-8'],
         '/assets/renderers_table.js'   => ['renderers_table.js', 'text/javascript; charset=utf-8'],
+        '/assets/renderers_story.js'   => ['renderers_story.js', 'text/javascript; charset=utf-8'],
         '/assets/app.js'               => ['app.js', 'text/javascript; charset=utf-8'],
         '/assets/app.css'              => ['app.css', 'text/css; charset=utf-8'],
       }.freeze
