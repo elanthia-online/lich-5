@@ -74,9 +74,26 @@ module Lich
         @cids = { @root.cid => @root }
         @variable_parents = {}.compare_by_identity
         @unkeyed_counts = {}.compare_by_identity
+        @validated_props = {}.compare_by_identity
         @bindings = {}
         @submissions = {}
         @facilities = {}
+      end
+
+      # Names this builder by page id only. The default inspect would print every
+      # validated props hash as written, so a sensitive input's value would bypass
+      # the redaction each Draft applies. Ruby's pp prints through it too.
+      # @return [String] bounded inspection text
+      def inspect
+        "#<#{self.class.name} page_id=#{@page_id.inspect}>"
+      end
+
+      # Serializes as the same bounded summary as inspect, so YAML never walks
+      # the drafts, their props or the validator.
+      # @param coder [Psych::Coder] coder receiving the scalar
+      # @return [void]
+      def encode_with(coder)
+        coder.scalar = inspect
       end
 
       # Adds a validated control under the current parent and evaluates its children.
@@ -114,6 +131,7 @@ module Lich
         validated_props = @validator.validate_component!(
           normalized_type, props, owner: owner_label, page_id: @page_id, cid: cid
         )
+        @validated_props[validated_props] = normalized_type
         draft = Draft.new(
           type: normalized_type, cid: cid, props: validated_props, children: [],
           slot: normalize_slot(slot), placement: normalize_placement(placement)
@@ -215,6 +233,13 @@ module Lich
         define_method(name) { |value| facility(name, value) }
       end
 
+      # A render block can replace a draft's props, even with another control's props.
+      # @param component [Component] materialized node from this render
+      # @return [Boolean] whether this builder validated this exact hash for the node's type
+      def validated_props?(component)
+        @validated_props[component.props] == component.type
+      end
+
       # Validates cross-component relationships, then freezes the draft as a render tree.
       # Checks child placement, submissions, accelerators, and focus before publication.
       # @return [Component] immutable page root
@@ -223,6 +248,7 @@ module Lich
           :page, @root.props, owner: owner_label, page_id: @page_id, cid: @root.cid
         )
         @root.props = root_props
+        @validated_props[root_props] = :page
         validate_children!(@root, depth: 1)
         validate_submissions!
         validate_accelerators!
