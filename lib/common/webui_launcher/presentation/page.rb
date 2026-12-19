@@ -35,7 +35,7 @@ module Lich
           accelerators([{ keys: 'enter', target: manual_default.cid, event: 'activate' }])
           text_input(key: 'window-geometry', value: JSON.generate(state[:window_geometry]), hidden: true,
                      max_length: 256, on: { change: ->(event) { launcher.window_geometry_changed(event) } })
-          launcher.__send__(:render_modal, self, state[:modal]) if state[:modal]
+          launcher.__send__(:render_modal, self, state[:modal], state) if state[:modal]
           text(key: 'catalog-error', content: state[:catalog_error], tone: :caution) if state[:catalog_error]
           text(key: 'legacy-conversion', content: LEGACY_CONVERSION_GUIDANCE, tone: :caution) if state[:legacy_conversion]
           notify(state[:notify]) if state[:notify]
