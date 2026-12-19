@@ -154,6 +154,33 @@ RSpec.describe 'Script.db and Script.open_file' do
         holder.execute('ROLLBACK')
       end
 
+      # Like every shared connection it cannot be a backup destination; the
+      # message must not name lich.db3 for a script's own file.
+      it 'is refused as a SQLite3::Backup destination with a message that fits any shared connection' do
+        running_as('alias')
+        db = track(opener.call(script_class))
+        source = track(SQLite3::Database.new(':memory:'))
+
+        expect { SQLite3::Backup.new(db, 'main', source, 'main') }
+          .to raise_error(ArgumentError, /\Aa shared connection cannot be a backup destination/)
+      end
+
+      it 'can be the source of a SQLite3::Backup' do
+        running_as('alias')
+        db = track(opener.call(script_class))
+        db.execute('CREATE TABLE t (n INTEGER)')
+        db.execute('INSERT INTO t (n) VALUES (7)')
+        copy = track(SQLite3::Database.new(File.join(@dir, 'copy.db3')))
+        backup = SQLite3::Backup.new(copy, 'main', db, 'main')
+        begin
+          backup.step(-1)
+        ensure
+          backup.finish
+        end
+
+        expect(copy.get_first_value('SELECT n FROM t')).to eq(7)
+      end
+
       # The calls the core alias script makes on this connection.
       it 'supports the sqlite3 calls the alias script makes' do
         running_as('alias')

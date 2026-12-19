@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
-# SQLite connection helpers for lich.db3 and infomon.db (Lich::Gemstone::Infomon
-# opens infomon.db with Lich.open_sequel_sqlite). Loaded by lib/lich.rb before
+# SQLite connection helpers for lich.db3, infomon.db (Lich::Gemstone::Infomon
+# opens infomon.db with Lich.open_sequel_sqlite) and the per-script files that
+# Script.db and Script.open_file('db3') open. Loaded by lib/lich.rb before
 # sqlite3 and sequel are required, so nothing here touches SQLite3 or Sequel at
 # load time.
 
@@ -33,13 +34,14 @@ module Lich
     DEFAULT_SQLITE_BUSY_TIMEOUT_MS
   end
 
-  # For a single SQLite3::Database that several threads share (Lich.db and
-  # the session summary connection). It gets the same Ruby busy handler as the
-  # pooled connections, and every sqlite3 call on it and on its statements
-  # runs under one Monitor (see SQLiteBusyWait::SerializedDatabase), so a
-  # second thread waits in Ruby instead of on SQLite's connection mutex while
-  # the first sleeps in the handler. The C busy timeout set first stays in
-  # force if the connection has no busy_handler API.
+  # For a single SQLite3::Database that several threads share (Lich.db, the
+  # session summary connection, and each connection Script.db or
+  # Script.open_file('db3') hands a script). It gets the same Ruby busy
+  # handler as the pooled connections, and every sqlite3 call on it and on its
+  # statements runs under one Monitor (see SQLiteBusyWait::SerializedDatabase),
+  # so a second thread waits in Ruby instead of on SQLite's connection mutex
+  # while the first sleeps in the handler. The C busy timeout set first stays
+  # in force if the connection has no busy_handler API.
   def Lich.configure_sqlite_connection(db)
     db.busy_timeout(sqlite_busy_timeout_ms) if db.respond_to?(:busy_timeout)
     SQLiteBusyWait.install(db, sqlite_busy_timeout_ms.to_i, shared: true)
@@ -331,7 +333,7 @@ module Lich
     module Backup
       def initialize(dstdb, dstname, srcdb, srcname)
         if dstdb.is_a?(SerializedDatabase)
-          raise ArgumentError, 'a shared lich.db3 connection cannot be a backup destination: ' \
+          raise ArgumentError, 'a shared connection cannot be a backup destination: ' \
                                'SQLite requires that no other thread use it until the backup finishes; ' \
                                'back up into a pooled or plain connection'
         end
