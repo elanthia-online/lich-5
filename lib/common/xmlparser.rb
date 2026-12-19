@@ -1429,6 +1429,9 @@ module Lich
                     @last_room_creature = creature
                   end
                 else
+                  # DR cuts this component short in a full room ("... and
+                  # some other stuff."); DRParser.register_listing_loot adds
+                  # the objects after the cut from the main-stream room view.
                   GameObj.new_loot(@obj_exist, @obj_noun, text_string)
                   # The mount link always directly follows "who is riding";
                   # a non-bold one must not arm the next bold creature.
