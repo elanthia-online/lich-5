@@ -229,7 +229,10 @@ module Lich
             end
           end
 
-          # Drop XML link/bold markup from a captured fragment
+          # Removes XML tags from a captured fragment.
+          #
+          # @param text [String] captured text, possibly containing XML tags
+          # @return [String] a new string with the tags removed and their text retained
           def strip_links(text)
             text.gsub(TAG_PATTERN, '')
           end
