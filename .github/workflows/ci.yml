@@ -54,9 +54,10 @@
 # - Docs/meta-only PRs finish fast with a clear "skipped" message.
 # - A PR that changes only RSpec files (spec/**) or only dependencies
 #   (Gemfile, Gemfile.lock) still runs the full RSpec job.
-# - A PR that changes only the workflow tests in the ignore set
-#   (.github/tests/test-*.sh above) skips RSpec: workflow_guard runs those.
-#   Any other file under .github/tests is not ignored and runs RSpec.
+# - A PR that changes only workflow tests in the ignore set (the six
+#   .github/tests scripts listed above) skips RSpec: workflow_guard runs
+#   those. Any other file under .github/tests, test-union-merge.sh for
+#   one, is not ignored and runs RSpec.
 # - No trigger conditions were changed; the workflow still starts on the same
 #   push/PR events so required checks remain intact.
 #
