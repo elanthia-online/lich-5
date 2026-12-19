@@ -56,6 +56,13 @@ module Lich
         # can word it differently (the view uses the short form once room
         # descriptions are off), so lists are compared without it.
         RoomObjStatus = %r{(?<=<popBold/>) (?:\([^()<>]*\)|(?:which|that) [^,<>]*?)(?=, | and |\.?\z)}.freeze
+        # One token of a raw (linked) room listing: a bold toggle, or an object
+        # link with its attributes and inner text. Bold links are creatures,
+        # the rest are objects, the same split XMLParser makes in the room objs
+        # component. See {DRParser.register_listing_loot}.
+        RoomListingToken = %r{<(?<bold>push|pop)Bold/>|<a\b(?<attrs>[^>]*)>(?<text>.*?)</a>}.freeze
+        LinkExist = /\bexist=(?<q>["'])(?<id>.*?)\k<q>/.freeze
+        LinkNoun = /\bnoun=(?<q>["'])(?<noun>.*?)\k<q>/.freeze
         # The <nav/> (or <nav rm='...'/>) tag the game sends on every move.
         Nav = /<nav\b/.freeze
         GroupMembers = %r{<pushStream id="group"/>  (?<member>\w+):}.freeze
@@ -667,9 +674,10 @@ module Lich
       # from a room object list ("You also see ...").
       #
       # Only DRRoom and UserVars.npcs are rebuilt from a repaired list.
-      # GameObj.npcs/GameObj.loot and the DR Creature registry are built by
-      # XMLParser from the room objs component alone, so after a cut they still
-      # lack the objects listed after it.
+      # GameObj.npcs and the DR Creature registry are built by XMLParser from
+      # the room objs component alone, so after a cut they still lack the
+      # creatures listed after it. GameObj.loot gets the objects after the cut
+      # from {.register_listing_loot}.
       # @param objs [String] the list, as {.match_line} leaves it
       # @return [void]
       def self.update_room_objs(objs)
@@ -699,7 +707,9 @@ module Lich
       # the cut (a creature leaving, a ship pulling out), and a merge would keep
       # listing what has gone, with nothing to show the list is stale. What a
       # cut component lists is real, and its trailing "other stuff" entry tells
-      # a script the list is incomplete.
+      # a script the list is incomplete. GameObj.loot behaves the same way:
+      # XMLParser replaces it with the refresh's objects, so an object
+      # {.register_listing_loot} added from the room view drops out of it too.
       #
       # A complete or empty component clears the cut record, so a complete room
       # never reparses main-stream text.
@@ -731,20 +741,112 @@ module Lich
       # room still repairs the list.
       #
       # @param line [String] a server line, as {.match_line} leaves it
-      # @return [String, nil] "You also see ..." through the end of the line, or
-      #   nil when there is no cut component or +line+ is not its room view
+      # @return [String, nil] "You also see ..." through the end of the listing
+      #   (see {.listing_at}), or nil when there is no cut component or +line+
+      #   is not its room view
       def self.full_room_listing(line)
+        room_listing_match(line)&.first
+      end
+
+      # {.full_room_listing}, plus which "You also see" on the line starts it.
+      #
+      # A room description can itself say "You also see", so the listing is
+      # not always the first one on the line. Links keep their inner text in
+      # {.match_line}'s copy, so the server line has the same "You also see"
+      # occurrences in the same order, and the count finds the listing there.
+      #
+      # @param line [String] a server line, as {.match_line} leaves it
+      # @return [Array(String, Integer), nil] the listing and the 0-based index
+      #   of its "You also see" among those on +line+, or nil when
+      #   {.full_room_listing} would return nil
+      def self.room_listing_match(line)
         cut = @@room_objs_cut
         return nil unless cut
 
         cut = without_room_obj_status(cut.lstrip)
         start = -1
+        occurrence = 0
         while (start = line.index('You also see ', start + 1))
-          listing = line[start..].rstrip
+          listing = listing_at(line, start).rstrip
           text = without_room_obj_status(listing)
-          return listing if text.start_with?(cut) && Pattern::RoomObjsContinued.match?(text[cut.length..])
+          return [listing, occurrence] if text.start_with?(cut) && Pattern::RoomObjsContinued.match?(text[cut.length..])
+
+          occurrence += 1
         end
         nil
+      end
+
+      # The room listing that starts at +start+ in +line+.
+      #
+      # On the legacy-layout room view the listing ends the line. A Saga
+      # <room> block keeps its players and exits on the same line after the
+      # listing (<exists>You also see ...</exists><players>Also here: ...),
+      # so there the listing stops at </exists>.
+      #
+      # @param line [String] a server line, links intact or not
+      # @param start [Integer] the index of the listing's "You also see"
+      # @return [String] the listing, without </exists> and what follows it
+      def self.listing_at(line, start)
+        listing = line[start..]
+        stop = listing.index('</exists>')
+        stop ? listing[0, stop] : listing
+      end
+
+      # Adds the objects of a full room listing to GameObj.loot, so the objects
+      # a cut room objs component left out can be handled by id too.
+      #
+      # XMLParser fills GameObj.loot from the room objs component only, and the
+      # component holds nothing after its "and some other stuff." cut. The room
+      # view in the main stream lists every object, linked the same way:
+      #   a <a exist="13383001" noun="sack">woven sack</a>
+      # This reads those links from the server line and registers each object
+      # link that is not bold (bold links are creatures, as in the component)
+      # and whose id GameObj.loot or GameObj.npcs does not already hold, so the
+      # objects before the cut are not added twice. New objects go after the
+      # component's, in listing order.
+      #
+      # The links are read from the "You also see" that {.room_listing_match}
+      # found through the end of the listing ({.listing_at}), the same text
+      # DRRoom is rebuilt from. Nothing is read from a room description before
+      # it, or from the players after a <room> block's listing. The legacy
+      # stream has no links, so nothing is registered there.
+      #
+      # The next cut component refresh replaces GameObj.loot with what that
+      # component lists, so these objects drop out of it again until the next
+      # room view, as they do from DRRoom (see {.apply_room_objs}).
+      #
+      # @param server_line [String] the server line, links intact
+      # @param occurrence [Integer] which "You also see" on +server_line+
+      #   starts the listing (0-based), from {.room_listing_match}
+      # @return [Array<GameObj>] the objects added, in listing order
+      def self.register_listing_loot(server_line, occurrence)
+        start = -1
+        (occurrence + 1).times do
+          start = server_line.index('You also see ', start + 1)
+          return [] unless start
+        end
+
+        known = (Array(GameObj.loot) + Array(GameObj.npcs)).map { |obj| obj.id.to_s }
+        added = []
+        bold = false
+        listing_at(server_line, start).scan(Pattern::RoomListingToken) do
+          token = Regexp.last_match
+          if token[:bold]
+            bold = token[:bold] == 'push'
+            next
+          end
+          next if bold
+
+          id = token[:attrs][Pattern::LinkExist, :id]
+          next if id.nil? || known.include?(id)
+
+          noun = token[:attrs][Pattern::LinkNoun, :noun]
+          noun = Lich::Common::XmlEntities.decode(noun) if noun
+          name = Lich::Common::XmlEntities.decode(token[:text])
+          added << GameObj.new_loot(id, noun, name)
+          known << id
+        end
+        added
       end
 
       # Main parser entry point. Processes a line of server output
@@ -823,8 +925,9 @@ module Lich
             DRRoom.npcs = []
             DRRoom.dead_npcs = []
             DRRoom.room_objs = []
-          elsif @@room_objs_cut && (full = full_room_listing(line))
-            update_room_objs(full)
+          elsif @@room_objs_cut && (full = room_listing_match(line))
+            update_room_objs(full.first)
+            register_listing_loot(server_line, full.last)
           elsif Pattern::GroupMembersEmpty.match?(line)
             DRRoom.group_members = []
           elsif (match = line.match(Pattern::GroupMembers))

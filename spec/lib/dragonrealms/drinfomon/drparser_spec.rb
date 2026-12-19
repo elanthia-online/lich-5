@@ -1505,6 +1505,10 @@ RSpec.describe Lich::DragonRealms::DRParser do
       UserVars.npcs = []
     end
 
+    # A linked room view registers the objects after the cut in the real
+    # GameObj.loot (see the GameObj.loot examples below).
+    after { GameObj.clear_loot }
+
     def feed(*lines)
       lines.flatten.each do |line|
         line_no[0] += 1
@@ -1816,6 +1820,195 @@ RSpec.describe Lich::DragonRealms::DRParser do
       feed('<style id=""/>  You also see a rock and <pushBold/>a goblin<popBold/>.', full_view)
 
       expect(writes).to be_empty
+    end
+
+    # XMLParser fills GameObj.loot from the room objs component, so a cut
+    # component leaves out every object after the cut. The room view lists
+    # them with the same links. Each line goes through the real XMLParser,
+    # then DRParser.parse, in the order Games#process_xml_data runs them.
+    describe 'GameObj.loot (real XMLParser + GameObj)' do
+      let(:xml) { Lich::Common::XMLParser.new }
+
+      # The objects the capture's first room view lists after the cut, in
+      # order. Seamstress Zasele (76029), linked in bold between the sack and
+      # the shack, is a creature and not among them.
+      after_cut = [
+        %w[13359593 instructions], %w[13383001 sack], %w[-36407 shack], %w[-43362 building],
+        %w[-47802 stall], %w[-43410 shop], %w[-45986 structure]
+      ].freeze
+
+      before do
+        allow(XMLData).to receive(:stream_feature?) { |feature| xml.stream_feature?(feature) }
+        xml.instance_variable_set(:@game, 'DR')
+        GameObj.clear_loot
+        GameObj.clear_npcs
+        GameObj.discard_staged_refreshes
+      end
+
+      after do
+        GameObj.clear_loot
+        GameObj.clear_npcs
+        Lich::DragonRealms::Creature.clear_room if defined?(Lich::DragonRealms::Creature)
+      end
+
+      def feed(*lines)
+        lines.flatten.each do |line|
+          line_no[0] += 1
+          Ox.sax_parse(xml, line, convert_special: false, symbolize: false, skip: :skip_none)
+          described_class.parse(+line)
+        end
+      end
+
+      def loot = Array(GameObj.loot).map { |obj| [obj.id, obj.noun] }
+      def loot_ids = Array(GameObj.loot).map(&:id)
+
+      it 'adds the objects after the cut, in listing order, once the room view arrives' do
+        component = capture_line("'room objs'", 'other stuff')
+        view = capture_line('<style id=""/>  You also see', from: component)
+
+        feed(capture.first(component))
+        cut = loot
+        expect(cut.size).to eq(25)
+        expect(cut.last).to eq(%w[13383434 sack])
+
+        feed(capture[component...(view - 1)])
+        expect(loot).to eq(cut)
+
+        feed(capture[view - 1])
+        expect(loot).to eq(cut + after_cut)
+        expect(loot_ids).not_to include('76029')
+        expect(loot_ids.uniq.size).to eq(loot_ids.size)
+      end
+
+      it 'registers each object as XMLParser would from a complete component' do
+        component = capture_line("'room objs'", 'other stuff')
+        view = capture_line('<style id=""/>  You also see', from: component)
+        listing = capture[view - 1][/You also see .*\./]
+        feed(capture.first(view))
+        repaired = Array(GameObj.loot).map { |obj| [obj.id, obj.noun, obj.name] }
+
+        GameObj.clear_loot
+        described_class.class_variable_set(:@@room_objs_cut, nil)
+        feed("<component id='room objs'>#{listing}</component>")
+        complete = Array(GameObj.loot).map { |obj| [obj.id, obj.noun, obj.name] }
+
+        expect(complete.size).to eq(32)
+        expect(repaired).to eq(complete)
+      end
+
+      it 'adds them on the second entry and keeps them through the LOOK with room descriptions on' do
+        second = capture_line("'room objs'", 'other stuff', from: capture_line('You wander north.'))
+        view = capture_line('<style id=""/>  You also see', from: second)
+        look = capture_line("<preset id='roomDesc'>", from: view)
+
+        feed(capture.first(view))
+        expect(loot.last(after_cut.size)).to eq(after_cut)
+        expect(loot.size).to eq(32)
+
+        feed(capture[view...look])
+        expect(loot.last(after_cut.size)).to eq(after_cut)
+        expect(loot.size).to eq(32)
+      end
+
+      it 'adds them from a LOOK when the entry view was missed' do
+        second = capture_line("'room objs'", 'other stuff', from: capture_line('You wander north.'))
+        view = capture_line('<style id=""/>  You also see', from: second)
+        look = capture_line("<preset id='roomDesc'>", from: view)
+
+        feed(capture.first(view - 1), capture[view...(look - 1)])
+        expect(loot.size).to eq(25)
+
+        feed(capture[look - 1])
+        expect(loot.last(after_cut.size)).to eq(after_cut)
+      end
+
+      it 'drops them again when the cut component is resent, as DRRoom does' do
+        component = capture_line("'room objs'", 'other stuff')
+        view = capture_line('<style id=""/>  You also see', from: component)
+        feed(capture.first(view))
+        expect(loot.size).to eq(32)
+
+        feed(capture[component - 1], prompt)
+
+        expect(loot.size).to eq(25)
+        expect(loot_ids & after_cut.map(&:first)).to be_empty
+      end
+
+      it 'reads no link from a room description before the listing' do
+        cut = "<component id='room objs'>You also see a <a exist=\"11\" noun=\"rock\">rock</a> and some other stuff.</component>"
+        look = '<style id=""/><preset id=\'roomDesc\'>You also see a <a exist="99" noun="fountain">marble fountain</a> here.</preset>  ' \
+               'You also see a <a exist="11" noun="rock">rock</a>, a <a exist="12" noun="chest">wooden chest</a> and ' \
+               '<pushBold/><pushBold/>a <a exist="13" noun="goblin">goblin</a><popBold/><popBold/>.'
+        feed(cut, look)
+
+        expect(Array(GameObj.loot).map { |obj| [obj.id, obj.noun, obj.name] }).to eq([%w[11 rock rock], ['12', 'chest', 'wooden chest']])
+      end
+
+      it 'decodes entities in a noun and a name, as XMLParser does' do
+        feed("<component id='room objs'>You also see a <a exist=\"11\" noun=\"rock\">rock</a> and some other stuff.</component>",
+             '<style id=""/>  You also see a <a exist="11" noun="rock">rock</a> and a <a exist="12" noun="o&apos;dress">rag doll&apos;s &quot;best&quot; dress</a>.')
+
+        expect(Array(GameObj.loot).map { |obj| [obj.noun, obj.name] }).to eq([%w[rock rock], ["o'dress", 'rag doll\'s "best" dress']])
+      end
+
+      it 'does not add an id GameObj already lists, under any name, or a link with no id' do
+        feed("<component id='room objs'>You also see a <a exist=\"11\" noun=\"rock\">rock</a>, " \
+             "<pushBold/>a <a exist=\"13\" noun=\"goblin\">goblin</a><popBold/> and some other stuff.</component>",
+             '<style id=""/>  You also see a <a exist="11" noun="rock">rock</a>, <pushBold/>a goblin<popBold/>, ' \
+             'a <a exist="11" noun="stone">grey stone</a>, a <a exist="13" noun="goblin">goblin</a>, ' \
+             'a <a noun="map">map</a> and a <a exist="12" noun="chest">wooden chest</a>.')
+
+        expect(loot).to eq([%w[11 rock], %w[12 chest]])
+        expect(Array(GameObj.npcs).map(&:id)).to eq(['13'])
+      end
+
+      it 'returns the objects it added, and nothing when the line lacks that listing' do
+        line = 'You also see a <a exist="11" noun="rock">rock</a> and a <a exist="12" noun="chest">wooden chest</a>.'
+
+        expect(described_class.register_listing_loot(line, 1)).to eq([])
+        expect(described_class.register_listing_loot(line, 0).map(&:id)).to eq(%w[11 12])
+        expect(described_class.register_listing_loot(line, 0)).to eq([])
+      end
+
+      it 'registers nothing from a legacy (unlinked) room view' do
+        feed(cut_objs, full_view)
+
+        expect(GameObj.loot).to be_nil
+        expect(assigned[:room_objs]).to eq(['rock', 'wooden chest'])
+      end
+
+      it "registers nothing from another room's view" do
+        feed("<component id='room objs'>You also see a <a exist=\"11\" noun=\"rock\">rock</a> and some other stuff.</component>",
+             '<style id=""/>  You also see a <a exist="21" noun="boulder">boulder</a>, a <a exist="11" noun="rock">rock</a> and a <a exist="12" noun="chest">wooden chest</a>.')
+
+        expect(loot).to eq([%w[11 rock]])
+      end
+
+      # A Saga <room> block, shaped like the dr_saga_* stream fixtures, keeps
+      # the players and exits on the listing's line after </exists>.
+      def room_block(exists)
+        '<room><name>[Bosque Deriel, Hermit\'s Shacks] (230008)</name><description>A clearing.</description>' \
+          "<exists>#{exists}</exists>" \
+          '<players>Also here: <a exist="-10700002" noun="Brenna">Brenna</a>.</players>' \
+          '<exits>Obvious paths: <d>north</d>, <d>south</d>.</exits><extra></extra></room>'
+      end
+
+      it 'reads only the <exists> listing of a <room> block, not the players after it' do
+        feed("<component id='room objs'>You also see a <a exist=\"11\" noun=\"rock\">rock</a> and some other stuff.</component>",
+             room_block('You also see a <a exist="11" noun="rock">rock</a> and a <a exist="12" noun="chest">wooden chest</a>.'))
+
+        expect(loot).to eq([%w[11 rock], %w[12 chest]])
+        expect(assigned[:room_objs]).to eq(['rock', 'wooden chest'])
+      end
+
+      it 'registers nothing from a <room> block whose <exists> is cut the same way' do
+        feed("<component id='room objs'>You also see a <a exist=\"11\" noun=\"rock\">rock</a> and some other stuff.</component>")
+        from_component = assigned[:room_objs]
+        feed(room_block('You also see a <a exist="11" noun="rock">rock</a> and some other stuff.'))
+
+        expect(loot).to eq([%w[11 rock]])
+        expect(assigned[:room_objs]).to eq(from_component)
+      end
     end
   end
 
