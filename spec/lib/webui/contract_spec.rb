@@ -7,12 +7,13 @@ require 'webui/contract'
 RSpec.describe Lich::WebUI::Contract do
   include WebUIFreshProcess
 
-  it 'declares exactly the supported 30-type vocabulary' do
+  it 'declares exactly the supported 31-type vocabulary' do
     expect(described_class::TYPES).to eq(%i[
                                            page group stack columns grid tabs expander split overlay scroll divider
                                            text markdown log progress image
                                            button toggle checkbox radio radio_option text_input password_input textarea number_input slider select
                                            table dialog composite
+                                           story
                                          ])
     expect(described_class.schemas.keys).to contain_exactly(*described_class::TYPES)
   end
@@ -47,7 +48,7 @@ RSpec.describe Lich::WebUI::Contract do
   end
 
   it 'negotiates compatible versions and refuses unsupported majors' do
-    expect(described_class.negotiate!('2.99.0')).to eq('2.54.0')
+    expect(described_class.negotiate!('2.99.0')).to eq('2.55.0')
     expect { described_class.negotiate!('3.0.0') }
       .to raise_error(Lich::WebUI::VersionError, /unsupported contract major 3/)
     expect { described_class.negotiate!('invalid') }

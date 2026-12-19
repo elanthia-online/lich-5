@@ -8,17 +8,17 @@ const { browserAssets } = require('./webui_assets_fixture.cjs');
 const { fixture } = require('./webui_renderer_fixture.cjs');
 
 const assets = browserAssets();
-const familyNames = ['menus', 'layout', 'display', 'inputs', 'table'];
+const familyNames = ['menus', 'layout', 'display', 'inputs', 'table', 'story'];
 const types = ['page', 'group', 'stack', 'columns', 'grid', 'scroll', 'tabs', 'expander',
   'divider', 'overlay', 'split', 'text', 'markdown', 'log', 'progress', 'image', 'button',
   'checkbox', 'toggle', 'radio_option', 'radio', 'text_input', 'password_input', 'textarea',
-  'number_input', 'slider', 'select', 'table', 'dialog', 'composite'];
+  'number_input', 'slider', 'select', 'table', 'dialog', 'composite', 'story'];
 
 test('production HTML loads every shipped JavaScript asset once, before application startup', () => {
   const root = path.resolve(__dirname, '../../lib/webui/assets');
   const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const tags = html.match(/<script\b[^>]*>[\s\S]*?<\/script>/g);
-  assert.equal(tags.length, 6);
+  assert.equal(tags.length, 7);
   assert.deepEqual(assets.map(asset => asset.name), [...familyNames.map(name => `renderers_${name}.js`), 'app.js']);
   assert.deepEqual(tags, assets.map(asset => `<script src="/assets/${asset.name}" defer></script>`));
   assert.deepEqual(fs.readdirSync(root).filter(name => name.endsWith('.js')).sort(), assets.map(asset => asset.name).sort());
