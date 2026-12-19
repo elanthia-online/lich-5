@@ -301,6 +301,15 @@ button.danger { color: white; background: var(--danger); border: 1px solid var(-
 
 .webui-dialog { color: var(--text); background: var(--surface); width: min(92vw, 520px); border: 1px solid var(--border); border-radius: 6px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+/* Hover tips drawn by app.js: one fixed box at the pointer. */
+.webui-tip {
+  position: fixed; z-index: 2147483647; pointer-events: none; max-width: min(460px, calc(100vw - 8px));
+  padding: 4px 7px; font: 12px/1.35 system-ui, "Segoe UI", sans-serif; color: #e8eaee;
+  background: rgba(16, 18, 24, 0.97); border: 1px solid rgba(150, 158, 172, 0.6); border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
 .notification { margin: 8px; padding: 10px; border: 1px solid var(--border); background: var(--surface-raised); }
 .tone-danger { color: var(--danger); }
 .tone-positive { color: #176b37; background-color: #f0fff4; }
