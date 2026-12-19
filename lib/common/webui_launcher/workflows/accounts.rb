@@ -16,6 +16,22 @@ module Lich
         refresh
       end
 
+      # Applies the sort chosen on the Accounts table and remembers it for the
+      # next launch, as the GTK Account Manager did.
+      # @param event [WebUI::Runtime::EventContext] sort_change payload with :column and :direction
+      # @return [void]
+      def accounts_sort_changed(event)
+        column = event.payload[:column].to_s
+        direction = event.payload[:direction].to_s
+        return unless Catalog::ACCOUNTS_SORT_COLUMNS.include?(column) && Catalog::ACCOUNTS_SORT_DIRECTIONS.include?(direction)
+
+        commit do
+          @mutex.synchronize { @accounts_sort = { column: column, direction: direction } }
+          @catalog.update_accounts_sort(column, direction) if @catalog.respond_to?(:update_accounts_sort)
+        end
+        refresh
+      end
+
       # Refreshes the editor using the currently selected character.
       # @return [void]
       def begin_edit = refresh
