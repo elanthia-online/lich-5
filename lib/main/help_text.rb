@@ -96,7 +96,7 @@ module Lich
                                     Enter the character generator on a saved account
                                     (needs a game flag; frontend defaults to the
                                     account's usual one, or profanity with
-                                    --without-frontend)
+                                    --without-frontend or --custom-launch)
             --headless PORT         Run without a frontend and expose a detachable client on PORT
             --headless auto         Run without a frontend and let the OS assign a detachable port
             --headless HOST:PORT    Bind the detachable client to HOST (tailscale, lan, any, IP, or hostname)

@@ -455,12 +455,14 @@ module Lich
               selection = AccountCharacters.select(auth_data, game_codes: game_codes, prune: prune)
             rescue AccountCharacters::Error => e
               puts "error: #{e.message}"
-              detail = if e.reason == :auth_failed
-                         'game server authentication failed'
-                       else
-                         "no characters on #{game_codes.join(', ')}"
-                       end
-              Lich.log "error: CLI refresh characters failed - #{detail} for '#{account}'"
+              if e.reason == :auth_failed
+                Lich.log "error: CLI refresh characters failed - game server authentication failed for '#{account}'"
+              else
+                # Authentication worked; only the game-code filter came up empty, so
+                # keep the count of what the server listed ahead of the error.
+                Lich.log "info: Authentication successful - found #{auth_data.length} character(s)"
+                Lich.log "error: CLI refresh characters failed - no characters on #{game_codes.join(', ')} for '#{account}'"
+              end
               return 3
             end
 
@@ -712,43 +714,6 @@ module Lich
             Lich.log "error: CLI change master password failed: #{e.message}"
             1
           end
-        end
-
-        # @api private
-        # @see AccountCharacters.prunable_game_codes
-        # @param auth_data [Object] the legacy authentication result
-        # @param game_codes [Array<String>, nil] the --game-code filter, if any
-        # @return [Array<String>] game codes that may be pruned
-        def self.prunable_game_codes(auth_data, game_codes)
-          AccountCharacters.prunable_game_codes(auth_data, game_codes)
-        end
-
-        # @api private
-        # @see AccountCharacters.incomplete_prune_codes
-        # @param auth_data [Object] the legacy authentication result
-        # @param game_codes [Array<String>, nil] the --game-code filter, if any
-        # @return [Array<String>] game codes read in part
-        def self.incomplete_prune_codes(auth_data, game_codes)
-          AccountCharacters.incomplete_prune_codes(auth_data, game_codes)
-        end
-
-        # @api private
-        # @see AccountCharacters.unlisted_characters
-        # @param stored [Array<Hash>, nil] the account's entry.yaml characters (string keys)
-        # @param fetched [Array<Hash>] the character hashes the server returned (symbol keys)
-        # @param game_codes [Array<String>] instances that may be pruned
-        # @return [Array<Array(String, String)>] [char_name, game_code] pairs to remove
-        def self.unlisted_characters(stored, fetched, game_codes)
-          AccountCharacters.unlisted_characters(stored, fetched, game_codes)
-        end
-
-        # @api private
-        # @see AccountCharacters.reject_stored_characters
-        # @param fetched [Array<Hash>] characters built from the auth response (symbol keys)
-        # @param stored [Array<Hash>, nil] the account's entry.yaml characters (string keys)
-        # @return [Array<Hash>] the subset of fetched not already present in stored
-        def self.reject_stored_characters(fetched, stored)
-          AccountCharacters.reject_stored_characters(fetched, stored)
         end
 
         # @api private
