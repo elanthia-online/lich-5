@@ -352,6 +352,36 @@ RSpec.describe Lich::Common::Authentication::CLI do
 
           described_class.execute_new_character('TESTUSER', game_code: 'DR', frontend: 'saga', data_dir: data_dir, headless: true)
         end
+
+        it "keeps profanity when a custom launch is given, whatever the account's characters use" do
+          File.write(yaml_file, {
+            'accounts'        => {
+              'TESTUSER' => {
+                'password'   => 'testpass',
+                'characters' => [
+                  { 'char_name' => 'One', 'game_code' => 'DR', 'frontend' => 'saga' },
+                  { 'char_name' => 'Two', 'game_code' => 'DR', 'frontend' => 'saga' }
+                ]
+              }
+            },
+            'encryption_mode' => 'plaintext'
+          }.to_yaml)
+          expect(Lich::Common::Authentication::LaunchData).to receive(:prepare)
+            .with({ 'key' => 'abc' }, 'profanity', '/opt/custom-client', nil).and_return(['GAME=DR'])
+
+          described_class.execute_new_character(
+            'TESTUSER', game_code: 'DR', frontend: :__unset, custom_launch: '/opt/custom-client', data_dir: data_dir
+          )
+        end
+
+        it 'still lets a requested frontend win over a custom launch' do
+          expect(Lich::Common::Authentication::LaunchData).to receive(:prepare)
+            .with({ 'key' => 'abc' }, 'wizard', '/opt/custom-client', nil).and_return(['GAME=DR'])
+
+          described_class.execute_new_character(
+            'TESTUSER', game_code: 'DR', frontend: 'wizard', custom_launch: '/opt/custom-client', data_dir: data_dir
+          )
+        end
       end
     end
 
