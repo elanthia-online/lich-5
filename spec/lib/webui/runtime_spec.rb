@@ -220,6 +220,50 @@ RSpec.describe Lich::WebUI::Runtime do
                           cid: frame['tree']['children'][1]['cid'], event: 'change', payload: { value: 'Forged' })).to eq(:refused)
   end
 
+  it 'delivers a hidden geometry field report and still refuses other hidden controls' do
+    received = Queue.new
+    report = ->(event) { received << event.payload[:value] }
+    page = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'geometry', title: 'Geometry') do
+      text_input(key: 'window-geometry', value: '{}', hidden: true, max_length: 256, on: { change: report })
+      text_input(key: 'window-content-geometry', value: '{}', hidden: true, max_length: 256, on: { change: report })
+      text_input(key: 'other', value: '', hidden: true, on: { change: report })
+      stack(key: 'disabled-field') do
+        text_input(key: 'window-geometry', value: '{}', hidden: true, disabled: true, on: { change: report })
+      end
+      stack(key: 'hidden-parent', hidden: true) do
+        text_input(key: 'window-geometry', value: '{}', hidden: true, on: { change: report })
+      end
+    end)
+    address, frame = attach(first_connection, page)
+    change = lambda do |node, value|
+      runtime.handle(first_connection, type: 'event', page: address, generation: frame['generation'],
+                                       cid: node['cid'], event: 'change', payload: { value: value })
+    end
+    outer, content, other, disabled_field, hidden_parent = frame['tree']['children']
+
+    expect(change.call(outer, '{"width":900}')).to eq(:queued)
+    expect(received.pop(timeout: 2)).to eq('{"width":900}')
+    expect(change.call(content, '{"width":800}')).to eq(:queued)
+    expect(received.pop(timeout: 2)).to eq('{"width":800}')
+    # Only the two reserved keys pass, and only when nothing else makes the field unavailable.
+    expect(change.call(other, 'Forged')).to eq(:refused)
+    expect(change.call(disabled_field['children'].first, '{"width":700}')).to eq(:refused)
+    expect(change.call(hidden_parent['children'].first, '{"width":600}')).to eq(:refused)
+    expect(received).to be_empty
+  end
+
+  it 'refuses a geometry field report from a hidden window' do
+    page = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'hidden-geometry', title: 'Hidden',
+                                                   props: { presentation: { hidden: true } }) do
+      text_input(key: 'window-geometry', value: '{}', hidden: true, on: { change: proc {} })
+    end)
+    address, frame = attach(first_connection, page)
+
+    expect(runtime.handle(first_connection, type: 'event', page: address, generation: frame['generation'],
+                                            cid: frame['tree']['children'].first['cid'], event: 'change',
+                                            payload: { value: '{"width":900}' })).to eq(:refused)
+  end
+
   it 'acknowledges validated text input only to its originating viewer' do
     page = registry.register(Lich::WebUI::Page.new(owner: owner, id: 'search', title: 'Search') do
       text_input(key: 'query', value: '', change_mode: :input, on: { change: proc {} })
