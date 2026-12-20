@@ -446,6 +446,10 @@ module Lich
       # records or blocking the socket reader would both make recovery unsafe.
       SERVER_QUEUE_CAPACITY = 4_096
 
+      # Seconds the parser may go without taking a line, once the socket reader
+      # has stopped, before it counts as stalled and is ended so Lich can exit.
+      PARSER_STALL_SECONDS = 60
+
       class << self
         attr_reader :thread, :reader_thread, :server_queue, :buffer, :_buffer, :game_instance
 
@@ -921,11 +925,53 @@ module Lich
                 shutdown_log.info("server thread exiting due to #{reason}")
               end
             ensure
-              @server_queue << nil if @server_queue && @thread&.alive?
+              finish_parser
             end
           end
           @reader_thread.name = 'game socket reader' if @reader_thread.respond_to?(:name=)
           @reader_thread.priority = 5
+        end
+
+        # Tells the parser no more lines are coming, once the reader stops.
+        #
+        # Closes the queue instead of pushing a nil: a push blocks while the
+        # queue is full, which it is after a {ServerQueueOverflow}, and the
+        # parser that would make room may be the thread that is stuck. A closed
+        # queue still hands over its remaining lines, then returns nil.
+        #
+        # @return [Thread, nil] the watching thread, or nil with no live parser
+        # @api private
+        def finish_parser
+          @server_queue&.close
+          parser = @thread
+          watch_parser_finish(parser) if parser&.alive?
+        end
+
+        # Ends a parser that stalls after the reader has stopped. The main
+        # thread waits for the parser before it shuts Lich down, so a parser
+        # blocked for good (a downstream hook waiting for game state that only
+        # the parser can update, say) would keep a dead session open. A parser
+        # still working through its backlog is left to finish.
+        #
+        # @param parser [Thread] the parser thread
+        # @param stall_seconds [Numeric] seconds allowed without a line taken
+        # @return [Thread] the watching thread
+        # @api private
+        def watch_parser_finish(parser, stall_seconds: PARSER_STALL_SECONDS)
+          watcher = Thread.new do
+            Thread.current.report_on_exception = false # the main thread reports a parser failure
+            dequeued = @server_queue_dequeued
+            until parser.join(stall_seconds)
+              if @server_queue_dequeued == dequeued
+                shutdown_log.warning("game parser stalled for #{stall_seconds}s after the game connection ended; ending it\n\t#{Array(parser.backtrace).join("\n\t")}")
+                parser.kill
+                break
+              end
+              dequeued = @server_queue_dequeued
+            end
+          end
+          watcher.name = 'game parser watcher'
+          watcher
         end
 
         def start_server_processor_thread
