@@ -29,11 +29,10 @@ module Lich
           @data_dir = data_dir
         end
 
-        # Tries WebUI geometry, then legacy launcher geometry, then defaults.
+        # Tries WebUI geometry, then the legacy launcher size without its position, then defaults.
         # @return [Hash] validated dimensions and optional position
         def load
-          read_geometry(File.join(@data_dir, FILE_NAME)) ||
-            read_geometry(File.join(@data_dir, LEGACY_FILE_NAME)) || DEFAULT.dup
+          read_geometry(File.join(@data_dir, FILE_NAME)) || legacy_size || DEFAULT.dup
         end
 
         # Replaces the private YAML file atomically: a uniquely named temporary
@@ -101,6 +100,13 @@ module Lich
             Lich.log("warning: WebUI launcher window geometry not saved (#{error.class})") if Lich.respond_to?(:log)
             false
           end
+        end
+
+        # The GTK launcher's file supplies a size only. Its position was saved by
+        # another toolkit for another window, and can lie off every display.
+        # @return [Hash, nil] legacy width and height with no position, or nil
+        def legacy_size
+          read_geometry(File.join(@data_dir, LEGACY_FILE_NAME))&.merge(position: nil)
         end
 
         def read_geometry(path)

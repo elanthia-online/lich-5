@@ -67,7 +67,8 @@ module Lich
         unavailable = interaction_disabled?(attachment.render.tree, component.cid)
         unless event_schema[:lifecycle]
           presentation = (attachment.render.tree.props[:presentation] || {}).merge(attachment.render.facilities[:presentation] || {})
-          if presentation[:hidden] || unavailable
+          geometry_report = geometry_report?(attachment.render.tree, component, message[:event].to_sym)
+          if presentation[:hidden] || (unavailable && !geometry_report)
             raise Protocol::Refusal.new(:payload, 'component interaction is disabled or its window is hidden')
           end
         end
@@ -228,6 +229,46 @@ module Lich
 
         component.children.each do |child|
           result = interaction_disabled?(child, cid, disabled)
+          return result unless result.nil?
+        end
+        nil
+      end
+
+      # Hidden text inputs with these keys are how the browser reports a window's
+      # geometry. Nobody can type in them, so their change is an observation, not
+      # an interaction with a hidden control.
+      GEOMETRY_REPORT_SUFFIXES = %w[/text_input:window-geometry /text_input:window-content-geometry].freeze
+      private_constant :GEOMETRY_REPORT_SUFFIXES
+
+      # Reports whether an event is a window-geometry report. It is one only when
+      # the field's own hidden flag is the sole reason it is unavailable: a
+      # disabled field, or one under a hidden or disabled ancestor, is not.
+      # @param tree [Component] root of the rendered tree
+      # @param component [Component] event target
+      # @param event [Symbol] event name
+      # @return [Boolean] true for a geometry report that may be delivered
+      # @api private
+      def geometry_report?(tree, component, event)
+        return false unless event == :change && component.type == :text_input
+        return false unless GEOMETRY_REPORT_SUFFIXES.any? { |suffix| component.cid.end_with?(suffix) }
+        return false unless component.props[:hidden] == true && component.props[:disabled] != true
+
+        ancestor_interaction_disabled?(tree, component.cid) == false
+      end
+
+      # Reports whether any ancestor of a component is hidden or disabled,
+      # leaving the component's own flags out.
+      # @param component [Component] current tree component
+      # @param cid [String] page-local component identity
+      # @param inherited [Boolean] hidden or disabled ancestor state
+      # @return [Boolean, nil] ancestor state, or nil when absent from this subtree
+      # @api private
+      def ancestor_interaction_disabled?(component, cid, inherited = false)
+        return inherited if component.cid == cid
+
+        disabled = inherited || component.props[:disabled] == true || component.props[:hidden] == true
+        component.children.each do |child|
+          result = ancestor_interaction_disabled?(child, cid, disabled)
           return result unless result.nil?
         end
         nil
