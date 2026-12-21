@@ -446,8 +446,9 @@ module Lich
       # records or blocking the socket reader would both make recovery unsafe.
       SERVER_QUEUE_CAPACITY = 4_096
 
-      # Seconds the parser may go without taking a line, once the socket reader
-      # has stopped, before it counts as stalled and is ended so Lich can exit.
+      # Seconds the parser may go without taking a line, counted from the later
+      # of its last line and the socket reader stopping, before it counts as
+      # stalled and is ended so Lich can exit.
       PARSER_STALL_SECONDS = 60
 
       class << self
@@ -601,6 +602,7 @@ module Lich
           @server_queue_max_depth = @server_queue_last_depth
           @server_queue_last_enqueue_at = nil
           @server_queue_last_dequeue_at = nil
+          @server_queue_last_dequeue_monotonic = nil
           @server_queue_last_wait = nil
           @server_queue_max_wait = 0.0
           @server_queue_total_wait = 0.0
@@ -804,6 +806,7 @@ module Lich
           depth = @server_queue&.length.to_i
           @server_queue_last_depth = depth
           @server_queue_last_dequeue_at = Time.now
+          @server_queue_last_dequeue_monotonic = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           if enqueued_monotonic_at
             wait = Process.clock_gettime(Process::CLOCK_MONOTONIC) - enqueued_monotonic_at.to_f
             if wait >= 0.0
@@ -954,24 +957,41 @@ module Lich
         # still working through its backlog is left to finish.
         #
         # @param parser [Thread] the parser thread
-        # @param stall_seconds [Numeric] seconds allowed without a line taken
+        # @param stall_seconds [Numeric] seconds allowed without a line taken,
+        #   counted from the later of the parser's last line and this call
         # @return [Thread] the watching thread
         # @api private
         def watch_parser_finish(parser, stall_seconds: PARSER_STALL_SECONDS)
+          watched_from = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           watcher = Thread.new do
             Thread.current.report_on_exception = false # the main thread reports a parser failure
-            dequeued = @server_queue_dequeued
-            until parser.join(stall_seconds)
-              if @server_queue_dequeued == dequeued
-                shutdown_log.warning("game parser stalled for #{stall_seconds}s after the game connection ended; ending it\n\t#{Array(parser.backtrace).join("\n\t")}")
-                parser.kill
-                break
-              end
-              dequeued = @server_queue_dequeued
+            loop do
+              last_progress = [@server_queue_last_dequeue_monotonic.to_f, watched_from].max
+              remaining = last_progress + stall_seconds - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+              break if remaining.positive? && parser.join(remaining)
+              next if remaining.positive? # took a line while waiting; wait from that line
+
+              end_stalled_parser(parser, stall_seconds)
+              break
             end
           end
           watcher.name = 'game parser watcher'
           watcher
+        end
+
+        # Logs where a stalled parser is stuck, then ends it. The kill runs even
+        # if the log write fails (a full disk, say), since a parser left running
+        # keeps Lich open.
+        #
+        # @param parser [Thread] the stalled parser thread
+        # @param stall_seconds [Numeric] the limit it went past, for the log
+        # @return [void]
+        # @api private
+        def end_stalled_parser(parser, stall_seconds)
+          backtrace = Array(parser.backtrace)
+          shutdown_log.warning("game parser stalled for #{stall_seconds}s after the game connection ended; ending it\n\t#{backtrace.join("\n\t")}")
+        ensure
+          parser.kill
         end
 
         def start_server_processor_thread
