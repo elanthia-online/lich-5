@@ -156,7 +156,7 @@ RSpec.describe Lich::WebUI::Page do
     callbacks = Lich::WebUI::Contract::PAGE_LIFECYCLE_EVENTS.keys.to_h { |event| [event, callback] }
     page = described_class.new(owner: owner, id: 'forwarded-life', title: 'Life', on: callbacks) {}
     render = page.render
-    expect(render.bindings.keys.map(&:last)).to eq(%i[configure window_state pointer_press key_press key_release])
+    expect(render.bindings.keys.map(&:last)).to eq(%i[configure window_state pointer_press key_press key_release keymap])
     expect(render.bindings.values).to all(equal(callback))
     expect(page.lifecycle_bindings).to eq(callbacks)
 
