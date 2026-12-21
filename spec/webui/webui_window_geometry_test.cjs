@@ -214,3 +214,71 @@ for (const [name, { control, start }] of Object.entries(closingHolds)) {
     assert.deepEqual(JSON.parse(l.reports()[1].payload.value).position, [300, 0]);
   });
 }
+
+// A window whose moves the test decides to honour or drop, on one display.
+function placed(position, { size = [840, 680], screen = {}, content = false, ignored = 0 } = {}) {
+  const f = fixture(content);
+  f.context.stopWindowGeometry(f.page);
+  delete f.page.titleFits;
+  const moves = [];
+  Object.assign(f.window, { screenX: position[0], screenY: position[1], outerWidth: size[0], outerHeight: size[1],
+    screen: { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1040, ...screen },
+    moveTo: (x, y) => { moves.push([x, y]); if (moves.length > ignored) Object.assign(f.window, { screenX: x, screenY: y }); } });
+  f.render();
+  return { f, moves, poll: () => [...f.intervals][0]() };
+}
+
+test('a launcher whose title bar no display shows is moved back onto one', () => {
+  for (const [position, expected] of [
+    [[5000, 4000], [1080, 360]], [[-3000, 200], [0, 200]], [[200, -600], [200, 0]],
+    [[1890, 100], [1080, 100]], [[100, -40], [100, 0]], [[100, 1030], [100, 360]],
+  ]) {
+    const p = placed(position);
+    assert.deepEqual(p.moves, [expected], `from ${position}`);
+    p.poll();
+    p.poll();
+    assert.equal(p.moves.length, 1, 'one move is enough');
+    assert.deepEqual(p.f.sent.at(-1).position, expected, 'the corrected position is the one saved');
+  }
+});
+
+test('a launcher with a reachable title bar keeps its saved position', () => {
+  const options = [[[200, 150]], [[-8, -8]], [[1400, 900]], [[-700, 100]],
+    [[-1500, 200], { screen: { availLeft: -1920 } }], [[200, -900], { screen: { availTop: -1080 } }]];
+  for (const [position, settings] of options) {
+    const p = placed(position, settings);
+    p.poll();
+    assert.deepEqual(p.moves, [], `at ${position}`);
+  }
+});
+
+test('a window larger than the display keeps its title bar on it', () => {
+  assert.deepEqual(placed([5000, 4000], { size: [3000, 2000] }).moves, [[0, 0]]);
+});
+
+test('a dropped move is tried again a bounded number of times', () => {
+  const late = placed([5000, 4000], { ignored: 1 });
+  late.poll();
+  late.poll();
+  assert.equal(late.moves.length, 2);
+  assert.equal(late.f.window.screenX, 1080);
+  const never = placed([5000, 4000], { ignored: 99 });
+  for (let i = 0; i < 20; i += 1) never.poll();
+  assert.equal(never.moves.length, 6, 'the first render and five polls');
+});
+
+test('a launcher the user moves away after opening is left alone', () => {
+  const p = placed([200, 150]);
+  p.poll();
+  p.f.window.screenX = 5000;
+  p.poll();
+  p.f.render();
+  p.poll();
+  assert.deepEqual(p.moves, []);
+});
+
+test('a script window is never moved by the launcher check', () => {
+  const p = placed([5000, 4000], { content: true });
+  p.poll();
+  assert.deepEqual(p.moves, []);
+});

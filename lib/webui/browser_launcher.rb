@@ -26,6 +26,9 @@ module Lich
     # LICH_WEBUI_BROWSER naming it is refused with a message asking for a
     # non-snap Chrome or Chromium.
     module BrowserLauncher
+      # Without this, a page in a window no Windows display shows never gets as far as
+      # moving that window back. Passed only with a saved position to correct.
+      RUN_WHILE_UNSEEN = '--disable-backgrounding-occluded-windows'
       # Environment variable naming a browser executable for every window.
       ENVIRONMENT_VARIABLE = 'LICH_WEBUI_BROWSER'
       SETTING_HINT = 'set the Browser path in the launcher Settings'
@@ -74,6 +77,7 @@ module Lich
       # @param chrome_path [String, nil] legacy alias for browser_path
       # @param environment [#[]] environment source for LICH_WEBUI_BROWSER
       # @param geometry [Hash, nil] initial outer dimensions and desktop position
+      # @param self_placing [Boolean] whether the page moves an unreachable window back
       # @param on_exit [#call, nil] callback after the owned process exits
       # @param on_start [#call, nil] callback receiving the spawned PID
       # @param on_failure [#call, nil] receives a safe, actionable message when the
@@ -82,7 +86,7 @@ module Lich
       # @param thread_factory [#call] factory for the host-owned monitor thread
       # @return [Boolean] whether spawn and monitor setup succeeded
       def open(url, spawn: Process.method(:spawn), platform: nil,
-               browser_path: nil, chrome_path: nil, environment: ENV, geometry: nil, on_exit: nil,
+               browser_path: nil, chrome_path: nil, environment: ENV, geometry: nil, self_placing: false, on_exit: nil,
                on_start: nil, on_failure: nil, waitpid: Process.method(:waitpid),
                thread_factory: HostThread.method(:start))
         chosen, origin = browser_override(browser_path || chrome_path, environment)
@@ -93,7 +97,7 @@ module Lich
         target = launch_file(url, profile_dir, native: native)
         command = command_for(
           target, platform: platform, browser_path: chosen, environment: environment,
-          geometry: geometry, profile_dir: native ? nil : profile_dir
+          geometry: geometry, self_placing: self_placing, profile_dir: native ? nil : profile_dir
         )
         pid = spawn.call(*command, out: File::NULL, err: File::NULL)
         on_start&.call(pid)
@@ -133,11 +137,12 @@ module Lich
       # @param chrome_path [String, nil] legacy alias for browser_path
       # @param environment [#[]] environment source for browser overrides and discovery
       # @param geometry [Hash, nil] initial outer dimensions and desktop position
+      # @param self_placing [Boolean] whether the page moves an unreachable window back
       # @param profile_dir [String, nil] isolated browser profile directory
       # @return [Array<String>] executable followed by its arguments
       # @raise [Error] if the required native helper or browser is unavailable
       def command_for(url, platform: nil, browser_path: nil, chrome_path: nil, environment: ENV,
-                      geometry: nil, profile_dir: nil)
+                      geometry: nil, self_placing: false, profile_dir: nil)
         override, origin = browser_override(browser_path || chrome_path, environment)
         override = resolve_browser_path(override, platform: platform, origin: origin)
         return NativeHost.command_for(url, geometry: geometry) if native_host(platform, override)
@@ -169,7 +174,9 @@ module Lich
                             else
                               []
                             end
-        [executable, '--new-window', *profile_arguments, *geometry_arguments(geometry), "--app=#{url}"]
+        placement = geometry_arguments(geometry)
+        placement << RUN_WHILE_UNSEEN if self_placing && placement.any? { |argument| argument.start_with?('--window-position=') }
+        [executable, '--new-window', *profile_arguments, *placement, "--app=#{url}"]
       end
 
       # Picks the explicit browser: the argument, else a non-empty LICH_WEBUI_BROWSER.
