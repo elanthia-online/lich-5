@@ -236,7 +236,11 @@ module Lich
 
       # Hidden text inputs with these keys are how the browser reports a window's
       # geometry. Nobody can type in them, so their change is an observation, not
-      # an interaction with a hidden control.
+      # an interaction with a hidden control. The browser matches the same two
+      # names where it starts trackWindowGeometry (assets/renderers_inputs.js);
+      # rename or retire them there and here together. This exception is
+      # temporary: remove it once the launcher reports through the page's typed
+      # configure event and no page declares either key.
       GEOMETRY_REPORT_SUFFIXES = %w[/text_input:window-geometry /text_input:window-content-geometry].freeze
       private_constant :GEOMETRY_REPORT_SUFFIXES
 
