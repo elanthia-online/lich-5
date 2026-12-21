@@ -1754,6 +1754,125 @@ RSpec.describe Lich::WebUI::Runtime do
     end
   end
 
+  describe 'stale wheel movement' do
+    # A page that redraws several times a second advances its generation while
+    # wheel notches are in flight. Each notch is a relative movement over one
+    # part, so it goes to that part in the current tree, found the same strict
+    # way as a stale toggle or button press.
+    let(:seen) { Queue.new }
+    let(:shown) { { status: false, parts: %w[Timers Players] } }
+    let(:page) do
+      events = seen
+      state = shown
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: 'board', title: 'Board') do
+        text(content: 'Updated') if state[:status]
+        state[:parts].each do |part|
+          props = part.is_a?(Hash) ? part.dup : { label: part }
+          label = props[:label]
+          props[:on] = { scroll: ->(event) { events << [label, event.payload[:delta_y]] } } unless props.delete(:unbound)
+          group(**props) do
+            text(content: label)
+          end
+        end
+      end)
+    end
+
+    def drain
+      finished = Queue.new
+      runtime.dispatch(owner: owner) { finished << true }
+      expect(finished.pop(timeout: 2)).to be(true)
+    end
+
+    def taken
+      events = []
+      events << seen.pop until seen.empty?
+      events
+    end
+
+    def wheel(address, generation, cid, request, delta = 100)
+      runtime.handle(first_connection, type: 'event', page: address, generation: generation, cid: cid, event: 'scroll',
+                                       payload: { delta_x: 0, delta_y: delta, state: 0, x: 4, y: 4 }, request: request)
+    end
+
+    # Attaches, then refreshes the page as a redraw crossing the notch does.
+    # Returns the address, the generation the browser still shows, and the
+    # Players part's ID in that tree.
+    def attach_and_redraw
+      address, render = attach(first_connection, page)
+      players = render.fetch('tree').fetch('children').last
+      yield if block_given?
+      runtime.refresh(page)
+      [address, render['generation'], players['cid']]
+    end
+
+    def refusal
+      first_connection.sent.reverse.find { |message| message['type'] == 'refusal' }
+    end
+
+    it 'applies a notch sent against the previous tree to the same part' do
+      address, old, players = attach_and_redraw
+      expect(first_connection.sent.last['generation']).to be > old
+
+      expect(wheel(address, old, players, 5)).to eq(:queued)
+      drain
+      expect(taken).to eq([['Players', 100]])
+      expect(refusal).to be_nil
+    end
+
+    it 'keeps stale and current notches in the order they were sent' do
+      address, old, players = attach_and_redraw
+      current = first_connection.sent.last['generation']
+
+      expect(wheel(address, old, players, 5)).to eq(:queued)
+      expect(wheel(address, current, players, 6, -100)).to eq(:queued)
+      drain
+      expect(taken).to eq([['Players', 100], ['Players', -100]])
+    end
+
+    # A late notch is dropped without an error on screen; one sent against the
+    # current tree still says what is wrong.
+    { 'disabled' => { label: 'Players', disabled: true }, 'hidden' => { label: 'Players', hidden: true },
+      'unbound' => { label: 'Players', unbound: true } }.each do |change, part|
+      it "refuses a stale notch over a part #{change} since as stale" do
+        address, old, players = attach_and_redraw { shown[:parts] = ['Timers', part] }
+        current = first_connection.sent.last['generation']
+
+        expect(wheel(address, old, players, 5)).to eq(:refused)
+        expect(refusal).to include('reason' => 'stale_generation', 'generation' => current)
+        expect(wheel(address, current, players, 6)).to eq(:refused)
+        expect(refusal).to include('reason' => change == 'unbound' ? 'unbound' : 'payload')
+        drain
+        expect(taken).to be_empty
+      end
+    end
+
+    it 'follows the part the wheel was over when a line inserted above moves its ID' do
+      address, old, players = attach_and_redraw { shown[:status] = true }
+      expect(page.render.tree.find(players).props[:label]).to eq('Timers')
+
+      expect(wheel(address, old, players, 5)).to eq(:queued)
+      drain
+      expect(taken).to eq([['Players', 100]])
+    end
+
+    it 'refuses a stale notch over a part the current tree no longer has' do
+      address, old, players = attach_and_redraw { shown[:parts] = %w[Timers] }
+
+      expect(wheel(address, old, players, 5)).to eq(:refused)
+      drain
+      expect(taken).to be_empty
+      expect(refusal).to include('reason' => 'stale_generation')
+    end
+
+    it 'refuses a stale notch over a part relabelled since' do
+      address, old, players = attach_and_redraw { shown[:parts] = %w[Timers Creatures] }
+
+      expect(wheel(address, old, players, 5)).to eq(:refused)
+      drain
+      expect(taken).to be_empty
+    end
+  end
+
   describe 'stale-generation refusals' do
     let(:page) do
       # A text change keeps the strict generation check (a toggle or plain
