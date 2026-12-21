@@ -7,7 +7,7 @@ module Lich
   module Common
     class WebUILauncher
       # Persists validated outer-window geometry for the Chrome/Edge app shell.
-      # A valid GTK launcher geometry is used once as a migration fallback.
+      # A valid GTK launcher size (never its position) is used until the first WebUI save.
       class WindowGeometryStore
         FILE_NAME = 'webui_launcher_geometry.yml'
         LEGACY_FILE_NAME = 'login_gui_settings.yml'

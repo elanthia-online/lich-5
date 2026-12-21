@@ -233,13 +233,16 @@ RSpec.describe Lich::WebUI::Runtime do
       stack(key: 'hidden-parent', hidden: true) do
         text_input(key: 'window-geometry', value: '{}', hidden: true, on: { change: report })
       end
+      stack(key: 'both-events') do
+        text_input(key: 'window-geometry', value: '{}', hidden: true, on: { change: report, submit: report })
+      end
     end)
     address, frame = attach(first_connection, page)
     change = lambda do |node, value|
       runtime.handle(first_connection, type: 'event', page: address, generation: frame['generation'],
                                        cid: node['cid'], event: 'change', payload: { value: value })
     end
-    outer, content, other, disabled_field, hidden_parent = frame['tree']['children']
+    outer, content, other, disabled_field, hidden_parent, both_events = frame['tree']['children']
 
     expect(change.call(outer, '{"width":900}')).to eq(:queued)
     expect(received.pop(timeout: 2)).to eq('{"width":900}')
@@ -249,6 +252,12 @@ RSpec.describe Lich::WebUI::Runtime do
     expect(change.call(other, 'Forged')).to eq(:refused)
     expect(change.call(disabled_field['children'].first, '{"width":700}')).to eq(:refused)
     expect(change.call(hidden_parent['children'].first, '{"width":600}')).to eq(:refused)
+    # A report is the field's change and nothing else: submit from the same field stays refused.
+    both = both_events['children'].first
+    expect(runtime.handle(first_connection, type: 'event', page: address, generation: frame['generation'],
+                                            cid: both['cid'], event: 'submit', payload: {})).to eq(:refused)
+    expect(change.call(both, '{"width":500}')).to eq(:queued)
+    expect(received.pop(timeout: 2)).to eq('{"width":500}')
     expect(received).to be_empty
   end
 
