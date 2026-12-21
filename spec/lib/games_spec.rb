@@ -214,6 +214,119 @@ RSpec.describe Lich::GameBase do
         expect(described_class.thread.thread_variable_get(:lich_game_ingress_time)).to be_nil
       end
 
+      context 'when the socket reader stops' do
+        let(:release) { Queue.new }
+        let(:entered) { Queue.new }
+        let(:seen) { [] }
+
+        before do
+          allow(described_class).to receive(:process_server_string) do |line|
+            entered << true
+            release.pop if line == 'blocks'
+            seen << line
+          end
+        end
+
+        it 'lets the reader exit when the queue is full and the parser is blocked' do
+          lines = ['blocks', 'queued', 'overflow']
+          allow(described_class).to receive(:read_server_string) do
+            entered.pop if lines.length == 2 # the parser holds 'blocks' before the queue fills
+            lines.shift
+          end
+          described_class.instance_variable_set(:@socket, instance_double(TCPSocket, close: nil, closed?: false))
+          described_class.start_server_processor_thread
+          described_class.start_socket_reader_thread
+
+          expect(described_class.reader_thread.join(5)).to eq(described_class.reader_thread)
+          expect(Lich::Common::ShutdownCoordinator.current.detail).to eq(Lich::GameBase::Game::ServerQueueOverflow)
+
+          release << true
+          expect(described_class.thread.join(5)).to eq(described_class.thread)
+          expect(seen).to eq(['blocks', 'queued'])
+        end
+
+        it 'ends a parser left blocked once the reader has stopped' do
+          stub_const('Lich::GameBase::Game::PARSER_STALL_SECONDS', 0.2)
+          lines = ['blocks', 'queued', 'overflow']
+          allow(described_class).to receive(:read_server_string) do
+            entered.pop if lines.length == 2
+            lines.shift
+          end
+          described_class.instance_variable_set(:@socket, instance_double(TCPSocket, close: nil, closed?: false))
+          described_class.start_server_processor_thread
+          described_class.start_socket_reader_thread
+
+          expect(described_class.reader_thread.join(5)).to eq(described_class.reader_thread)
+          expect(described_class.thread.join(5)).to eq(described_class.thread)
+          expect(seen).to be_empty
+          expect(Lich).to have_received(:log).with(/warning: game parser stalled for 0\.2s/)
+        end
+
+        it 'still ends the parser when the stall warning cannot be written' do
+          allow(Lich::Common::ShutdownLog).to receive(:warning).and_raise(Errno::ENOSPC)
+          described_class.start_server_processor_thread
+          described_class.enqueue_server_string('blocks', 1.0)
+          entered.pop
+
+          watcher = described_class.watch_parser_finish(described_class.thread, stall_seconds: 0.05)
+
+          expect { watcher.join(5) }.to raise_error(Errno::ENOSPC) # join re-raises the watcher's error
+          expect(described_class.thread.join(5)).to eq(described_class.thread)
+        end
+
+        it 'times the limit from the last line taken' do
+          release_first = Queue.new
+          allow(described_class).to receive(:process_server_string) do |line|
+            release_first.pop if line == 'slow'
+            entered << true
+            release.pop if line == 'blocks'
+          end
+          described_class.instance_variable_set(:@server_queue, SizedQueue.new(2))
+          described_class.enqueue_server_string('slow', 1.0)
+          described_class.enqueue_server_string('blocks', 1.0)
+          described_class.start_server_processor_thread
+          watcher = described_class.watch_parser_finish(described_class.thread, stall_seconds: 0.5)
+          sleep 0.1
+          release_first << true # the parser takes 'blocks' 0.1s into the watch and stays there
+          entered.pop
+          taken = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+          watcher.join(5)
+          ended_after = Process.clock_gettime(Process::CLOCK_MONOTONIC) - taken
+
+          expect(described_class.thread).not_to be_alive
+          expect(ended_after).to be_between(0.45, 0.8)
+        end
+
+        it 'ends a parser that stays blocked and logs where it was' do
+          described_class.start_server_processor_thread
+          described_class.enqueue_server_string('blocks', 1.0)
+          entered.pop
+
+          described_class.watch_parser_finish(described_class.thread, stall_seconds: 0.05).join(5)
+
+          expect(described_class.thread.join(5)).to eq(described_class.thread)
+          expect(seen).to be_empty
+          expect(Lich).to have_received(:log).with(/warning: game parser stalled for 0\.05s.*games_spec\.rb/m)
+        end
+
+        it 'leaves a parser that is still taking lines to finish its backlog' do
+          described_class.instance_variable_set(:@server_queue, SizedQueue.new(8))
+          allow(described_class).to receive(:process_server_string) do |line|
+            sleep 0.1
+            seen << line
+          end
+          8.times { |i| described_class.enqueue_server_string(i.to_s, 1.0) }
+          described_class.start_server_processor_thread
+          described_class.server_queue.close
+
+          described_class.watch_parser_finish(described_class.thread, stall_seconds: 0.4).join(5)
+
+          expect(seen).to eq(%w[0 1 2 3 4 5 6 7])
+          expect(Lich).not_to have_received(:log).with(/parser stalled/)
+        end
+      end
+
       it 'exposes the original queued timestamp only inside its exact parser dispatch' do
         entered, release, seen = Queue.new, Queue.new, []
         allow(described_class).to receive(:process_server_string) do |line|
