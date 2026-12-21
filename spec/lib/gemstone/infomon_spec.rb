@@ -866,6 +866,13 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, ".parse" do
         expect(parser_state.get).to eq(parser_state::Ready)
       end
 
+      it "records a House named without 'House' when no CHE is stored yet" do
+        expect(Lich::Gemstone::Infomon.get('che')).to be_nil
+        parse_profile(own_profile.sub("Name: Testchar", "Name: Great Lord Testchar")
+                                 .sub("Member of House Sylvanfair", "Member of Silvergate Inn"))
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('silvergate_inn')
+      end
+
       it "records the House with a multi-word title, a surname and a status tag" do
         parse_profile(own_profile.sub("Name: Testchar", "Name: Brave Soul Testchar Surname  (LOOKING FOR GROUP: Hunting)")
                                  .sub("Member of House Sylvanfair", "Member of House Paupers"))
