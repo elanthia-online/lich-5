@@ -1,5 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { fixture } = require('./webui_renderer_fixture.cjs');
 
 // The fixture DOM runs in a vm realm, so compare arrays element by element.
@@ -14,13 +16,13 @@ function picture(bare = true, layer = { kind: 'image', src: 'body.png', x: 0, y:
   const create = f.document.createElement;
   f.document.createElement = tag => {
     const element = create(tag);
-    if (tag === 'img' && decode) element.decode = decode;
+    if (tag === 'img' && decode) element.decode = () => decode(element);
     return element;
   };
   let generation = 0;
   const render = (extra = []) => f.receive({ type: 'render', page: 'panel', generation: ++generation,
     tree: { type: 'page', cid: 'root', props: { title: 'Panel', bare }, children: [
-      { type: 'composite', cid: 'art', props: { width: 10, height: 10, layers: [layer] } }, ...extra ] } });
+      { type: 'composite', cid: 'art', props: { width: 10, height: 10, layers: [layer], surface_events: true, context_menu: 'm' } }, ...extra ] } });
   f.receive({ type: 'hello', pages: [{ address: 'panel', title: 'Panel' }] });
   return { f, timers, render, pages: f.elements.pages };
 }
@@ -121,4 +123,69 @@ test('a bare page without an image layer is swapped immediately with no hold', (
   assert.equal(pages.children.length, 1);
   assert.notEqual(pages.children[0], first);
   assert.equal(timers.length, 0);
+});
+
+test('the held page is marked, and the window theme rules cover the held pair', () => {
+  const { f, render, pages } = picture();
+  render();
+  f.frame();
+  render();
+  const [next, old] = pages.children;
+  assert.ok(old.classList.contains('webui-picture-held'));
+  assert.ok(!next.classList.contains('webui-picture-held'));
+  const css = fs.readFileSync(path.join(__dirname, '../../lib/webui/assets/app.css'), 'utf8');
+  for (const theme of ['light', 'dark']) {
+    assert.ok(css.includes(`:root:has(#pages > .webui-page[data-theme="${theme}"]:first-child + .webui-picture-held:last-child)`), theme);
+  }
+});
+
+for (const tint of [undefined, 'red']) {
+  test(`the hold waits for a separate mask file of ${tint ? 'a tinted' : 'an untinted'} layer`, async () => {
+    const waiting = [];
+    const layer = { kind: 'image', src: 'body.png', mask: 'mask.png', x: 0, y: 0, w: 10, h: 10, ...(tint ? { tint } : {}) };
+    const { f, render, pages } = picture(true, layer, image => image.src === 'mask.png'
+      ? new Promise(resolve => waiting.push({ image, resolve })) : Promise.resolve());
+    render();
+    f.frame();
+    render();
+    assert.equal(waiting.length, 1);
+    assert.equal(waiting[0].image.crossOrigin, 'anonymous');
+    await settle();
+    f.frame(); f.frame();
+    assert.equal(pages.children.length, 2, 'held while the mask is pending');
+    waiting[0].resolve();
+    await settle();
+    f.frame(); f.frame();
+    assert.equal(pages.children.length, 1);
+  });
+}
+
+const menu = open => ({ type: 'group', cid: 'menu', props: { menu: true, key: 'm', ...(open ? { open, popup_position: [5, 5] } : {}) },
+  children: [{ type: 'button', cid: 'item', props: { label: 'Item' } }] });
+const find = (node, matches) => matches(node) ? node : (node.children || []).reduce((found, child) => found || find(child, matches), null);
+const shownMenu = pages => find(pages.children[0], node => node.dataset?.cid === 'menu').style.display;
+
+test('a right click that opens a menu ends the hold at once', () => {
+  const { f, render, pages } = picture(true, undefined, () => new Promise(() => {}));
+  render([menu()]);
+  f.frame();
+  render([menu()]);
+  const [next] = pages.children;
+  assert.equal(pages.children.length, 2);
+  find(next, node => node.listeners?.contextmenu).listeners.contextmenu({ preventDefault() {}, clientX: 5, clientY: 5, target: next });
+  same(pages.children, [next]);
+  assert.equal(shownMenu(pages), 'block');
+  assert.equal(pages.style.width, '');
+});
+
+test('a render that opens a menu ends the hold it starts or joins', () => {
+  for (const joins of [false, true]) {
+    const { f, render, pages } = picture(true, undefined, () => new Promise(() => {}));
+    render([menu()]);
+    f.frame();
+    if (joins) { render([menu()]); assert.equal(pages.children.length, 2); }
+    render([menu(true)]);
+    assert.equal(pages.children.length, 1);
+    assert.equal(shownMenu(pages), 'block');
+  }
 });
