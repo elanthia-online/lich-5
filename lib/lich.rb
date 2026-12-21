@@ -266,7 +266,7 @@ module Lich
   # lib/init.rb has defined the message box, Windows takes the same GTK or
   # terminal path as other hosts.
   # @param args [Hash, String] message, optional title, buttons, and icon
-  # @return [Symbol, nil] the button chosen, or nil when no dialog was shown
+  # @return [Symbol, nil] the button chosen, or nil when no dialog was shown or it was closed without choosing a button
   def Lich.msgbox(args)
     args = { message: args.to_s } unless args.is_a?(Hash)
     if Lich.win32_msgbox?
