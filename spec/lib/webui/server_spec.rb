@@ -489,7 +489,7 @@ RSpec.describe Lich::WebUI::Server do
                                                         'Sec-Fetch-Mode' => 'no-cors', 'Sec-Fetch-Dest' => 'image')
       expect(resource).to start_with('HTTP/1.1 200 OK')
       expect(resource).to include("Content-Type: image/svg+xml\r\n", "X-Content-Type-Options: nosniff\r\n",
-                                  "Vary: Sec-Fetch-Dest, Sec-Fetch-Mode\r\n",
+                                  "Vary: Sec-Fetch-Dest\r\n",
                                   "Content-Security-Policy: #{Lich::WebUI::Server::CSP}\r\n")
       # The server refuses a navigation request for a served file, from the page
       # or from the address bar, and the Vary header keeps a browser from

@@ -53,7 +53,9 @@ module Lich
             "form-action 'self'; frame-ancestors 'none'"
       # A browser must not answer a navigation to a served file from the entry
       # it cached for an image request, or the navigation refusal never runs.
-      FILE_VARY = 'Vary: Sec-Fetch-Dest, Sec-Fetch-Mode'
+      # Not Sec-Fetch-Mode: an image and a CSS mask of the same file differ
+      # there, so each would replace the other's entry on every redraw.
+      FILE_VARY = 'Vary: Sec-Fetch-Dest'
       ASSET_ROUTES = {
         '/'                            => ['index.html', 'text/html; charset=utf-8'],
         '/assets/renderers_menus.js'   => ['renderers_menus.js', 'text/javascript; charset=utf-8'],
