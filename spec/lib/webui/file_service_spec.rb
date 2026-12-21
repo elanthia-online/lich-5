@@ -34,6 +34,21 @@ RSpec.describe Lich::WebUI::FileService do
     end
   end
 
+  it 'serves an SVG as an image in either letter case' do
+    Dir.mktmpdir('webui-app') do |root|
+      File.binwrite(File.join(root, 'doll.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+      File.binwrite(File.join(root, 'upper.SVG'), '<svg xmlns="http://www.w3.org/2000/svg"/>')
+      File.binwrite(File.join(root, 'notes.txt'), 'text')
+      service = described_class.new(application_roots: [root])
+      service.register('art', root, owner: owner)
+
+      expect(service.resolve('art', 'doll.svg')&.at(1)).to eq('image/svg+xml')
+      expect(service.resolve('art', 'upper.SVG')&.at(1)).to eq('image/svg+xml')
+      expect(service.served_url?('/files/art/doll.svg')).to be(true)
+      expect(service.resolve('art', 'notes.txt')).to be_nil
+    end
+  end
+
   it 'refuses even an existing in-root absolute path before expansion or realpath' do
     Dir.mktmpdir('webui-app') do |root|
       path = File.join(File.realpath(root), 'inside.png')
