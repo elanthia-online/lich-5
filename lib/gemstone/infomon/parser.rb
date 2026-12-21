@@ -79,10 +79,15 @@ module Lich
           AccountName = /^Account Name:     (?<name>[\w\d\-\_]+)$/.freeze
           AccountSubscription = /^Account Type:     (?<subscription>F2P|Standard|Premium|Platinum)(?: with Shattered)?(?: \(\w+\))?$/.freeze
           ProfileStart = /^PERSONAL INFORMATION$/.freeze
-          # First word only: a surname can carry ' or - and the line can end in a
-          # status tag such as "(LOOKING FOR GROUP)", e.g.
-          #   Name: Somebody Ar'Example  (LOOKING FOR GROUP)
-          ProfileName = /^Name: (?<name>[A-Za-z]+)\b/.freeze
+          # The whole displayed name. A prename title can come before the first name,
+          # a surname (which can carry ' or -) after it, and a status tag can end the
+          # line, e.g.
+          #   Name: Great Lord Somebody Ar'Example  (LOOKING FOR GROUP: Hunting)
+          ProfileName = /^Name: (?<name>.+)$/.freeze
+          # Identity lines between Name: and AFFILIATIONS. Race/Gender is always shown;
+          # Profession can be hidden. Used to confirm a titled Name: line is ours.
+          ProfileProfession = /^Profession: (?<profession>[-A-Za-z]+)(?:\s+Level: \d+)?$/.freeze
+          ProfileRaceGender = /^Race: (?<race>.+?)\s{2,}Gender: (?<gender>[A-Za-z]+)$/.freeze
           ProfileHouseCHE = /^[A-Za-z\- ]+? (?:of House of the |of House of |of House |of )(?<house>Argent Aspis|Rising Phoenix|Paupers|Arcane Masters|Brigatta|Twilight Hall|Silvergate Inn|Sovyn|Sylvanfair|Helden Hall|White Haven|Beacon Hall|Rone Academy|Willow Hall|Moonstone Abbey|Obsidian Tower|Cairnfang Manor)(?: Archive)?$|^(?<none>No House affiliation)$/.freeze
           ResignCHE = /^(?:Once you have resigned from your House, you will be unable to rejoin without being inducted again by the |If you wish to renounce your membership in the |Before you can resign from the )(?:House |of House of the |of House of |of House |of )?(?<house>Argent Aspis|Rising Phoenix|Paupers|Arcane Masters|Brigatta|Twilight Hall|Silvergate Inn|Sovyn|Sylvanfair|Helden Hall|White Haven|Beacon Hall|Rone Academy|Willow Hall|Moonstone Abbey|Obsidian Tower|Cairnfang Manor)(?: Archive)?|^(?<none>The RESIGN command is for resigning your membership in a House, but you don't currently belong to any of the Cooperative Houses of Elanthia)\.$/.freeze
           ResignConfirmCHE = /^\[You have resigned from the (?:House |of House of the |of House of |of House |of )?(?<house>Argent Aspis|Rising Phoenix|Paupers|Arcane Masters|Brigatta|Twilight Hall|Silvergate Inn|Sovyn|Sylvanfair|Helden Hall|White Haven|Beacon Hall|Rone Academy|Willow Hall|Moonstone Abbey|Obsidian Tower|Cairnfang Manor)(?: Archive)?\.\]$/.freeze
@@ -147,7 +152,8 @@ module Lich
                       TicketBlackscrip, TicketBloodscrip, TicketEtherealScrip, TicketSoulShards, TicketRaikhen, TicketAevit,
                       WealthSilver, WealthSilverContainer, WealthSilverTotal, WealthNotes, GoalsDetected, GoalsEnded, InnCheckedOut, SpellsongRenewed,
                       ThornPoisonStart, ThornPoisonProgression, ThornPoisonDeprogression, ThornPoisonEnd, CovertArtsCharges,
-                      AccountName, AccountSubscription, ProfileStart, ProfileName, ProfileHouseCHE, ResignCHE, ResignConfirmCHE,
+                      AccountName, AccountSubscription, ProfileStart, ProfileName, ProfileProfession, ProfileRaceGender,
+                      ProfileHouseCHE, ResignCHE, ResignConfirmCHE,
                       ShadowEssence, ShadowEssenceGain, ShadowEssenceCap, SacrificeMana, SacrificeChannel, SacrificeInfest,
                       SacrificeFate, SacrificeShift, GemstoneDust, EnhanciveStart, EnhanciveStat, EnhanciveSkillsSection,
                       EnhanciveSkillRanks, EnhanciveSkillBonus, EnhanciveResourcesSection, EnhanciveResource,
@@ -171,8 +177,14 @@ module Lich
           Goals = :goals
           Profile = :profile
           # PROFILE output whose Name: line is this character's; only this state
-          # may write CHE. Entered from Profile, left on the House line or prompt.
+          # may write CHE. Entered from Profile or ProfileTitled, left on the House
+          # line or prompt.
           ProfileSelf = :profile_self
+          # PROFILE output whose Name: line has this character's name after other
+          # words: our own prename title, or another player's title or surname. The
+          # Race/Gender line decides: a match with our stored stats moves to
+          # ProfileSelf, anything else to Ready. Entered from Profile only.
+          ProfileTitled = :profile_titled
           Ready = :ready
           # Enhancive parsing states
           EnhanciveStats = :enhancive_stats
@@ -189,8 +201,13 @@ module Lich
                 Lich.log "error: Infomon::Parser::State is in invalid state(#{@state}) - caller: #{caller[0]}"
                 fail "--- Lich: error: Infomon::Parser::State is in invalid state(#{@state}) - caller: #{caller[0]}"
               end
-            when ProfileSelf
+            when ProfileTitled
               unless @state.eql?(Profile)
+                Lich.log "error: Infomon::Parser::State is in invalid state(#{@state}) - caller: #{caller[0]}"
+                fail "--- Lich: error: Infomon::Parser::State is in invalid state(#{@state}) - caller: #{caller[0]}"
+              end
+            when ProfileSelf
+              unless @state.eql?(Profile) || @state.eql?(ProfileTitled)
                 Lich.log "error: Infomon::Parser::State is in invalid state(#{@state}) - caller: #{caller[0]}"
                 fail "--- Lich: error: Infomon::Parser::State is in invalid state(#{@state}) - caller: #{caller[0]}"
               end
@@ -643,7 +660,37 @@ module Lich
                 # Fail closed: CHE is only written once the profile is confirmed to
                 # be this character's, so another player's House line (or a title
                 # such as "Chatelaine of Rone Academy") can never be recorded as ours.
-                State.set(Regexp.last_match[:name].eql?(Char.name) ? State::ProfileSelf : State::Ready)
+                # Our name first: ours. Our name after other words: either our own
+                # prename title ("Great Lord Somebody") or another player's title or
+                # surname ("Otherchar Somebody"), which the name alone cannot tell
+                # apart, so ProfileTitled waits for the Race/Gender line.
+                words = Regexp.last_match[:name].sub(/\s+\(.*\)\z/, '').split
+                State.set(case words.index(Char.name)
+                          when nil then State::Ready
+                          when 0 then State::ProfileSelf
+                          else State::ProfileTitled
+                          end)
+                :ok
+              else
+                :noop
+              end
+            when Pattern::ProfileProfession
+              if State.get.eql?(State::ProfileTitled)
+                profession = Infomon.get('stat.profession')
+                State.set(State::Ready) if profession && !Regexp.last_match[:profession].eql?(profession)
+                :ok
+              else
+                :noop
+              end
+            when Pattern::ProfileRaceGender
+              if State.get.eql?(State::ProfileTitled)
+                # Every PROFILE shows this line before AFFILIATIONS. Unknown stats
+                # (no INFO parsed yet) cannot confirm, so they fail closed too.
+                match = Regexp.last_match
+                race = Infomon.get('stat.race')
+                gender = Infomon.get('stat.gender')
+                ours = race && gender && match[:race].eql?(race) && match[:gender].eql?(gender)
+                State.set(ours ? State::ProfileSelf : State::Ready)
                 :ok
               else
                 :noop
