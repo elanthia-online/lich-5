@@ -51,6 +51,9 @@ module Lich
       CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; " \
             "connect-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; " \
             "form-action 'self'; frame-ancestors 'none'"
+      # A browser must not answer a navigation to a served file from the entry
+      # it cached for an image request, or the navigation refusal never runs.
+      FILE_VARY = 'Vary: Sec-Fetch-Dest, Sec-Fetch-Mode'
       ASSET_ROUTES = {
         '/'                            => ['index.html', 'text/html; charset=utf-8'],
         '/assets/renderers_menus.js'   => ['renderers_menus.js', 'text/javascript; charset=utf-8'],
@@ -463,7 +466,7 @@ module Lich
           size = file.size
           deadline = monotonic_time + RESPONSE_WRITE_TIMEOUT
           respond(socket, 200, 'OK', '', content_type: content_type, cache_control: 'private, max-age=60',
-                                         content_length: size, deadline: deadline)
+                                         extra_headers: [FILE_VARY], content_length: size, deadline: deadline)
           # Streamed in bounded chunks under the same deadline as its head; the
           # image is never read whole into memory.
           stream_body(socket, file, size, deadline)
