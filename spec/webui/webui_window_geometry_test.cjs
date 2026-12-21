@@ -76,7 +76,7 @@ test('launcher geometry retains outer-size semantics without resizing the window
 
 // The whole renderer with a launcher-shaped page: one hidden geometry field
 // bound to change. The poll is captured so a test decides when it fires.
-function launcher() {
+function launcher(...controls) {
   const f = rendererFixture(null);
   const polls = [];
   const timers = [];
@@ -87,7 +87,7 @@ function launcher() {
   const frame = generation => f.receive({ type: 'render', page: 'launcher', generation,
     bindings: { [cid]: ['change'] }, submissions: {},
     tree: { type: 'page', cid: 'root', props: { title: 'Launcher' }, children: [
-      { type: 'text_input', cid, props: { value: '{}', hidden: true } }] } });
+      { type: 'text_input', cid, props: { value: '{}', hidden: true } }, ...controls] } });
   const reports = () => f.sent.filter(message => message.cid === cid && message.event === 'change');
   const refuse = (report, generation, reason = 'stale_generation') => f.receive({ type: 'refusal', reason, generation,
     page: 'launcher', cid, event: 'change', request: report.request });
@@ -175,3 +175,42 @@ test('no geometry report is sent against a tree while a newer render is held', (
   l.poll();
   assert.equal(l.reports().length, 2);
 });
+
+const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
+const closingHolds = {
+  'a select hold': {
+    control: { type: 'select', cid: 'choice', props: { value: 'last', options: [
+      { value: 'first', label: 'First' }, { value: 'last', label: 'Last' }] } },
+    start: l => {
+      const select = descendants(l.root()).find(node => node.tagName === 'select');
+      select.closest = selector => (selector === 'select' ? select : null);
+      l.f.documentEvents.pointerdown({ button: 0, target: select });
+    }
+  },
+  'a column drag': {
+    control: { type: 'table', cid: 'grid', props: { selection: 'single', selected: [],
+      columns: [{ key: 'name', label: 'Name', resizable: true }], rows: [{ key: 'a', cells: { name: 'A' } }] } },
+    start: l => descendants(l.root()).find(node => node.className === 'webui-column-resize')
+      .listeners.pointerdown({ button: 0, clientX: 10, pointerId: 1, preventDefault() {}, stopPropagation() {} })
+  }
+};
+
+for (const [name, { control, start }] of Object.entries(closingHolds)) {
+  test(`page hide during ${name} reports the last position against the held tree`, () => {
+    const l = launcher(control);
+    l.frame(1);
+    l.poll();
+    const shown = l.root();
+    start(l);
+    l.frame(2);
+    assert.equal(l.root(), shown, 'the newer render is held');
+    l.move(300);
+    l.poll();
+    assert.equal(l.reports().length, 1, 'the move is not reported during the hold');
+    l.f.windowEvents.pagehide({ type: 'pagehide' });
+    assert.notEqual(l.root(), shown, 'page hide installs the held tree');
+    assert.equal(l.reports().length, 2);
+    assert.equal(l.reports()[1].generation, 2);
+    assert.deepEqual(JSON.parse(l.reports()[1].payload.value).position, [300, 0]);
+  });
+}
