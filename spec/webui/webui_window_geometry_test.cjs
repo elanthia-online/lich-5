@@ -79,6 +79,8 @@ test('launcher geometry retains outer-size semantics without resizing the window
 function launcher() {
   const f = rendererFixture(null);
   const polls = [];
+  const timers = [];
+  f.window.setTimeout = callback => { timers.push(callback); return timers.length; };
   f.window.setInterval = callback => { polls.push(callback); return polls.length; };
   f.receive({ type: 'hello', pages: [{ address: 'launcher' }] });
   const cid = 'root/text_input:window-geometry';
@@ -89,7 +91,11 @@ function launcher() {
   const reports = () => f.sent.filter(message => message.cid === cid && message.event === 'change');
   const refuse = (report, generation, reason = 'stale_generation') => f.receive({ type: 'refusal', reason, generation,
     page: 'launcher', cid, event: 'change', request: report.request });
-  return { f, frame, reports, refuse, poll: () => polls.at(-1)(), move: x => { f.window.screenX = x; } };
+  return { f, frame, reports, refuse, poll: () => polls.at(-1)(), move: x => { f.window.screenX = x; },
+    root: () => f.elements.pages.children[0],
+    // A pointer press holds the next render; a window blur plus timers ends it.
+    hold: () => f.elements.pages.children[0].listeners.pointerdown({}),
+    release: () => { f.windowEvents.blur({ type: 'blur' }); timers.splice(0).forEach(callback => callback()); } };
 }
 
 test('a geometry report refused as stale is sent again against the shown tree', () => {
@@ -144,4 +150,28 @@ test('only a stale refusal of the latest geometry report sends it again', () => 
   l.refuse(l.reports()[2], 2, 'payload');
   l.poll();
   assert.equal(l.reports().length, 3, 'an evaluated refusal is not retried');
+});
+
+test('no geometry report is sent against a tree while a newer render is held', () => {
+  const l = launcher();
+  l.frame(1);
+  l.move(300);
+  l.poll();
+  assert.equal(l.reports().length, 1);
+  assert.equal(l.reports()[0].generation, 1);
+  const shown = l.root();
+  l.hold();
+  l.frame(2);
+  assert.equal(l.root(), shown, 'the newer render is held, so generation 1 is still shown');
+  l.refuse(l.reports()[0], 2);
+  for (let i = 0; i < 4; i += 1) l.poll();
+  assert.equal(l.reports().length, 1, 'polls during the hold send nothing');
+  l.release();
+  assert.notEqual(l.root(), shown, 'the held render is installed when the hold ends');
+  l.poll();
+  assert.equal(l.reports().length, 2, 'one report once the held tree is shown');
+  assert.equal(l.reports()[1].generation, 2);
+  assert.deepEqual(JSON.parse(l.reports()[1].payload.value).position, [300, 0]);
+  l.poll();
+  assert.equal(l.reports().length, 2);
 });
