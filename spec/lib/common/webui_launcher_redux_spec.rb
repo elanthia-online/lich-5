@@ -115,6 +115,56 @@ RSpec.describe Lich::Common::WebUILauncher do
     expect(geometry_store).to have_received(:save).once
   end
 
+  it 'saves the geometry the browser reports through the runtime' do
+    connection_class = Class.new do
+      attr_reader :viewer_id, :sent
+
+      def initialize
+        @viewer_id = 'launcher-viewer'
+        @sent = []
+      end
+
+      def send_text(payload, **)
+        @sent << JSON.parse(payload)
+        true
+      end
+
+      def close = nil
+      def alive? = true
+    end
+    Dir.mktmpdir do |data_dir|
+      store = Lich::Common::WebUILauncher::WindowGeometryStore.new(data_dir: data_dir)
+      geometry_launcher = described_class.new(
+        data_dir: '/fixture', catalog: catalog, on_launch: proc {}, browser_open: proc { true }, geometry_store: store
+      )
+      reported = Queue.new
+      allow(geometry_launcher).to receive(:window_geometry_changed).and_wrap_original do |original, event|
+        original.call(event).tap { |result| reported << result }
+      end
+      registry = Lich::WebUI::Registry.new
+      dispatcher = Lich::WebUI::Dispatcher.new
+      runtime = Lich::WebUI::Runtime.new(registry: registry, dispatcher: dispatcher, viewers: Lich::WebUI::ViewerStore.new)
+      page = registry.register(geometry_launcher.send(:build_page))
+      connection = connection_class.new
+      address = registry.address_for(page)
+      runtime.handle(connection, type: 'attach', page: address, version: '2.5.0')
+      # The browser reports geometry as this hidden field's change, so send that
+      # event the way a browser does, not by calling the launcher directly.
+      outcome = runtime.handle(
+        connection, type: 'event', page: address, generation: connection.sent.last['generation'],
+                    cid: find(page.render.tree, 'text_input:window-geometry').cid, event: 'change',
+                    payload: { value: '{"width":1000,"height":760,"position":[-80,60]}' }
+      )
+
+      expect(outcome).to eq(:queued)
+      expect(reported.pop(timeout: 2)).to eq(width: 1000, height: 760, position: [-80, 60])
+      geometry_launcher.close
+      expect(store.load).to eq(width: 1000, height: 760, position: [-80, 60])
+    ensure
+      dispatcher&.shutdown
+    end
+  end
+
   it 'preserves the GTK GUI Settings toggle and its setting order' do
     settings_toggle = find(tree, 'toggle:gui-settings-toggle')
     settings = find(tree, 'group:gui-settings')
