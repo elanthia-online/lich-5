@@ -770,6 +770,10 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, ".parse" do
     before(:each) do
       allow(Char).to receive(:name).and_return("Testchar")
       parser_state.set(parser_state::Ready)
+      # The character's own stats as INFO stores them; they match own_profile.
+      Lich::Gemstone::Infomon.set('stat.race', 'Dark Elf')
+      Lich::Gemstone::Infomon.set('stat.gender', 'Male')
+      Lich::Gemstone::Infomon.set('stat.profession', 'Wizard')
     end
 
     after(:each) { parser_state.set(parser_state::Ready) }
@@ -849,8 +853,80 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, ".parse" do
     it "ignores another player whose surname matches the character's name" do
       Lich::Gemstone::Infomon.set('che', 'sylvanfair')
       parse_profile(own_profile.sub("Name: Testchar", "Name: Otherchar Testchar")
+                               .sub("Race: Dark Elf   Gender: Male", "Race: Halfling   Gender: Male")
                                .sub("Member of House Sylvanfair", "Member of House Paupers"))
       expect(Lich::Gemstone::Infomon.get('che')).to eq('sylvanfair')
+      expect(parser_state.get).to eq(parser_state::Ready)
+    end
+
+    context "when the Name: line carries a prename title" do
+      it "records the House from the character's own profile" do
+        parse_profile(own_profile.sub("Name: Testchar", "Name: Great Lord Testchar"))
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('sylvanfair')
+        expect(parser_state.get).to eq(parser_state::Ready)
+      end
+
+      it "records the House with a multi-word title, a surname and a status tag" do
+        parse_profile(own_profile.sub("Name: Testchar", "Name: Brave Soul Testchar Surname  (LOOKING FOR GROUP: Hunting)")
+                                 .sub("Member of House Sylvanfair", "Member of House Paupers"))
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('paupers')
+      end
+
+      it "records the House when the profile hides Profession" do
+        parse_profile(<<~PROFILE)
+          PERSONAL INFORMATION
+          Name: Lady Testchar
+          Title: Thug
+          Race: Dark Elf   Gender: Male
+          AFFILIATIONS
+          No House affiliation
+          ACHIEVEMENTS
+        PROFILE
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('none')
+      end
+
+      it "ignores another player whose Race/Gender differs from the character's" do
+        Lich::Gemstone::Infomon.set('che', 'sylvanfair')
+        parse_profile(own_profile.sub("Name: Testchar", "Name: Admiral Testchar")
+                                 .sub("Race: Dark Elf   Gender: Male", "Race: Dark Elf   Gender: Female")
+                                 .sub("Member of House Sylvanfair", "Member of House Paupers"))
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('sylvanfair')
+        expect(parser_state.get).to eq(parser_state::Ready)
+      end
+
+      it "ignores another player whose Profession differs even when Race/Gender match" do
+        Lich::Gemstone::Infomon.set('che', 'sylvanfair')
+        parse_profile(own_profile.sub("Name: Testchar", "Name: Otherchar Testchar")
+                                 .sub("Profession: Wizard   Level: 100", "Profession: Rogue")
+                                 .sub("Member of House Sylvanfair", "Member of House Paupers"))
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('sylvanfair')
+        expect(parser_state.get).to eq(parser_state::Ready)
+      end
+
+      it "fails closed when the character's race is not known yet" do
+        Lich::Gemstone::Infomon.delete!('stat.race')
+        Lich::Gemstone::Infomon.set('che', 'sylvanfair')
+        parse_profile(own_profile.sub("Name: Testchar", "Name: Great Lord Testchar")
+                                 .sub("Member of House Sylvanfair", "Member of House Paupers"))
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('sylvanfair')
+      end
+
+      it "does not write CHE when the prompt arrives before the Race/Gender line" do
+        Lich::Gemstone::Infomon.set('che', 'sylvanfair')
+        parse_profile(<<~PROFILE)
+          PERSONAL INFORMATION
+          Name: Great Lord Testchar
+        PROFILE
+        expect(parser_state.get).to eq(parser_state::ProfileTitled)
+        Lich::Gemstone::Infomon::XMLParser.parse(%(<prompt time="1700000000">&gt;</prompt>))
+        expect(parser_state.get).to eq(parser_state::Ready)
+        parse_profile("Member of House Paupers")
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('sylvanfair')
+
+        parse_profile(own_profile.sub("Name: Testchar", "Name: Great Lord Testchar")
+                                 .sub("Member of House Sylvanfair", "Member of House Paupers"))
+        expect(Lich::Gemstone::Infomon.get('che')).to eq('paupers')
+      end
     end
 
     it "ignores the House line when the Name: line cannot be parsed" do
