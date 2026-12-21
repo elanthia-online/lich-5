@@ -216,12 +216,12 @@ for (const [name, { control, start }] of Object.entries(closingHolds)) {
 }
 
 // A window whose moves the test decides to honour or drop, on one display.
-function placed(position, { size = [840, 680], screen = {}, content = false, ignored = 0 } = {}) {
+function placed(position, { size = [840, 680], screen = {}, content = false, ignored = 0, native } = {}) {
   const f = fixture(content);
   f.context.stopWindowGeometry(f.page);
   delete f.page.titleFits;
   const moves = [];
-  Object.assign(f.window, { screenX: position[0], screenY: position[1], outerWidth: size[0], outerHeight: size[1],
+  Object.assign(f.window, { lichNativeWindow: native, screenX: position[0], screenY: position[1], outerWidth: size[0], outerHeight: size[1],
     screen: { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1040, ...screen },
     moveTo: (x, y) => { moves.push([x, y]); if (moves.length > ignored) Object.assign(f.window, { screenX: x, screenY: y }); } });
   f.render();
@@ -281,4 +281,19 @@ test('a script window is never moved by the launcher check', () => {
   const p = placed([5000, 4000], { content: true });
   p.poll();
   assert.deepEqual(p.moves, []);
+});
+
+// Lich's macOS window measures positions from the primary display; WebKit
+// measures availTop from the top of the display the window is on.
+test('a launcher in the native macOS window is never moved by the page', () => {
+  for (const [position, screen] of [
+    [[300, 1150], { availTop: 30, availHeight: 1050 }], [[100, -900], { availTop: 30, availHeight: 1050 }],
+    [[2000, -300], { availLeft: 1512, availTop: 30, availWidth: 2560, availHeight: 1410 }],
+  ]) {
+    const p = placed(position, { screen, native: { monitors: [] } });
+    p.poll();
+    p.poll();
+    assert.deepEqual(p.moves, [], `at ${position}`);
+    assert.deepEqual(p.f.sent.at(-1).position, position, 'the restored position is the one saved');
+  }
 });
