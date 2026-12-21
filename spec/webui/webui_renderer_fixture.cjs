@@ -18,7 +18,13 @@ function fixture(target) {
         removeProperty(name) { const old = this[name] || ''; delete this[name]; return old; },
         getPropertyValue(name) { return this[name] || ''; }
       };
-      this.classList = { add() {}, toggle() {} }; this.listeners = {}; this.isConnected = true; this.attributes = {};
+      const classes = new Set();
+      this.classList = {
+        add: (...names) => names.forEach(name => classes.add(name)),
+        toggle: (name, force) => { if (force ?? !classes.has(name)) classes.add(name); else classes.delete(name); },
+        contains: name => classes.has(name) || String(this.className || '').split(' ').includes(name)
+      };
+      this.listeners = {}; this.isConnected = true; this.attributes = {};
       this.clientWidth = 340; this.clientHeight = 144; this.scrollWidth = 340; this.scrollHeight = 144;
     }
     append(...children) { children.forEach(child => { child.parent = this; this.children.push(child); }); }
@@ -28,7 +34,13 @@ function fixture(target) {
     contains(target) { return this === target || this.children.some(child => child.contains?.(target)); }
     click() { this.listeners.click?.({}); }
     getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
+    // Only the three selectors the picture-hold swap uses are matched by class or tag.
+    matchesPictureSelector(selector) {
+      if (selector === 'img') return this.tagName === 'img';
+      return (selector === '.composite-image' || selector === '.webui-scroll') && this.classList.contains(selector.slice(1));
+    }
     querySelector(selector) {
+      if (selector === '.composite-image' || selector === '.webui-scroll') return this.querySelectorAll(selector)[0] || null;
       const cid = selector.match(/^\[data-cid="(.*)"\]$/)?.[1];
       for (const child of this.children) {
         if (child.dataset.cid === cid) return child;
@@ -42,6 +54,7 @@ function fixture(target) {
     querySelectorAll(selector) {
       return this.children.flatMap(child => [
         ...(selector === '[data-width-groups]' && child.dataset.widthGroups ? [child] : []),
+        ...(child.matchesPictureSelector?.(selector) ? [child] : []),
         ...(selector === 'dialog[open]' && child.tagName === 'dialog' && child.open ? [child] : []),
         ...(child.querySelectorAll?.(selector) || [])
       ]);
@@ -55,6 +68,7 @@ function fixture(target) {
       this.listeners[name] = prior ? event => { prior(event); callback(event); } : callback;
     }
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); }
+    before(next) { const parent = this.parent; if (parent) { next.parent = parent; parent.children.splice(parent.children.indexOf(this), 0, next); } }
     replaceWith(next) { const parent = this.parent; if (parent) { this.remove(); parent.append(next); } }
     showModal() { this.open = true; }
   }
