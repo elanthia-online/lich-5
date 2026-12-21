@@ -255,6 +255,10 @@ RSpec.describe Lich::Common::WebUILauncher, 'controller corrections' do
       opened
     end
 
+    it 'opens its window as one whose page corrects a saved position' do
+      expect(start_with.first).to include(self_placing: true)
+    end
+
     let(:browser_directories) { [] }
 
     after { browser_directories.each { |directory| FileUtils.remove_entry(directory, true) } }
