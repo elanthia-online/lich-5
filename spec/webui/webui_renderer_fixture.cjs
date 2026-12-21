@@ -75,6 +75,7 @@ function fixture(target) {
   const elements = Object.fromEntries(['pages', 'status', 'notifications', 'announcer'].map(id => [id, new Element('div')]));
   const documentEvents = {}, documentListeners = {};
   const document = { title: '', activeElement: null, body: new Element('body'), createElement: tag => new Element(tag),
+    documentElement: new Element('html'),
     getElementById: id => elements[id],
     querySelectorAll: selector => elements.pages.querySelectorAll(selector),
     addEventListener(name, callback) {
