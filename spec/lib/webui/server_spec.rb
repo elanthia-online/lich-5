@@ -476,4 +476,29 @@ RSpec.describe Lich::WebUI::Server do
       server&.stop
     end
   end
+
+  it 'serves an SVG as a page resource and refuses to open it as a page' do
+    Dir.mktmpdir('webui-files') do |root|
+      File.binwrite(File.join(root, 'doll.svg'), '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+      files = Lich::WebUI::FileService.new(application_roots: [root])
+      files.register('art', root, owner: Object.new)
+      server = build_server(@assets_dir, file_service: files).start
+      _uri, _response, cookie = authenticate(server)
+
+      resource = request(server, '/files/art/doll.svg', 'Cookie' => cookie, 'Sec-Fetch-Site' => 'same-origin',
+                                                        'Sec-Fetch-Mode' => 'no-cors', 'Sec-Fetch-Dest' => 'image')
+      expect(resource).to start_with('HTTP/1.1 200 OK')
+      expect(resource).to include("Content-Type: image/svg+xml\r\n", "X-Content-Type-Options: nosniff\r\n",
+                                  "Content-Security-Policy: #{Lich::WebUI::Server::CSP}\r\n")
+      # An SVG can run script only as a document. A served file never opens as
+      # one, from a link on the page or from the address bar.
+      %w[same-origin none].each do |site|
+        navigation = { 'Cookie' => cookie, 'Sec-Fetch-Site' => site, 'Sec-Fetch-Mode' => 'navigate', 'Sec-Fetch-Dest' => 'document' }
+        expect(request(server, '/files/art/doll.svg', navigation)).to start_with('HTTP/1.1 403 Forbidden'), site
+      end
+      wait_for_release(server)
+    ensure
+      server&.stop
+    end
+  end
 end

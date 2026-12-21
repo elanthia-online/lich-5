@@ -10,6 +10,7 @@ module Lich
       EXTENSIONS = {
         '.png' => 'image/png', '.jpg' => 'image/jpeg', '.jpeg' => 'image/jpeg',
         '.gif' => 'image/gif', '.webp' => 'image/webp', '.bmp' => 'image/bmp',
+        '.svg' => 'image/svg+xml',
       }.freeze
       ALIAS_PATTERN = /\A[A-Za-z0-9_-]{1,128}\z/
       URL_PATTERN = %r{\A/files/([A-Za-z0-9_-]{1,128})/(.+)\z}
