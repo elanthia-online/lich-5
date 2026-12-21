@@ -1,5 +1,46 @@
 # Changelog
 
+## [5.28.0-beta.1](https://github.com/elanthia-online/lich-5/compare/v5.26.0...v5.28.0-beta.1) (2026-12-21)
+
+
+### Features
+
+* **all:** Activate WebUI and retire GTK startup ([#1853](https://github.com/elanthia-online/lich-5/issues/1853)) ([54e509d](https://github.com/elanthia-online/lich-5/commit/54e509d71c92c38920b3e299abf3036f7be31a1a))
+* **all:** add a story component to the WebUI contract ([#2677](https://github.com/elanthia-online/lich-5/issues/2677)) ([6138420](https://github.com/elanthia-online/lich-5/commit/6138420c1143390d4fbcae2d3d52d82d6095dd77))
+* **all:** Create Character and Refresh Characters in the WebUI launcher ([#2691](https://github.com/elanthia-online/lich-5/issues/2691)) ([31a7fd6](https://github.com/elanthia-online/lich-5/commit/31a7fd61f6383cc4b9959869f3a751810eeb7957))
+* **all:** let a WebUI page name a text box a click returns to ([#2681](https://github.com/elanthia-online/lich-5/issues/2681)) ([ae898a6](https://github.com/elanthia-online/lich-5/commit/ae898a6d24e67cd27dddfe0ff1c6b9f7fe5255af))
+* **all:** let WebUI pages take keys through a keymap facility ([#2667](https://github.com/elanthia-online/lich-5/issues/2667)) ([2cdf9a5](https://github.com/elanthia-online/lich-5/commit/2cdf9a5d525ea7d3ca22c01551697acd064303d0))
+* **all:** serve SVG images in WebUI ([#2715](https://github.com/elanthia-online/lich-5/issues/2715)) ([691646a](https://github.com/elanthia-online/lich-5/commit/691646a55566042da2104ac5be1d4ef914aa4500))
+* **all:** share account character rules and spawn generator sessions ([#2690](https://github.com/elanthia-online/lich-5/issues/2690)) ([3c5c50b](https://github.com/elanthia-online/lich-5/commit/3c5c50b8e0b0cdbbce383343c3de5f4540359cbf))
+* **all:** suppress the browser context menu on WebUI pages ([#2676](https://github.com/elanthia-online/lich-5/issues/2676)) ([715913c](https://github.com/elanthia-online/lich-5/commit/715913ccdfaa9462d9d12acf9f5f5c564249c421))
+* **all:** time-driven composite layers (sweep, countdown, shown_from/until) for WebUI ([#2678](https://github.com/elanthia-online/lich-5/issues/2678)) ([b8629f3](https://github.com/elanthia-online/lich-5/commit/b8629f3ccfb1be1d965e6c96a593f9c0d9f17222))
+
+
+### Bug Fixes
+
+* **all:** glide the wheel and keep the place in WebUI menus and scrolling lists ([#2671](https://github.com/elanthia-online/lich-5/issues/2671)) ([9443ade](https://github.com/elanthia-online/lich-5/commit/9443ade1195cc9402bb112f355a193daa92e8e14))
+* **all:** GTK shim parity for legacy scripts ([#2424](https://github.com/elanthia-online/lich-5/issues/2424)) ([f12305d](https://github.com/elanthia-online/lich-5/commit/f12305d0c40d1cd9550794fe69492f2d082afee5))
+* **all:** keep a positioned WebUI overlay's size across renders ([#2679](https://github.com/elanthia-online/lich-5/issues/2679)) ([d626bb9](https://github.com/elanthia-online/lich-5/commit/d626bb9f92cbb27b33a0a6200245ebdb4e2f6828))
+* **all:** keep entry.yaml.bak on WebUI saves ([#2703](https://github.com/elanthia-online/lich-5/issues/2703)) ([5a03f3e](https://github.com/elanthia-online/lich-5/commit/5a03f3e4704bb20de644d924c5cea48503e87203))
+* **all:** keep launcher title bar on a display ([#2733](https://github.com/elanthia-online/lich-5/issues/2733)) ([1bfec74](https://github.com/elanthia-online/lich-5/commit/1bfec74c2e65e775179be2fc76f9356b46f406ab))
+* **all:** keep old picture until new one paints ([#2719](https://github.com/elanthia-online/lich-5/issues/2719)) ([cf2cf57](https://github.com/elanthia-online/lich-5/commit/cf2cf57806c761a49824071e29e45d55a41a7de1))
+* **all:** keep WebUI hover tips up through page redraws ([#2675](https://github.com/elanthia-online/lich-5/issues/2675)) ([870db12](https://github.com/elanthia-online/lich-5/commit/870db12b7d5da3ca1c3a804bfd5d45165dfb0d04))
+* **all:** keep WebUI wheel notches through redraws ([#2670](https://github.com/elanthia-online/lich-5/issues/2670)) ([6e51759](https://github.com/elanthia-online/lich-5/commit/6e51759f8ca07b290020614d9692b7dd63437fc2))
+* **all:** restore Accounts table sorting ([#2704](https://github.com/elanthia-online/lich-5/issues/2704)) ([3bbea97](https://github.com/elanthia-online/lich-5/commit/3bbea9786288fa84f2c383341689d37f60f0371d))
+* **all:** save WebUI launcher window position ([#2711](https://github.com/elanthia-online/lich-5/issues/2711)) ([baf181b](https://github.com/elanthia-online/lich-5/commit/baf181b4c7079e2ef8bc197f6675580ce70b489a))
+* **all:** WebUI runtime gaps for legacy scripts ([#2423](https://github.com/elanthia-online/lich-5/issues/2423)) ([c61d742](https://github.com/elanthia-online/lich-5/commit/c61d742cbe89d2d796ab9b5557fe9fb4d2427ced))
+* **all:** WebUI token-safe inspect and render log ([#2426](https://github.com/elanthia-online/lich-5/issues/2426)) ([80fb2da](https://github.com/elanthia-online/lich-5/commit/80fb2dac0de4d34bfc53ffba1ff0f625316e80ff))
+
+
+### Performance Improvements
+
+* **all:** skip repeated WebUI render checks ([#2698](https://github.com/elanthia-online/lich-5/issues/2698)) ([9fc7941](https://github.com/elanthia-online/lich-5/commit/9fc7941b246719c9628f0d362ae7794b3ad3f8cb))
+
+
+### Miscellaneous Chores
+
+* pin prerelease v5.28.0-beta.1 ([1673741](https://github.com/elanthia-online/lich-5/commit/1673741cd80c62a36b05a9de611a02e95861d6e2))
+
 ## [5.26.0](https://github.com/elanthia-online/lich-5/compare/v5.25.1...v5.26.0) (2026-12-16)
 
 
