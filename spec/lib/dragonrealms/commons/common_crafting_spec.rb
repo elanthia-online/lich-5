@@ -991,6 +991,161 @@ describe DRCC do
     end
   end
 
+  # 2026-12-22 player log: in the Crossing private forge with Shard as
+  # hometown, smith run with 'here' walked to Shard three times.
+  describe '.current_crafting_town and .crafting_town' do
+    let(:settings) { OpenStruct.new(hometown: 'Shard') }
+
+    before do
+      allow(DRCC).to receive(:get_data).with('crafting').and_return(
+        'blacksmithing' => { 'Shard' => {}, 'Crossing' => {}, 'Riverhaven' => {} },
+        'tailoring'     => { 'Crossing' => {} }
+      )
+      allow(Room).to receive(:current).and_return(OpenStruct.new(id: 1, location: nil))
+    end
+
+    after { XMLData.room_title = '' }
+
+    {
+      '[[Crossing Forging Society, A Private Forge]]' => 'Crossing',
+      '[[The Crossing, Trothfang Street]]'            => 'Crossing',
+      '[[Shard Forging Society, Supply Stand]]'       => 'Shard',
+      '[[Segoltha River, Midstream]]'                 => nil,
+      '[[Riverbank Trail, near the Crossing]]'        => nil,
+      ''                                              => nil
+    }.each do |title, town|
+      it "finds #{town.inspect} in the title #{title.inspect}" do
+        XMLData.room_title = title
+        expect(DRCC.current_crafting_town).to eq(town)
+      end
+    end
+
+    it "takes the map's location for the room before the title" do
+      allow(Room).to receive(:current).and_return(OpenStruct.new(id: 1, location: 'Shard'))
+      XMLData.room_title = '[[The Crossing, Trothfang Street]]'
+      expect(DRCC.current_crafting_town).to eq('Shard')
+    end
+
+    it 'falls to the title when the location names no crafting town' do
+      allow(Room).to receive(:current).and_return(OpenStruct.new(id: 1, location: 'Therengia'))
+      XMLData.room_title = '[[Crossing Forging Society, Supplies]]'
+      expect(DRCC.current_crafting_town).to eq('Crossing')
+    end
+
+    it 'copes with no current room' do
+      allow(Room).to receive(:current).and_return(nil)
+      XMLData.room_title = '[[Crossing Forging Society, Supplies]]'
+      expect(DRCC.current_crafting_town).to eq('Crossing')
+    end
+
+    it "only names towns the discipline's crafting data has" do
+      XMLData.room_title = '[[Shard Forging Society, Supply Stand]]'
+      expect(DRCC.current_crafting_town('tailoring')).to be_nil
+      expect(DRCC.current_crafting_town('engineering')).to be_nil
+    end
+
+    it 'is the crafting hometown without here, wherever the character is' do
+      XMLData.room_title = '[[Crossing Forging Society, A Private Forge]]'
+      expect(DRCC.crafting_town(settings)).to eq('Shard')
+      expect(DRCC.crafting_town(OpenStruct.new(hometown: 'Shard', force_crafting_town: 'Riverhaven'))).to eq('Riverhaven')
+    end
+
+    it 'is the town the character is in with here' do
+      XMLData.room_title = '[[Crossing Forging Society, A Private Forge]]'
+      expect(DRCC.crafting_town(settings, here: true)).to eq('Crossing')
+    end
+
+    it 'is the crafting hometown with here when the room names no town' do
+      XMLData.room_title = '[[Segoltha River, Midstream]]'
+      expect(DRCC.crafting_town(settings, here: true)).to eq('Shard')
+    end
+
+    # Rooms whose location and title name no town (map of 2026-12-21):
+    # the town is the one whose crafting data lists the room.
+    context 'when the room names no town but the crafting data lists it' do
+      let(:crafting) do
+        {
+          'blacksmithing' => {
+            'Crossing'       => { 'stock-room' => 8775, 'anvils' => [8909, 19_252], 'stock-number' => 5 },
+            'Leth Deriel'    => { 'stock-room' => 8775, 'anvils' => [8909, 19_252], 'stock-number' => 5 },
+            'Volcano'        => { 'stock-room' => 19_243, 'npc-rooms' => [19_252], 'anvils' => [19_252], 'private_forge' => 52_505 },
+            'Shard'          => { 'stock-room' => 4434, 'crucibles' => [16_410] },
+            "Shadow's Reach" => { 'stock-room' => 16_405, 'crucibles' => [16_410], 'private_forge' => 52_506 },
+            'Ratha'          => { 'stock-room' => 10_758, 'npc-rooms' => [10_757], 'crucibles' => [10_757] }
+          },
+          'artificing'    => { 'Shard' => { 'stock-room' => 14_773, 'idle-room' => 14_773 }, 'Crossing' => {} }
+        }
+      end
+
+      def stand_in(id, location, title)
+        room = OpenStruct.new(id: id, location: location)
+        allow(Room).to receive(:current).and_return(room)
+        XMLData.room_title = title
+        room
+      end
+
+      before { allow(DRCC).to receive(:get_data).with('crafting').and_return(crafting) }
+
+      it 'finds Ratha in its foundry, in "Qi\'Reshalia"' do
+        stand_in(10_757, "Qi'Reshalia", '[[Forging Society, Foundry]]')
+        expect(DRCC.current_crafting_town).to eq('Ratha')
+      end
+
+      it 'finds the Volcano in its private forge, which has no location' do
+        stand_in(52_505, nil, '[[Lava Forge, A Private Forge]]')
+        expect(DRCC.current_crafting_town).to eq('Volcano')
+      end
+
+      it "finds Shard for artificing in the Tower of Enchantment, in \"Ilithi\"" do
+        stand_in(14_773, 'Ilithi', '[[Tower of Enchantment, Supply Store]]')
+        expect(DRCC.current_crafting_town('artificing')).to eq('Shard')
+      end
+
+      it "takes the town whose stock room is nearest when several list the room" do
+        room = stand_in(16_410, 'Ilithi', '[[Reach Forge, Eastern Foundry]]')
+        expect(room).to receive(:find_nearest).with([4434, 16_405]).and_return(16_405)
+        expect(DRCC.current_crafting_town).to eq("Shadow's Reach")
+      end
+
+      it 'takes the Volcano over Crossing and Leth Deriel for its own forge' do
+        room = stand_in(19_252, 'Therengia', '[[Lava Forge, Forge]]')
+        expect(room).to receive(:find_nearest).with([8775, 19_243]).and_return(19_243)
+        expect(DRCC.current_crafting_town).to eq('Volcano')
+      end
+
+      it 'takes the first listing town, with no path search, when they share a stock room' do
+        crafting['blacksmithing'].delete('Volcano')
+        room = stand_in(19_252, 'Therengia', '[[Lava Forge, Forge]]')
+        expect(room).not_to receive(:find_nearest)
+        expect(DRCC.current_crafting_town).to eq('Crossing')
+      end
+
+      it 'takes the first listing town when no stock room can be reached' do
+        room = stand_in(16_410, 'Ilithi', '[[Reach Forge, Eastern Foundry]]')
+        allow(room).to receive(:find_nearest).and_return(nil)
+        expect(DRCC.current_crafting_town).to eq('Shard')
+      end
+
+      it 'does not take an order number for a room id' do
+        stand_in(5, 'Zoluren', '[[Some Road, Bend]]')
+        expect(DRCC.current_crafting_town).to be_nil
+      end
+
+      it 'is nil in a room no town lists, and with no current room' do
+        stand_in(1, 'Ilithi', '[[Reach Forge, Tunnel]]')
+        expect(DRCC.current_crafting_town).to be_nil
+        allow(Room).to receive(:current).and_return(nil)
+        expect(DRCC.current_crafting_town).to be_nil
+      end
+
+      it 'gives the town the character is in to crafting_town with here' do
+        stand_in(10_757, "Qi'Reshalia", '[[Forging Society, Foundry]]')
+        expect(DRCC.crafting_town(settings, here: true)).to eq('Ratha')
+        expect(DRCC.crafting_town(settings)).to eq('Shard')
+      end
+    end
+  end
+
   describe '.crafting_hometown' do
     it 'prefers force_crafting_town when set' do
       settings = OpenStruct.new(force_crafting_town: 'Shard', hometown: 'Crossing')
