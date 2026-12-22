@@ -34,10 +34,10 @@ function fixture(target) {
     contains(target) { return this === target || this.children.some(child => child.contains?.(target)); }
     click() { this.listeners.click?.({}); }
     getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()]; }
-    // Only the three selectors the picture-hold swap uses are matched by class or tag.
+    // Only the selectors the picture-hold swap uses are matched by class or tag.
     matchesPictureSelector(selector) {
       if (selector === 'img') return this.tagName === 'img';
-      return (selector === '.composite-image' || selector === '.webui-scroll') && this.classList.contains(selector.slice(1));
+      return ['.composite-image', '.webui-scroll', '.webui-story-host'].includes(selector) && this.classList.contains(selector.slice(1));
     }
     querySelector(selector) {
       if (selector === '.composite-image' || selector === '.webui-scroll') return this.querySelectorAll(selector)[0] || null;

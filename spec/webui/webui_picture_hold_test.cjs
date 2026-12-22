@@ -189,3 +189,46 @@ test('a render that opens a menu ends the hold it starts or joins', () => {
     assert.equal(shownMenu(pages), 'block');
   }
 });
+
+// The story component is not in this layer; an element with its host class stands in.
+function storyHost(f, page, box) {
+  const host = f.document.createElement('div');
+  host.classList.add('webui-story-host');
+  host.getBoundingClientRect = () => box;
+  page.append(host);
+  return host;
+}
+
+test('the held picture is cut open over the story, whose old space keeps its size', () => {
+  const { f, render, pages } = picture();
+  render();
+  const old = pages.children[0];
+  old.getBoundingClientRect = () => ({ left: 5, top: 7, width: 300, height: 200 });
+  const oldHost = storyHost(f, old, { left: 5, top: 27, width: 100, height: 40 });
+  f.frame();
+  render();
+  same([oldHost.style.flex, oldHost.style.width, oldHost.style.height], ['none', '100px', '40px']);
+  const next = pages.children.find(element => element !== old);
+  storyHost(f, next, { left: 5, top: 27, width: 100, height: 60 });
+  f.frame();
+  assert.equal(pages.children.length, 2, 'the picture is still held');
+  assert.ok(old.style.clipPath.endsWith('M0 20h100v60h-100Z")'), old.style.clipPath);
+});
+
+test('a later render during the hold moves the opening to its own story, or closes it', () => {
+  const { f, render, pages } = picture();
+  render();
+  const old = pages.children[0];
+  old.getBoundingClientRect = () => ({ left: 0, top: 0, width: 300, height: 200 });
+  f.frame();
+  render();
+  f.frame();
+  assert.equal(old.style.clipPath, '', 'no story, nothing cut');
+  render();
+  storyHost(f, pages.children.find(element => element !== old), { left: 10, top: 20, width: 30, height: 40 });
+  f.frame();
+  assert.ok(old.style.clipPath.endsWith('M10 20h30v40h-30Z")'), old.style.clipPath);
+  render();
+  f.frame();
+  assert.equal(old.style.clipPath, '');
+});
