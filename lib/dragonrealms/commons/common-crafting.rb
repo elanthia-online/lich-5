@@ -2334,6 +2334,53 @@ module Lich
         settings.force_crafting_town || settings.hometown
       end
 
+      # The crafting town the character is standing in: the town in
+      # +discipline+'s crafting data (base-crafting.yaml) that the current
+      # room names, by the map's location for the room, else the room
+      # title before its first comma ("[[Crossing Forging Society, A
+      # Private Forge]]" and "[[The Crossing, Trothfang Street]]" are
+      # Crossing, "[[Shard Forging Society, Supply Stand]]" is Shard). A
+      # town must be a whole word of that text, so "Crossing" is not found
+      # in a room merely "near the Crossing" after the comma. Nil when
+      # neither names one, e.g. on a trail between towns. Reads the map and
+      # XMLData only; sends no game command.
+      #
+      # @param discipline [String] the base-crafting section, e.g.
+      #   "blacksmithing", "tailoring"
+      # @return [String, nil] e.g. "Crossing"
+      def current_crafting_town(discipline = 'blacksmithing')
+        towns = (get_data('crafting')[discipline] || {}).keys
+        return nil if towns.empty?
+
+        location = Room.current&.location
+        title = XMLData.room_title.to_s.delete('[]').split(',').first
+        [location, title].compact.each do |place|
+          town = towns.find { |name| place.to_s.match?(/\b#{Regexp.escape(name)}\b/i) }
+          return town if town
+        end
+        nil
+      end
+
+      # The town a crafting script works in. Without +here+ it is the
+      # crafting hometown ({crafting_hometown}), as always. With +here+
+      # (a script's 'here' argument: work where you stand) it is the town
+      # the character is in ({current_crafting_town}), so shopping,
+      # banking and finding a station happen there, not back in the
+      # hometown; the hometown when the room names no town. A player in
+      # the Crossing private forge with Shard as hometown ran smith with
+      # 'here' and walked to Shard three times, for coin, parts and oil
+      # (2026-12-22 player log).
+      #
+      # @param settings the character settings object
+      # @param here [Boolean] whether the script works where it stands
+      # @param discipline [String] the base-crafting section
+      # @return [String] the town name
+      def crafting_town(settings, here: false, discipline: 'blacksmithing')
+        return crafting_hometown(settings) unless here
+
+        current_crafting_town(discipline) || crafting_hometown(settings)
+      end
+
       # Whether the character wants to use a private forge. Accepts the legacy
       # forge-only setting name for backward compatibility.
       #

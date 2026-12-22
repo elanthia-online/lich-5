@@ -991,6 +991,76 @@ describe DRCC do
     end
   end
 
+  # 2026-12-22 player log: in the Crossing private forge with Shard as
+  # hometown, smith run with 'here' walked to Shard three times.
+  describe '.current_crafting_town and .crafting_town' do
+    let(:settings) { OpenStruct.new(hometown: 'Shard') }
+
+    before do
+      allow(DRCC).to receive(:get_data).with('crafting').and_return(
+        'blacksmithing' => { 'Shard' => {}, 'Crossing' => {}, 'Riverhaven' => {} },
+        'tailoring'     => { 'Crossing' => {} }
+      )
+      allow(Room).to receive(:current).and_return(OpenStruct.new(id: 1, location: nil))
+    end
+
+    after { XMLData.room_title = '' }
+
+    {
+      '[[Crossing Forging Society, A Private Forge]]' => 'Crossing',
+      '[[The Crossing, Trothfang Street]]'            => 'Crossing',
+      '[[Shard Forging Society, Supply Stand]]'       => 'Shard',
+      '[[Segoltha River, Midstream]]'                 => nil,
+      '[[Riverbank Trail, near the Crossing]]'        => nil,
+      ''                                              => nil
+    }.each do |title, town|
+      it "finds #{town.inspect} in the title #{title.inspect}" do
+        XMLData.room_title = title
+        expect(DRCC.current_crafting_town).to eq(town)
+      end
+    end
+
+    it "takes the map's location for the room before the title" do
+      allow(Room).to receive(:current).and_return(OpenStruct.new(id: 1, location: 'Shard'))
+      XMLData.room_title = '[[The Crossing, Trothfang Street]]'
+      expect(DRCC.current_crafting_town).to eq('Shard')
+    end
+
+    it 'falls to the title when the location names no crafting town' do
+      allow(Room).to receive(:current).and_return(OpenStruct.new(id: 1, location: 'Therengia'))
+      XMLData.room_title = '[[Crossing Forging Society, Supplies]]'
+      expect(DRCC.current_crafting_town).to eq('Crossing')
+    end
+
+    it 'copes with no current room' do
+      allow(Room).to receive(:current).and_return(nil)
+      XMLData.room_title = '[[Crossing Forging Society, Supplies]]'
+      expect(DRCC.current_crafting_town).to eq('Crossing')
+    end
+
+    it "only names towns the discipline's crafting data has" do
+      XMLData.room_title = '[[Shard Forging Society, Supply Stand]]'
+      expect(DRCC.current_crafting_town('tailoring')).to be_nil
+      expect(DRCC.current_crafting_town('engineering')).to be_nil
+    end
+
+    it 'is the crafting hometown without here, wherever the character is' do
+      XMLData.room_title = '[[Crossing Forging Society, A Private Forge]]'
+      expect(DRCC.crafting_town(settings)).to eq('Shard')
+      expect(DRCC.crafting_town(OpenStruct.new(hometown: 'Shard', force_crafting_town: 'Riverhaven'))).to eq('Riverhaven')
+    end
+
+    it 'is the town the character is in with here' do
+      XMLData.room_title = '[[Crossing Forging Society, A Private Forge]]'
+      expect(DRCC.crafting_town(settings, here: true)).to eq('Crossing')
+    end
+
+    it 'is the crafting hometown with here when the room names no town' do
+      XMLData.room_title = '[[Segoltha River, Midstream]]'
+      expect(DRCC.crafting_town(settings, here: true)).to eq('Shard')
+    end
+  end
+
   describe '.crafting_hometown' do
     it 'prefers force_crafting_town when set' do
       settings = OpenStruct.new(force_crafting_town: 'Shard', hometown: 'Crossing')
