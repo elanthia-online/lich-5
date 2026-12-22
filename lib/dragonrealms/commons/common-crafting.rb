@@ -2341,32 +2341,69 @@ module Lich
       # Private Forge]]" and "[[The Crossing, Trothfang Street]]" are
       # Crossing, "[[Shard Forging Society, Supply Stand]]" is Shard). A
       # town must be a whole word of that text, so "Crossing" is not found
-      # in a room merely "near the Crossing" after the comma. Nil when
-      # neither names one, e.g. on a trail between towns. Reads the map and
-      # XMLData only; sends no game command.
+      # in a room merely "near the Crossing" after the comma.
+      #
+      # Many crafting halls name no town: Ratha's is "Forging Society" in
+      # "Qi'Reshalia", the Volcano's "Lava Forge" in "Therengia", Shadow's
+      # Reach's "Reach Forge" in "Ilithi", and the newer private forges
+      # have no location at all. There the town is the one whose crafting
+      # data lists the current room ({crafting_town_listing_room}).
+      #
+      # Nil when neither finds one, e.g. on a trail between towns or in an
+      # unmapped room. Reads the map, XMLData and the crafting data; sends
+      # no game command.
       #
       # @param discipline [String] the base-crafting section, e.g.
       #   "blacksmithing", "tailoring"
       # @return [String, nil] e.g. "Crossing"
       def current_crafting_town(discipline = 'blacksmithing')
-        towns = (get_data('crafting')[discipline] || {}).keys
-        return nil if towns.empty?
+        data = get_data('crafting')[discipline] || {}
+        return nil if data.empty?
 
-        location = Room.current&.location
+        room = Room.current
+        location = room&.location
         title = XMLData.room_title.to_s.delete('[]').split(',').first
         [location, title].compact.each do |place|
-          town = towns.find { |name| place.to_s.match?(/\b#{Regexp.escape(name)}\b/i) }
+          town = data.keys.find { |name| place.to_s.match?(/\b#{Regexp.escape(name)}\b/i) }
           return town if town
         end
-        nil
+        crafting_town_listing_room(data, room)
       end
+
+      # Keys of a town's crafting data whose values are room ids (stations,
+      # shops, NPC rooms). The other numbers in it are order numbers and
+      # volumes, which would match unrelated low-numbered rooms.
+      CRAFTING_ROOM_KEY = /(?:\A|[-_])(?:rooms?|forge)\z|\A(?:anvils|crucibles|grindstones)\z/
+
+      # The town whose crafting data lists +room+. A room can be listed by
+      # more than one town: the Volcano's forges are also among Crossing's
+      # anvils, and Shadow's Reach shares its crucibles with Shard. Then it
+      # is the town whose stock room is nearest to +room+ (0.4 seconds to
+      # the Volcano's, about 31 to Crossing's from room 19252).
+      #
+      # @param data [Hash] one discipline's section of the crafting data
+      # @param room [Room, nil] the current room
+      # @return [String, nil] nil when no town lists the room
+      def crafting_town_listing_room(data, room)
+        return nil unless room&.id
+
+        listed = data.select do |_town, info|
+          info.is_a?(Hash) && info.any? { |key, value| key.to_s.match?(CRAFTING_ROOM_KEY) && Array(value).include?(room.id) }
+        end
+        stock_rooms = listed.values.filter_map { |info| info['stock-room'] }.uniq
+        return listed.keys.first if stock_rooms.size < 2
+
+        nearest = room.find_nearest(stock_rooms)
+        listed.find { |_town, info| info['stock-room'] == nearest }&.first || listed.keys.first
+      end
+      private_class_method :crafting_town_listing_room
 
       # The town a crafting script works in. Without +here+ it is the
       # crafting hometown ({crafting_hometown}), as always. With +here+
       # (a script's 'here' argument: work where you stand) it is the town
       # the character is in ({current_crafting_town}), so shopping,
       # banking and finding a station happen there, not back in the
-      # hometown; the hometown when the room names no town. A player in
+      # hometown; the hometown when no town is found for the room. A player in
       # the Crossing private forge with Shard as hometown ran smith with
       # 'here' and walked to Shard three times, for coin, parts and oil
       # (2026-12-22 player log).
