@@ -64,7 +64,7 @@ jobs:
       # 1) Release Please for stable branch (creates public release, we convert to draft immediately).
       #    The release is created with the built-in token, as before, so it doesn't
       #    trigger other workflows.
-      - uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         id: rp
         with:
           skip-github-release: false
