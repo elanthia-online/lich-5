@@ -368,6 +368,11 @@ button.danger { color: white; background: var(--danger); border: 1px solid var(-
 /* Bare instrument panels own their spacing. Fixed overlay labels must retain
    their column alignment even in a window narrower than the form breakpoint. */
 #pages:has(> .webui-page-bare:only-child) { width: 100%; margin: 0; padding: 0; }
+/* A held old picture (swapBehindPicture in app.js, z-index 1000) covers the new
+   page. The focused control stays above it: its caret, text and outline are live.
+   A story shows through its own opening, and a control with an image waits. */
+:where(.webui-page:has(+ .webui-picture-held) :focus) { position: relative; }
+.webui-page:has(+ .webui-picture-held) :focus:not(.webui-story *, :has(img)) { z-index: 1001 !important; }
 
 /* Meter panels center artwork without changing the configured pixel sizes. */
 .webui-stack.align-center { align-items: center; }
