@@ -78,7 +78,7 @@ jobs:
       # run stops here when the token cannot be minted; there is no fallback.
       - name: Mint a curate token from the org GitHub App
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           # `app-id` is deprecated in create-github-app-token v3. The Client ID
           # is public (GET /apps/eo-release-bot), so it needs no secret.
@@ -108,7 +108,7 @@ jobs:
         run: sudo apt-get update -y
 
       - name: Install jq
-        uses: awalsh128/cache-apt-pkgs-action@9b0ebd2696a96af6cadc7d8863f1facc97353a82 # v2.0.4
+        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
         with:
           packages: jq
           version: 1.0
