@@ -9,9 +9,9 @@ require 'dragonrealms/commons/common'
 require 'dragonrealms/commons/common-items'
 
 # DRCI's gem pouch routines name the worn gem pouch and a worn source
-# container by id when the worn-items list (GameObj.inv) shows them, and send
-# no TIE to a pouch already known to be tied off, nor after a FILL that found
-# no gems.
+# container by id when the worn-items list (GameObj.inv) shows them (a source
+# held in a hand by its hand id first), and send no TIE to a pouch already
+# known to be tied off.
 #
 # The real XMLParser builds the real GameObj from Jazriel's 2026-12-23 stream:
 # the worn list (a soft gem pouch, a cloth lootsack, a scuffed traveler's
@@ -162,10 +162,28 @@ RSpec.describe 'DRCI gem pouch fill and tie by id' do
         expect(sent.grep(/^tie/)).to eq(["tie ##{pouch_id} "])
       end
 
-      it 'sends no TIE after a fill that found no gems' do
+      # pick asks for tying on its first fill only, so a first box with no
+      # gems must still tie an untied pouch that already holds gems; else the
+      # pouch reaches "You'd better tie it up" at 70 gems with tying off, and
+      # that means swap.
+      it 'ties an untied pouch after a fill that found no gems' do
+        game([no_gems, prompt], [tied, prompt])
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'lootsack', nil, nil, true)
+        expect(sent).to eq(["fill ##{pouch_id} with ##{lootsack_id}", "tie ##{pouch_id} "])
+      end
+
+      it 'sends no TIE after a fill that found no gems once the pouch is known tied' do
+        drci.send(:note_gem_pouch_tied, "##{pouch_id}")
         game([no_gems, prompt])
         drci.fill_gem_pouch_with_container('soft', 'pouch', 'lootsack', nil, nil, true)
         expect(sent).to eq(["fill ##{pouch_id} with ##{lootsack_id}"])
+      end
+
+      it 'fills from a box in hand by its hand id (pick)' do
+        gameobj.new_right_hand('900', 'strongbox', 'iron strongbox')
+        game([filled, prompt])
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'strongbox')
+        expect(sent).to eq(["fill ##{pouch_id} with #900"])
       end
 
       it 'ties again next time after an empty-pouch reply (nothing was tied)' do
@@ -201,6 +219,34 @@ RSpec.describe 'DRCI gem pouch fill and tie by id' do
         game(*Array.new(20) { |i| i.even? ? [needs_tie, prompt] : [already_tied, prompt] })
         drci.fill_gem_pouch_with_container('soft', 'pouch', 'lootsack', nil, nil, true, retries: 3)
         expect(sent.grep(/^fill/).size).to eq(3)
+      end
+    end
+
+    # taskmaster's sort_sack fills from 'sack' while it holds the reward sack;
+    # a sack the character also wears must not be filled from instead.
+    context 'with a sack worn and the source named "sack"' do
+      before { feed(worn_list(pouch_line, '  a <a exist="555" noun="sack">coarse burlap sack</a>', *others)) }
+
+      it 'fills from the sack in hand by its hand id, not the worn one' do
+        gameobj.new_right_hand('888', 'sack', 'woven sack')
+        game([filled, prompt])
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'sack')
+        expect(sent).to eq(["fill ##{pouch_id} with #888"])
+      end
+
+      it 'keeps the name when both hands hold a sack (the game picks, as before)' do
+        gameobj.new_right_hand('888', 'sack', 'woven sack')
+        gameobj.new_left_hand('889', 'sack', 'woven sack')
+        game([filled, prompt])
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'sack')
+        expect(sent).to eq(["fill ##{pouch_id} with my sack"])
+      end
+
+      it 'fills from the worn sack by id when no sack is in hand' do
+        gameobj.new_right_hand('900', 'strongbox', 'iron strongbox')
+        game([filled, prompt])
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'sack')
+        expect(sent).to eq(["fill ##{pouch_id} with #555"])
       end
     end
 

@@ -809,15 +809,10 @@ module Lich
       # GEM POUCH FILL PATTERNS
       #########################################
 
-      # The reply to a FILL that found no gems in the container
-      # ("There aren't any gems in the cloth lootsack."): nothing went into
-      # the pouch.
-      FILL_POUCH_NO_GEMS_PATTERN = /^There aren't any gems/.freeze
-
       FILL_POUCH_SUCCESS_PATTERNS = [
         /^You open/,
         /^You fill your/,
-        FILL_POUCH_NO_GEMS_PATTERN
+        /^There aren't any gems/
       ].freeze
 
       FILL_POUCH_NEEDS_TIE_PATTERNS = [
@@ -3273,18 +3268,31 @@ module Lich
         worn.size == 1 ? "##{held_obj_id(worn.first)}" : name
       end
 
-      # The container to FILL a gem pouch from, as "#<id>" when exactly one
-      # worn item is it ({.worn_ref}); "adj.noun" names ("traveler's.pack")
-      # are looked up as "traveler's pack". Any other name, "my ..." or
-      # "#..." comes back unchanged. Sends no game command.
+      # The container to FILL a gem pouch from. A held item comes first, as
+      # "my <name>" reaches it first in game: the one held item the name
+      # matches ({.held_id} rule) gives its "#<id>", and two held matches
+      # give the name unchanged (taskmaster fills from the reward "sack" in
+      # hand, and pick from the box in hand, even with a sack or crate
+      # worn). With nothing held matching, "#<id>" when exactly one worn item
+      # is it ({.worn_ref}). "adj.noun" names ("traveler's.pack") are looked
+      # up as "traveler's pack". Any other name, "my ..." or "#..." comes
+      # back unchanged. Sends no game command.
       #
       # @param source_container [String, nil] container name
       # @return [String, nil]
+      #
+      # @example Right hand "woven sack" 888, worn "coarse burlap sack" 555
+      #   DRCI.gem_source_ref('sack') #=> "#888"
       # @api private
       def gem_source_ref(source_container)
         return source_container unless source_container.is_a?(String)
+        return source_container if source_container.strip.match?(/\A(my |#)/i)
 
-        ref = worn_ref(source_container.tr('.', ' '))
+        name = source_container.tr('.', ' ').strip
+        held = matching_held_ids([], name)
+        return held.size == 1 ? "##{held.first}" : source_container unless held.empty?
+
+        ref = worn_ref(name)
         ref.to_s.start_with?('#') ? ref : source_container
       end
 
@@ -3443,11 +3451,11 @@ module Lich
       #
       # The worn gem pouch and a worn source container are named by id when
       # the worn list shows them ({.gem_pouch_ref}, {.gem_source_ref}), else
-      # by name as before. Handles full pouches by swapping them out for
-      # spares via {.swap_out_full_gempouch?}. Handles untied pouches by
-      # tying them when requested: after a fill that moved gems, and only a
-      # pouch not already known to be tied ({.gem_pouch_tied?}); a fill that
-      # found no gems ties nothing.
+      # by name as before; a source held in a hand comes before a worn one.
+      # Handles full pouches by swapping them out for spares via
+      # {.swap_out_full_gempouch?}. Handles untied pouches by tying them when
+      # requested, after any fill (one that found no gems too), and only a
+      # pouch not already known to be tied ({.gem_pouch_tied?}).
       #
       # @param gem_pouch_adjective [String] pouch adjective (e.g., "black")
       # @param gem_pouch_noun [String] pouch noun (e.g., "pouch")
@@ -3524,9 +3532,12 @@ module Lich
             return fill_gem_pouch_with_container(gem_pouch_adjective, gem_pouch_noun, source_container, full_pouch_container, spare_gem_pouch_container, should_tie_gem_pouches, retries: retries - 1)
           end
 
-          # Optionally tie the pouch after a fill that moved gems, unless it
-          # is already known to be tied (tying can't be undone).
-          if should_tie_gem_pouches && !result.to_s.match?(FILL_POUCH_NO_GEMS_PATTERN) && !gem_pouch_tied?(pouch)
+          # Optionally tie the pouch, unless it is already known to be tied
+          # (tying can't be undone). A fill that found no gems still ties:
+          # pick asks for tying on its first fill only, and an untied pouch
+          # that already holds gems must not be left for "You'd better tie
+          # it up" to swap with tying off.
+          if should_tie_gem_pouches && !gem_pouch_tied?(pouch)
             tie_gem_pouch?(gem_pouch_adjective, gem_pouch_noun)
           end
         ensure
