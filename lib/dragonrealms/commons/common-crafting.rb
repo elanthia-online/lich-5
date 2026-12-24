@@ -678,33 +678,59 @@ module Lich
 
       private_class_method :recipe_menu_labels, :recipe_menu_choice
 
+      # Turns +book+ to +chapter+ and reads it for the page of the recipe
+      # +match_string+ names. The book is named by its id when it is in hand
+      # ({crafting_held_ref}), so "my book" can't reach another book.
+      #
+      # @param chapter [Integer, String]
+      # @param match_string [String] the recipe name, as the book lists it
+      # @param book [String] how to name the book ("book", or the master
+      #   crafting book's name)
+      # @return [String, nil] the page number, nil when no page matched
       def find_recipe(chapter, match_string, book = 'book')
-        case DRC.bput("turn my #{book} to chapter #{chapter}", BOOK_CHAPTER_TURN_SUCCESS, BOOK_CHAPTER_DISTRACTED, BOOK_CHAPTER_ALREADY)
+        book = crafting_held_ref(book)
+        case DRC.bput("turn #{book} to chapter #{chapter}", BOOK_CHAPTER_TURN_SUCCESS, BOOK_CHAPTER_DISTRACTED, BOOK_CHAPTER_ALREADY)
         when BOOK_CHAPTER_DISTRACTED
           Lich::Messaging.msg('bold', 'DRCC: Cannot turn book, assuming engaged in combat.')
           fput('look')
           exit
         end
 
-        recipe = DRC.bput("read my #{book}", "Page \\d+:\\s(?:some|a|an)?\\s*#{match_string}").split('Page').find { |x| x =~ /#{match_string}/i }
+        recipe = DRC.bput("read #{book}", "Page \\d+:\\s(?:some|a|an)?\\s*#{match_string}").split('Page').find { |x| x =~ /#{match_string}/i }
         match = recipe&.match(/(?<page>\d+):/)
         match&.[](:page)
       end
 
+      # Turns +book+ to the recipe +match_string+ names and studies it: the
+      # discipline (a master book), the chapter, the page read off the
+      # chapter's list, then STUDY. Every command names the book by its id
+      # when it is in hand ({crafting_held_ref}); forge.lic, for one, gets
+      # the book by id and then sent `turn my book to chapter 4`, `read my
+      # book`, `turn my book to page 16` and `study my book` (2026-12-22
+      # player log). A book not in hand (a master book left in its
+      # container) is named as before.
+      #
+      # @param chapter [Integer, String]
+      # @param match_string [String] the recipe name, as the book lists it
+      # @param book [String] how to name the book ("book", or the master
+      #   crafting book's name)
+      # @param discipline [String, nil] the master book's discipline
+      # @return [String] the STUDY reply
       def find_recipe2(chapter, match_string, book = 'book', discipline = nil)
-        DRC.bput("turn my #{book} to discipline #{discipline}", BOOK_DISCIPLINE_SUCCESS) unless discipline.nil?
-        case DRC.bput("turn my #{book} to chapter #{chapter}", BOOK_CHAPTER2_SUCCESS, BOOK_CHAPTER2_ALREADY, BOOK_CHAPTER_DISTRACTED)
+        book = crafting_held_ref(book)
+        DRC.bput("turn #{book} to discipline #{discipline}", BOOK_DISCIPLINE_SUCCESS) unless discipline.nil?
+        case DRC.bput("turn #{book} to chapter #{chapter}", BOOK_CHAPTER2_SUCCESS, BOOK_CHAPTER2_ALREADY, BOOK_CHAPTER_DISTRACTED)
         when BOOK_CHAPTER_DISTRACTED
           Lich::Messaging.msg('bold', 'DRCC: Cannot turn book, assuming engaged in combat.')
           fput('look')
           exit
         end
 
-        recipe = DRC.bput("read my #{book}", "Page \\d+:\\s(?:some|a|an)?\\s*#{match_string}").split('Page').find { |x| x =~ /#{match_string}/i }
+        recipe = DRC.bput("read #{book}", "Page \\d+:\\s(?:some|a|an)?\\s*#{match_string}").split('Page').find { |x| x =~ /#{match_string}/i }
         match = recipe&.match(/(?<page>\d+):/)
         page = match&.[](:page)
-        DRC.bput("turn my #{book} to page #{page}", BOOK_PAGE_SUCCESS, BOOK_PAGE_ALREADY)
-        DRC.bput("study my #{book}", BOOK_STUDY_SUCCESS)
+        DRC.bput("turn #{book} to page #{page}", BOOK_PAGE_SUCCESS, BOOK_PAGE_ALREADY)
+        DRC.bput("study #{book}", BOOK_STUDY_SUCCESS)
       end
 
       # Puts a crafting tool or material in hand. A tool listed on the

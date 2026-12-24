@@ -1791,6 +1791,56 @@ describe DRCC do
     end
   end
 
+  # 2026-12-22 player log: forge got the book by id, then sent `turn my book
+  # to chapter 4`, `read my book`, `turn my book to page 16` and `study my
+  # book`.
+  describe 'the recipe book by id' do
+    let(:sent) { [] }
+
+    before do
+      allow(DRC).to receive(:bput) do |command, *|
+        sent << command
+        case command
+        when /to chapter/ then 'You turn your book to chapter 4'
+        when /\Aread / then 'Page 16: a metal mallet'
+        else ''
+        end
+      end
+    end
+
+    it 'turns, reads and studies the book in hand by its id in find_recipe2' do
+      allow(DRCI).to receive(:held_id).with('book').and_return('103206127')
+
+      DRCC.find_recipe2(4, 'a metal mallet')
+
+      expect(sent).to eq(['turn #103206127 to chapter 4', 'read #103206127', 'turn #103206127 to page 16', 'study #103206127'])
+    end
+
+    it 'turns the master book to its discipline by id too' do
+      allow(DRCI).to receive(:held_id).with('master forging book').and_return('7')
+
+      DRCC.find_recipe2(4, 'a metal mallet', 'master forging book', 'weaponsmithing')
+
+      expect(sent.first).to eq('turn #7 to discipline weaponsmithing')
+      expect(sent.drop(1)).to all(include('#7'))
+    end
+
+    it 'names the book "my <book>", as before, when it is not in hand' do
+      allow(DRCI).to receive(:held_id).and_return(nil)
+
+      DRCC.find_recipe2(4, 'a metal mallet', 'master forging book')
+
+      expect(sent).to eq(['turn my master forging book to chapter 4', 'read my master forging book', 'turn my master forging book to page 16', 'study my master forging book'])
+    end
+
+    it 'turns and reads the book in hand by its id in find_recipe' do
+      allow(DRCI).to receive(:held_id).with('book').and_return('103206127')
+
+      expect(DRCC.find_recipe(4, 'a metal mallet')).to eq('16')
+      expect(sent).to eq(['turn #103206127 to chapter 4', 'read #103206127'])
+    end
+  end
+
   describe '.empty_crucible?' do
     # Reference the modules the way production resolves them, so the stubs hit
     # the same objects whether or not the real commons are loaded.
