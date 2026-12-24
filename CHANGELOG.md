@@ -1,5 +1,36 @@
 # Changelog
 
+## [5.27.0](https://github.com/elanthia-online/lich-5/compare/v5.26.0...v5.27.0) (2026-12-24)
+
+
+### Features
+
+* **dr:** add DRCI.stacks_named, carried_named and count_stack to find items by full name and id ([#2688](https://github.com/elanthia-online/lich-5/issues/2688)) ([c22186f](https://github.com/elanthia-online/lich-5/commit/c22186f184d41dc2e43c95a88374ad509470318d))
+* **dr:** DRCC.crafting_town picks the town you are in for a script's 'here' ([#2738](https://github.com/elanthia-online/lich-5/issues/2738)) ([844a4df](https://github.com/elanthia-online/lich-5/commit/844a4dfcb7891e7d4e791266edb898c566182e06))
+* **dr:** gem pouch fill and tie by id, and no TIE for a pouch already tied ([#2745](https://github.com/elanthia-online/lich-5/issues/2745)) ([34cd642](https://github.com/elanthia-online/lich-5/commit/34cd642fcc6a383d6945288ff1adb8b5c310e53f))
+* **dr:** register loot ids from the full room listing ([#2680](https://github.com/elanthia-online/lich-5/issues/2680)) ([7bae916](https://github.com/elanthia-online/lich-5/commit/7bae9161269b9e9e37e126513ad27e07be433c66))
+* **gs:** add per-block parsed_at keys to Infomon ([#2687](https://github.com/elanthia-online/lich-5/issues/2687)) ([c556c57](https://github.com/elanthia-online/lich-5/commit/c556c57930d92ad184ae52164d766c62d01ae327))
+
+
+### Bug Fixes
+
+* **all:** bound the debug-log retention retries and save before caching ([#2697](https://github.com/elanthia-online/lich-5/issues/2697)) ([33266dd](https://github.com/elanthia-online/lich-5/commit/33266dd3665ccb1ba91a6bffb390470b059d7701))
+* **all:** exit when the game parser is stuck and its queue is full ([#2709](https://github.com/elanthia-online/lich-5/issues/2709)) ([2546977](https://github.com/elanthia-online/lich-5/commit/2546977c82fe918a2837febc8fdf5542334bcd07))
+* **all:** open Script.db and Script.open_file('db3') through Lich.open_sqlite_db ([#2696](https://github.com/elanthia-online/lich-5/issues/2696)) ([935f596](https://github.com/elanthia-online/lich-5/commit/935f5961cb5c5e0048f339efa2d251da52802da3))
+* **dr:** turn, read and study the recipe book by id in DRCC.find_recipe ([#2737](https://github.com/elanthia-online/lich-5/issues/2737)) ([9d4bd48](https://github.com/elanthia-online/lich-5/commit/9d4bd48a942379c4495edab458f14c0e6c667cf3))
+* **gs:** record CHE from a PROFILE whose Name: line carries a title ([#2717](https://github.com/elanthia-online/lich-5/issues/2717)) ([bae4b57](https://github.com/elanthia-online/lich-5/commit/bae4b575d0215752f343a5a53ee4c27ba64d5488))
+
+
+### Performance
+
+* **all:** skip timeleft for inactive spells in Spell#active? ([#2672](https://github.com/elanthia-online/lich-5/issues/2672)) ([9b46ebb](https://github.com/elanthia-online/lich-5/commit/9b46ebbb9945179637a8d75e8c85a6b6917f762f))
+* **gs:** gate attackerless_line? on pattern literals ([#2666](https://github.com/elanthia-online/lich-5/issues/2666)) ([d077ac7](https://github.com/elanthia-online/lich-5/commit/d077ac72c1330ec73fcad3463e077b93cc94a9b8))
+
+
+### Documentation
+
+* **all:** document YARD contracts for markup, room display and script helpers ([#2684](https://github.com/elanthia-online/lich-5/issues/2684)) ([741e2ac](https://github.com/elanthia-online/lich-5/commit/741e2ac469f91626a4dc86d2e2aacd59646d7f74))
+
 ## [5.26.0](https://github.com/elanthia-online/lich-5/compare/v5.25.1...v5.26.0) (2026-12-16)
 
 
