@@ -3202,6 +3202,10 @@ module Lich
       # GEM POUCH HANDLING ROUTINES
       #########################################
 
+      # Most worn gem pouch ids {note_gem_pouch_tied} keeps; the oldest goes first.
+      TIED_GEM_POUCH_IDS_MAX = 64
+      TIED_GEM_POUCH_LOCK = Mutex.new
+
       # Checks if a gem pouch is already attached to the belt.
       #
       # Uses INV BELT to inspect belt contents and matches against
@@ -3229,27 +3233,143 @@ module Lich
         belt_contents.any? { |line| line.match?(pouch_pattern) }
       end
 
-      # Ties a gem pouch.
+      # The worn gem pouch, as "#<id>", so FILL, TIE and REMOVE reach that
+      # pouch and no other: "my soft pouch" can mean a spare soft pouch in a
+      # hand. Reads the worn-items list ({GameObj.inv}) only; sends no game
+      # command.
+      #
+      # A worn item matches when its noun is the pouch noun and the
+      # adjective's words are words of its name, so "soft" and "pouch" match
+      # "a soft gem pouch" (the rule {.item_named?} uses for held items).
+      # When several worn items match, only those with "gem" in the name are
+      # kept. Exactly one left gives its id; none, several, or no worn list
+      # gives the name, as before.
+      #
+      # @param gem_pouch_adjective [String, nil] pouch adjective (e.g., "soft")
+      # @param gem_pouch_noun [String] pouch noun (e.g., "pouch")
+      # @param except [String, Integer, Array, nil] ids never returned (e.g.
+      #   a pouch just removed)
+      # @return [String] "#<id>", or "<adjective> <noun>"
+      #
+      # @example Worn "a soft gem pouch" 107578306
+      #   DRCI.gem_pouch_ref('soft', 'pouch') #=> "#107578306"
+      # @api private
+      def gem_pouch_ref(gem_pouch_adjective, gem_pouch_noun, except: nil)
+        name = "#{gem_pouch_adjective} #{gem_pouch_noun}"
+        skip = held_except(except)
+        worn = Array(GameObj.inv).select do |obj|
+          id = held_obj_id(obj)
+          id && !skip.include?(id) && held_obj_matches?(obj, name.strip)
+        end
+        if worn.size > 1
+          gem = worn.select { |obj| obj.name.to_s.match?(/(?<![\w'-])gem(?![\w'-])/i) }
+          worn = gem if gem.size == 1
+        end
+        worn.size == 1 ? "##{held_obj_id(worn.first)}" : name
+      end
+
+      # The container to FILL a gem pouch from. A held item comes first, as
+      # "my <name>" reaches it first in game: the one held item the name
+      # matches ({.held_id} rule) gives its "#<id>", and two held matches
+      # give the name unchanged (taskmaster fills from the reward "sack" in
+      # hand, and pick from the box in hand, even with a sack or crate
+      # worn). With nothing held matching, "#<id>" when exactly one worn item
+      # is it ({.worn_ref}). "adj.noun" names ("traveler's.pack") are looked
+      # up as "traveler's pack". Any other name, "my ..." or "#..." comes
+      # back unchanged. Sends no game command.
+      #
+      # @param source_container [String, nil] container name
+      # @return [String, nil]
+      #
+      # @example Right hand "woven sack" 888, worn "coarse burlap sack" 555
+      #   DRCI.gem_source_ref('sack') #=> "#888"
+      # @api private
+      def gem_source_ref(source_container)
+        return source_container unless source_container.is_a?(String)
+        return source_container if source_container.strip.match?(/\A(my |#)/i)
+
+        name = source_container.tr('.', ' ').strip
+        held = matching_held_ids([], name)
+        return held.size == 1 ? "##{held.first}" : source_container unless held.empty?
+
+        ref = worn_ref(name)
+        ref.to_s.start_with?('#') ? ref : source_container
+      end
+
+      # Records that the worn gem pouch with this id is tied off. Tying can't
+      # be undone, so a pouch known tied is never sent another TIE after a
+      # fill ({.fill_gem_pouch_with_container}). Only "#<id>" refs are kept:
+      # a name can mean another pouch next time.
+      #
+      # @param ref [String, nil] "#<id>" (anything else is ignored)
+      # @return [void]
+      # @api private
+      def note_gem_pouch_tied(ref)
+        id = ref.to_s[ITEM_ID_REF_PATTERN, 1]
+        return unless id
+
+        TIED_GEM_POUCH_LOCK.synchronize do
+          @tied_gem_pouch_ids ||= []
+          @tied_gem_pouch_ids.delete(id)
+          @tied_gem_pouch_ids << id
+          @tied_gem_pouch_ids.shift while @tied_gem_pouch_ids.size > TIED_GEM_POUCH_IDS_MAX
+        end
+      end
+
+      # Whether {.note_gem_pouch_tied} recorded this pouch as tied.
+      #
+      # @param ref [String, nil] "#<id>"; a name is never known tied
+      # @return [Boolean]
+      # @api private
+      def gem_pouch_tied?(ref)
+        id = ref.to_s[ITEM_ID_REF_PATTERN, 1]
+        return false unless id
+
+        TIED_GEM_POUCH_LOCK.synchronize { Array(@tied_gem_pouch_ids).include?(id) }
+      end
+
+      # Forgets every pouch {.note_gem_pouch_tied} recorded.
+      #
+      # @return [void]
+      # @api private
+      def clear_tied_gem_pouches
+        TIED_GEM_POUCH_LOCK.synchronize { @tied_gem_pouch_ids = [] }
+      end
+
+      # Ties the worn gem pouch, by id when the worn list shows it
+      # ({.gem_pouch_ref}), and remembers a tied one
+      # ({.note_gem_pouch_tied}).
       #
       # @param gem_pouch_adjective [String] pouch adjective (e.g., "black")
       # @param gem_pouch_noun [String] pouch noun (e.g., "pouch")
       # @return [Boolean] true if tied successfully or already tied
       # @api private
       def tie_gem_pouch?(gem_pouch_adjective, gem_pouch_noun)
-        tie_item?("#{gem_pouch_adjective} #{gem_pouch_noun}")
+        pouch = gem_pouch_ref(gem_pouch_adjective, gem_pouch_noun)
+        tied = tie_item?(pouch)
+        note_gem_pouch_tied(pouch) if tied
+        tied
       end
 
       # Warns only on a real failure: an empty pouch can't be tied off, and
       # stays silent as it always has.
       #
       # @deprecated Use {.tie_gem_pouch?} instead for boolean return value.
+      # @param gem_pouch_adjective [String] pouch adjective (e.g., "black")
+      # @param gem_pouch_noun [String] pouch noun (e.g., "pouch")
+      # @return [void]
       def tie_gem_pouch(gem_pouch_adjective, gem_pouch_noun)
-        if tie_item_result("#{gem_pouch_adjective} #{gem_pouch_noun}") == :failed
+        pouch = gem_pouch_ref(gem_pouch_adjective, gem_pouch_noun)
+        result = tie_item_result(pouch)
+        note_gem_pouch_tied(pouch) if %i[tied already_tied].include?(result)
+        if result == :failed
           Lich::Messaging.msg("bold", "DRCI: Failed to tie #{gem_pouch_adjective} #{gem_pouch_noun}.")
         end
       end
 
-      # Removes the current gem pouch and stows it in a container.
+      # Removes the current gem pouch and stows it in a container: by id when
+      # the worn list shows it ({.gem_pouch_ref}), so the put takes the pouch
+      # just removed and not another of the same name.
       #
       # @param gem_pouch_adjective [String] pouch adjective (e.g., "black")
       # @param gem_pouch_noun [String] pouch noun (e.g., "pouch")
@@ -3257,7 +3377,7 @@ module Lich
       # @return [Boolean] true if removed and stowed successfully
       # @api private
       def remove_and_stow_pouch?(gem_pouch_adjective, gem_pouch_noun, full_pouch_container = nil)
-        pouch = "#{gem_pouch_adjective} #{gem_pouch_noun}"
+        pouch = gem_pouch_ref(gem_pouch_adjective, gem_pouch_noun)
         unless remove_item?(pouch)
           Lich::Messaging.msg("bold", "DRCI: Unable to remove existing pouch.")
           return false
@@ -3269,6 +3389,10 @@ module Lich
       #
       # Removes and stows the current pouch, then checks the belt for
       # an existing spare before getting one from the spare container.
+      # Each pouch goes by id when the worn list or the hands show it: the
+      # belt spare (never the pouch just removed), and the spare from the
+      # container once it is in hand. The spare is got from its container by
+      # name, which has no id to go by.
       #
       # @param gem_pouch_adjective [String] pouch adjective (e.g., "black")
       # @param gem_pouch_noun [String] pouch noun (e.g., "pouch")
@@ -3282,17 +3406,20 @@ module Lich
           return false
         end
 
+        full_pouch = gem_pouch_ref(gem_pouch_adjective, gem_pouch_noun)
         unless remove_and_stow_pouch?(gem_pouch_adjective, gem_pouch_noun, full_pouch_container)
           Lich::Messaging.msg("bold", "DRCI: Remove and stow pouch routine failed.")
           return false
         end
 
         pouch = "#{gem_pouch_adjective} #{gem_pouch_noun}"
+        removed = full_pouch.start_with?('#') ? full_pouch : nil
 
         # Check if there's already another pouch on the belt before getting from spare container
         if check_belt_for_pouch?(gem_pouch_adjective, gem_pouch_noun)
           Lich::Messaging.msg("plain", "DRCI: Found existing #{pouch} on belt, using that.")
-          unless untie_item?(pouch)
+          new_pouch = gem_pouch_ref(gem_pouch_adjective, gem_pouch_noun, except: removed)
+          unless untie_item?(new_pouch)
             Lich::Messaging.msg("bold", "DRCI: Could not untie existing pouch on belt.")
             return false
           end
@@ -3301,15 +3428,19 @@ module Lich
           return false
         end
 
-        unless wear_item?(pouch)
+        held = held_id(pouch.strip, except: removed)
+        new_pouch = held ? "##{held}" : (new_pouch || pouch)
+        unless wear_item?(new_pouch)
           Lich::Messaging.msg("bold", "DRCI: Could not wear new pouch.")
           return false
         end
 
         # A fresh pouch is usually empty, and an empty pouch can't be tied off
         # yet -- that is expected, not a failure.
-        if should_tie_gem_pouches && tie_item_result(pouch) == :failed
-          Lich::Messaging.msg("bold", "DRCI: Could not tie new pouch.")
+        if should_tie_gem_pouches
+          result = tie_item_result(new_pouch)
+          note_gem_pouch_tied(new_pouch) if %i[tied already_tied].include?(result)
+          Lich::Messaging.msg("bold", "DRCI: Could not tie new pouch.") if result == :failed
           # Not a fatal error - pouch is worn, just not tied
         end
 
@@ -3318,9 +3449,13 @@ module Lich
 
       # Fills a gem pouch from a source container.
       #
+      # The worn gem pouch and a worn source container are named by id when
+      # the worn list shows them ({.gem_pouch_ref}, {.gem_source_ref}), else
+      # by name as before; a source held in a hand comes before a worn one.
       # Handles full pouches by swapping them out for spares via
-      # {.swap_out_full_gempouch?}. Handles untied pouches by tying
-      # them when requested.
+      # {.swap_out_full_gempouch?}. Handles untied pouches by tying them when
+      # requested, after any fill (one that found no gems too), and only a
+      # pouch not already known to be tied ({.gem_pouch_tied?}).
       #
       # @param gem_pouch_adjective [String] pouch adjective (e.g., "black")
       # @param gem_pouch_noun [String] pouch noun (e.g., "pouch")
@@ -3348,9 +3483,9 @@ module Lich
         full_flag = "#{FILL_POUCH_FULL_FLAG_PREFIX}-#{SecureRandom.hex(4)}"
         Flags.add(full_flag, FILL_POUCH_FULL_PATTERN)
         begin
-          pouch = "#{gem_pouch_adjective} #{gem_pouch_noun}"
+          pouch = gem_pouch_ref(gem_pouch_adjective, gem_pouch_noun)
           result = DRC.bput(
-            "fill #{item_ref(pouch)} with #{item_ref(source_container)}",
+            "fill #{item_ref(pouch)} with #{item_ref(gem_source_ref(source_container))}",
             *FILL_POUCH_SUCCESS_PATTERNS,
             FILL_POUCH_FULL_PATTERN,
             *FILL_POUCH_NEEDS_TIE_PATTERNS,
@@ -3397,12 +3532,20 @@ module Lich
             return fill_gem_pouch_with_container(gem_pouch_adjective, gem_pouch_noun, source_container, full_pouch_container, spare_gem_pouch_container, should_tie_gem_pouches, retries: retries - 1)
           end
 
-          # Optionally tie the pouch after successful fill
-          tie_gem_pouch?(gem_pouch_adjective, gem_pouch_noun) if should_tie_gem_pouches
+          # Optionally tie the pouch, unless it is already known to be tied
+          # (tying can't be undone). A fill that found no gems still ties:
+          # pick asks for tying on its first fill only, and an untied pouch
+          # that already holds gems must not be left for "You'd better tie
+          # it up" to swap with tying off.
+          if should_tie_gem_pouches && !gem_pouch_tied?(pouch)
+            tie_gem_pouch?(gem_pouch_adjective, gem_pouch_noun)
+          end
         ensure
           Flags.delete(full_flag)
         end
       end
+
+      private_class_method :gem_pouch_ref, :gem_source_ref, :note_gem_pouch_tied, :gem_pouch_tied?
     end
   end
 end
