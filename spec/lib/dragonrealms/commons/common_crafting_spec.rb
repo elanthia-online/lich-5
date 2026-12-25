@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require 'timeout'
 require_relative '../../../spec_helper'
 
 # Load production code. common-items is loaded so DRCC reaches the real DRCI
@@ -3099,6 +3100,7 @@ describe DRCC do
     let(:sent) { [] }
     # What DRCT.order_item returns; the real one runs in the context below.
     let(:order_result) { 'takes some coins from you' }
+    let(:dispose_result) { true }
 
     before(:each) do
       # Same contract as the real DRC.bput: String patterns become /pattern/i,
@@ -3116,7 +3118,12 @@ describe DRCC do
         sent << "order #{number} at #{room}"
         order_result
       end
-      allow(DRCT).to receive(:dispose) { |name| sent << "dispose #{name}" }
+      # DRCI.dispose_trash's contract: true when disposed, false when it
+      # failed, nil when the item could not be got into a hand.
+      allow(DRCT).to receive(:dispose) do |name|
+        sent << "dispose #{name}"
+        dispose_result
+      end
       allow(DRCT).to receive(:walk_to) do |room|
         sent << "walk #{room}"
         true
@@ -3251,6 +3258,19 @@ describe DRCC do
       expect(sent).to eq([get_pins, count_pins, 'dispose pins', get_pins, 'order 5 at tool-room', put_pins, 'walk 8775'])
     end
 
+    # The pins path loops the same way: the replacing GET by name finds the
+    # worn pins still in hand.
+    context 'when the dispose of worn pins fails and they are still in hand' do
+      let(:dispose_result) { false }
+
+      it 'returns false after one dispose, without a second GET or an order' do
+        replies[get_pins] = [got_pins]
+        replies[count_pins] = ['The straight iron pins has 2 uses remaining.']
+        expect(check).to be(false)
+        expect(sent).to eq([get_pins, count_pins, 'dispose pins'])
+      end
+    end
+
     it 'returns false when the GET after disposing worn pins needs a free hand' do
       replies[get_pins] = [got_pins, free_hand]
       replies[count_pins] = ['The straight iron pins has 2 uses remaining.']
@@ -3356,12 +3376,70 @@ describe DRCC do
         expect(sent).to eq([untie_brush, get_brush, count_brush, tie_brush, 'walk 8775'])
       end
 
-      it 'looks in the bag when the untie gets no reply and no new brush is in hand' do
+      # The belt never said it has none, so it may still hold the brush:
+      # buying here would tie on a duplicate, the reported bug.
+      it 'looks in the bag but does not buy when the untie gets no reply and no new brush is in hand' do
         replies[untie_brush] = ['']
         replies[get_brush] = ['What were you referring to?']
+        expect(check_brush).to be(false)
+        expect(sent).to eq([untie_brush, get_brush])
+        expect(Lich::Messaging).to have_received(:msg)
+          .with('bold', 'DRCC: No reply untying wire brush from agonite.toolstrap, and forging kit has none. Not buying more.').once
+      end
+
+      it 'keeps the brush the bag has when the untie gets no reply' do
+        replies[untie_brush] = ['']
+        replies[get_brush] = ['You get a stiff wire brush from inside your forging kit.']
+        replies[count_brush] = [plenty]
         replies[tie_brush] = [tied]
         expect(check_brush).to be(true)
-        expect(sent).to eq([untie_brush, get_brush, 'order 10 at finisher-room', tie_brush, 'walk 8775'])
+        expect(sent).to eq([untie_brush, get_brush, count_brush, tie_brush, 'walk 8775'])
+      end
+
+      it 'does not buy when the untie after disposing of a worn brush gets no reply and the bag has none' do
+        replies[untie_brush] = [untied, '']
+        replies[count_brush] = [worn]
+        replies[get_brush] = ['What were you referring to?']
+        expect(check_brush).to be(false)
+        expect(sent).to eq([untie_brush, count_brush, 'dispose wire brush', untie_brush, get_brush])
+      end
+
+      # Review of #2746: with the worn brush still in hand after a failed
+      # dispose, each replacing call unties ("You are already ..."), counts
+      # and disposes of the same brush again, without end.
+      [false, nil].each do |failed|
+        context "when the dispose returns #{failed.inspect} and the worn brush is still in hand" do
+          let(:dispose_result) { failed }
+
+          it 'returns false after one dispose instead of untying the same brush again' do
+            replies[untie_brush] = Array.new(50) { 'You are already holding that.' }
+            replies[count_brush] = Array.new(50) { worn }
+            result = Timeout.timeout(5) { check_brush }
+            expect(result).to be(false)
+            expect(sent).to eq([untie_brush, count_brush, 'dispose wire brush'])
+            expect(Lich::Messaging).to have_received(:msg)
+              .with('bold', 'DRCC: Could not dispose of worn-out wire brush; it is still in your hands. Not buying more.').once
+          end
+        end
+      end
+
+      context 'when the dispose returns false but the worn brush has left the hands' do
+        let(:dispose_result) { false }
+
+        it 'replaces it as for a dispose that worked' do
+          hand = 'stiff wire brush'
+          allow(DRC).to receive(:right_hand) { hand }
+          allow(DRCT).to receive(:dispose) do |name|
+            sent << "dispose #{name}"
+            hand = nil
+            false
+          end
+          replies[untie_brush] = [untied, untied]
+          replies[count_brush] = [worn, plenty]
+          replies[tie_brush] = [tied]
+          expect(check_brush).to be(true)
+          expect(sent).to eq([untie_brush, count_brush, 'dispose wire brush', untie_brush, count_brush, tie_brush, 'walk 8775'])
+        end
       end
 
       it 'counts a brush that arrived in hand after an untie that got no reply' do

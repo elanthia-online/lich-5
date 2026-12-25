@@ -2010,7 +2010,14 @@ module Lich
       # has none (forge.lic with a wire brush on the forging belt bought and
       # tied on a new brush every run). When wounds still hinder the untie
       # after the safe-room visit and it is not in a hand, it returns false
-      # without a GET or an order.
+      # without a GET or an order. When the untie gets no reply (or one it
+      # doesn't know) and nothing new is in hand, it still GETs from +bag+,
+      # but returns false rather than order when the bag has none.
+      #
+      # A worn-out one is replaced only once it has left the hands: when
+      # DRCT.dispose does not return true and it is still held, it returns
+      # false, so the replacing call never finds, counts and disposes of the
+      # same item again.
       #
       # The GET names +bag+ by its id when exactly one worn item matches it
       # ({DRCI.worn_ref}). After a GET, the COUNT and the dispose of a
@@ -2050,7 +2057,9 @@ module Lich
       #   consumable it lists is untied from it and tied back on
       # @param count [Integer] fewest uses to keep
       # @return [Boolean] false, without walking or ordering, when wounds
-      #   still hinder the belt untie and it is not in a hand, when the GET
+      #   still hinder the belt untie and it is not in a hand, when the belt
+      #   untie got no reply and +bag+ has none, when a worn-out one could
+      #   not be disposed of and is still in a hand, when the GET
       #   gets "You need a free hand to pick that up." or no reply, or when
       #   a "#<id>" +name+ is not found (or, worn out, its name can't be
       #   read from the hand, or the hand has no noun, after it is disposed
@@ -2095,7 +2104,13 @@ module Lich
             # goes too.
             disposed = crafting_id_ref?(held) ? held.delete_prefix('#') : got
             CRAFTING_ITEM_IDS.forget(disposed) if disposed
-            DRCT.dispose(crafting_id_ref?(held) ? held : name)
+            # A failed dispose that leaves the worn one in hand would have the
+            # replacing call find it again (a belt untie of a held item, a
+            # GET by name), count it and dispose of it again, without end.
+            if DRCT.dispose(crafting_id_ref?(held) ? held : name) != true && (crafting_id_ref?(held) ? DRCI.in_hand?(held) : DRCI.in_hands?(name))
+              Lich::Messaging.msg('bold', "DRCC: Could not dispose of worn-out #{name}; it is still in your hands. Not buying more.")
+              return false
+            end
             unless replacement
               Lich::Messaging.msg('bold', "DRCC: Disposed of worn-out #{name} but could not tell its name. Not buying more.")
               return false
@@ -2107,6 +2122,10 @@ module Lich
         when CONSUMABLE_GET_NOT_FOUND, CONSUMABLE_GET_COULD_NOT_FIND
           if crafting_id_ref?(name)
             Lich::Messaging.msg('bold', "DRCC: #{name} is not in #{bag}, and an id can't be ordered. Not buying more.")
+            return false
+          end
+          if untied == :unknown
+            Lich::Messaging.msg('bold', "DRCC: No reply untying #{name} from #{belt['name']}, and #{bag} has none. Not buying more.")
             return false
           end
           if DRCT.order_item(room, number).to_s.empty?
@@ -2139,9 +2158,12 @@ module Lich
       #   untie got no reply and an item +name+ means that was not held
       #   before is now. :stuck when wounds still hinder the untie and it is
       #   not in a hand: the belt may still hold it, so nothing is bought.
-      #   :absent when the belt has none ("Untie what?") or the untie got no
-      #   reply and nothing new is in hand; check_consumables then looks in
-      #   the bag as it does for a consumable off the belt.
+      #   :absent when the belt has none ("Untie what?"); check_consumables
+      #   then looks in the bag, and orders when the bag has none, as it does
+      #   for a consumable off the belt. :unknown when the untie got no reply
+      #   (or one the BELT_UNTIE_* patterns don't know) and nothing new is in
+      #   hand: the belt may still hold it, so check_consumables looks in the
+      #   bag but does not order.
       def untie_consumable(name, belt, before)
         result = untie_from_crafting_belt(name, crafting_belt_ref(belt))
         return :in_hand if result.match?(BELT_UNTIE_SUCCESS) || result.match?(BELT_UNTIE_ALREADY)
@@ -2149,7 +2171,9 @@ module Lich
           return DRCI.in_hands?(name) ? :in_hand : :stuck
         end
 
-        DRCI.held_id(name, except: before) ? :in_hand : :absent
+        return :absent if result.match?(BELT_UNTIE_NOT_FOUND)
+
+        DRCI.held_id(name, except: before) ? :in_hand : :unknown
       end
       private_class_method :untie_consumable
 
