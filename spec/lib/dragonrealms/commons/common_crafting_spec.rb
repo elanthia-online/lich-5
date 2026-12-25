@@ -3281,6 +3281,126 @@ describe DRCC do
       end
     end
 
+    # A consumable the crafting belt lists lives on the belt. Before the
+    # fix, the GET went to the bag only: forge.lic with 'wire.brush' on its
+    # forging_belt found no brush in the bag, bought one and
+    # stow_crafting_item tied it on, so every run added a brush to the
+    # toolstrap (user report, 2026-12). Reply lines are code-derived from
+    # the BELT_UNTIE_*, TIE_ITEM_SUCCESS_PATTERNS and COUNT_USES patterns,
+    # in the game's form for the pins lines above.
+    context 'when the crafting belt lists the consumable' do
+      let(:belt) { { 'name' => 'agonite.toolstrap', 'items' => ['muracite.tongs', 'stirring.rod', 'wire.brush'] } }
+      let(:untie_brush) { 'untie my wire brush from my agonite.toolstrap' }
+      let(:get_brush) { 'get my wire brush from my forging kit' }
+      let(:count_brush) { 'count my wire brush' }
+      let(:tie_brush) { 'tie my wire brush to my agonite.toolstrap' }
+      let(:untied) { 'You untie a stiff wire brush from your agonite toolstrap.' }
+      let(:untie_what) { 'Untie what?' }
+      let(:wounded) { 'Your wounds hinder your ability to do that.' }
+      let(:tied) { 'You tie your wire brush to your agonite toolstrap.' }
+      let(:plenty) { 'The stiff wire brush has 12 uses remaining.' }
+      let(:worn) { 'The stiff wire brush has 2 uses remaining.' }
+
+      before(:each) do
+        allow(DRC).to receive(:right_hand).and_return('stiff wire brush')
+        allow(DRC).to receive(:wait_for_script_to_complete) { |script, _args| sent << "run #{script}" }
+      end
+
+      def check_brush
+        DRCC.check_consumables('wire brush', 'finisher-room', 10, 'forging kit', [], belt, 5)
+      end
+
+      it 'unties, counts and ties back a brush with enough uses, without a GET or an order' do
+        replies[untie_brush] = [untied]
+        replies[count_brush] = [plenty]
+        replies[tie_brush] = [tied]
+        expect(check_brush).to be(true)
+        expect(sent).to eq([untie_brush, count_brush, tie_brush, 'walk 8775'])
+      end
+
+      it 'counts a brush the game says is already held ("You are already ...")' do
+        replies[untie_brush] = ['You are already holding that.']
+        replies[count_brush] = [plenty]
+        replies[tie_brush] = [tied]
+        expect(check_brush).to be(true)
+        expect(sent).to eq([untie_brush, count_brush, tie_brush, 'walk 8775'])
+      end
+
+      it 'disposes of a worn brush, then buys one and ties it on when neither the belt nor the bag has another' do
+        replies[untie_brush] = [untied, untie_what]
+        replies[count_brush] = [worn]
+        replies[get_brush] = ['What were you referring to?']
+        replies[tie_brush] = [tied]
+        expect(check_brush).to be(true)
+        expect(sent).to eq([untie_brush, count_brush, 'dispose wire brush', untie_brush, get_brush,
+                            'order 10 at finisher-room', tie_brush, 'walk 8775'])
+      end
+
+      # The cluttered toolstrap from the report: the extra brushes are used
+      # up one by one instead of another being bought.
+      it 'disposes of a worn brush and keeps the next one on the belt instead of buying' do
+        replies[untie_brush] = [untied, untied]
+        replies[count_brush] = [worn, plenty]
+        replies[tie_brush] = [tied]
+        expect(check_brush).to be(true)
+        expect(sent).to eq([untie_brush, count_brush, 'dispose wire brush', untie_brush, count_brush, tie_brush, 'walk 8775'])
+        expect(DRCT).not_to have_received(:order_item)
+      end
+
+      it 'gets one from the bag when the belt has none, and ties it on' do
+        replies[untie_brush] = [untie_what]
+        replies[get_brush] = ['You get a stiff wire brush from inside your forging kit.']
+        replies[count_brush] = [plenty]
+        replies[tie_brush] = [tied]
+        expect(check_brush).to be(true)
+        expect(sent).to eq([untie_brush, get_brush, count_brush, tie_brush, 'walk 8775'])
+      end
+
+      it 'looks in the bag when the untie gets no reply and no new brush is in hand' do
+        replies[untie_brush] = ['']
+        replies[get_brush] = ['What were you referring to?']
+        replies[tie_brush] = [tied]
+        expect(check_brush).to be(true)
+        expect(sent).to eq([untie_brush, get_brush, 'order 10 at finisher-room', tie_brush, 'walk 8775'])
+      end
+
+      it 'counts a brush that arrived in hand after an untie that got no reply' do
+        allow(DRCI).to receive(:held_id).and_call_original
+        allow(DRCI).to receive(:held_id).with('wire brush', except: []).and_return('4242')
+        replies[untie_brush] = ['']
+        replies[count_brush] = [plenty]
+        replies[tie_brush] = [tied]
+        expect(check_brush).to be(true)
+        expect(sent).to eq([untie_brush, count_brush, tie_brush, 'walk 8775'])
+      end
+
+      it 'returns false without a GET or an order when wounds still hinder the untie and no brush is in hand' do
+        allow(DRC).to receive(:right_hand).and_return(nil)
+        replies[untie_brush] = [wounded, wounded]
+        expect(check_brush).to be(false)
+        expect(sent).to eq([untie_brush, 'run safe-room', 'walk 8775', untie_brush])
+        expect(Lich::Messaging).to have_received(:msg)
+          .with('bold', 'DRCC: Wounds still hinder untying wire brush from agonite.toolstrap. Not buying more.').once
+      end
+
+      it 'counts the brush when wounds still hinder the untie but it is in hand' do
+        replies[untie_brush] = [wounded, wounded]
+        replies[count_brush] = [plenty]
+        replies[tie_brush] = [tied]
+        expect(check_brush).to be(true)
+        expect(sent).to eq([untie_brush, 'run safe-room', 'walk 8775', untie_brush, count_brush, tie_brush, 'walk 8775'])
+      end
+
+      it 'does not untie a consumable the belt does not list' do
+        belt['items'] = ['muracite.tongs']
+        replies[get_brush] = ['You get a stiff wire brush from inside your forging kit.']
+        replies[count_brush] = [plenty]
+        replies['put my wire brush in my forging kit'] = ['You put your brush in your forging kit.']
+        expect(check_brush).to be(true)
+        expect(sent).to eq([get_brush, count_brush, 'put my wire brush in my forging kit', 'walk 8775'])
+      end
+    end
+
     # The real DRCT.order_item on the stubbed bput: both ORDERs go out and
     # their replies decide what check_consumables does next.
     context 'through the real DRCT.order_item' do
