@@ -920,6 +920,78 @@ RSpec.describe Lich::DragonRealms::DRCC do
       expect(described_class.get_crafting_item('scissors', 'bucket', nil, belt)).to be(true)
       expect(sent.last).to eq('untie my scissors from #758701')
     end
+
+    # Issue #2747: check_consumables on a consumable DRCC tied on by id. The
+    # untie by id times out; the brush lands in hand just before the untie
+    # by name, which gets "Untie what?" because the belt no longer holds it.
+    # Reply lines are code-derived from the BELT_UNTIE_* and COUNT patterns;
+    # ids illustrative.
+    context 'with check_consumables on a consumable tied on by id' do
+      let(:brush) { ['110650001', 'brush', 'stiff wire brush'] }
+      let(:new_brush) { ['110650002', 'brush', 'stiff wire brush'] }
+      let(:belt) { { 'name' => "tailor's.toolbelt", 'items' => ['wire.brush'] } }
+
+      before do
+        allow(drct).to receive(:order_item) do |room, number|
+          sent << "order #{number} at #{room}"
+          hands(right: new_brush)
+          'takes some coins from you'
+        end
+        hands(right: brush)
+        game('tie #110650001 to #758701', 'You attach the brush to your toolbelt.') { hands }
+        expect(described_class.stow_crafting_item('wire brush', 'bucket', belt)).to be(true)
+        sent.clear
+      end
+
+      def check_brush
+        described_class.check_consumables('wire brush', 'finisher-room', 10, 'bucket', [], belt, 5)
+      end
+
+      it 'counts the brush that reached the hand before the untie by name got "Untie what?", and buys none' do
+        game('untie #110650001 from #758701', '')
+        game('untie my wire brush from #758701', 'Untie what?') { hands(right: brush) }
+        game('count #110650001', 'The stiff wire brush has 12 uses remaining.')
+        game('tie #110650001 to #758701', 'You attach the brush to your toolbelt.') { hands }
+
+        expect(check_brush).to be(true)
+        expect(sent).to eq(['untie #110650001 from #758701', 'untie my wire brush from #758701',
+                            'count #110650001', 'tie #110650001 to #758701', 'walk 8775'])
+      end
+
+      it 'still buys one when both unties find nothing and no brush is in hand or in the bag' do
+        game('untie #110650001 from #758701', '')
+        game('untie my wire brush from #758701', 'Untie what?')
+        game('get my wire brush from #758700', 'What were you referring to?')
+        game('tie #110650002 to #758701', 'You attach the brush to your toolbelt.') { hands }
+
+        expect(check_brush).to be(true)
+        expect(sent).to eq(['untie #110650001 from #758701', 'untie my wire brush from #758701',
+                            'get my wire brush from #758700', 'order 10 at finisher-room',
+                            'tie #110650002 to #758701', 'walk 8775'])
+      end
+
+      # The hands are read against those held before the check: a brush
+      # already held is not taken for one the untie brought.
+      it 'does not take a brush held before the check for the untied one' do
+        other_brush = ['110650003', 'brush', 'stiff wire brush']
+        hands(left: other_brush)
+        allow(drct).to receive(:order_item) do |room, number|
+          sent << "order #{number} at #{room}"
+          hands(right: new_brush, left: other_brush)
+          'takes some coins from you'
+        end
+        game('untie #110650001 from #758701', '')
+        game('untie my wire brush from #758701', 'Untie what?')
+        game('get my wire brush from #758700', 'What were you referring to?')
+        # Two brushes held: the tie names it by name ({crafting_held_ref}).
+        game('tie my wire brush to #758701', 'You attach the brush to your toolbelt.') { hands(left: other_brush) }
+
+        expect(check_brush).to be(true)
+        expect(sent).to eq(['untie #110650001 from #758701', 'untie my wire brush from #758701',
+                            'get my wire brush from #758700', 'order 10 at finisher-room',
+                            'tie my wire brush to #758701', 'walk 8775'])
+      end
+    end
   end
 
   # ADJUST names the held tongs by id. Ids and replies are from Mahtra's
