@@ -486,9 +486,11 @@ RSpec.describe Lich::DragonRealms::DRCC do
         hands(right: pins) if order_result == 'takes some coins from you'
         order_result
       end
+      # DRCI.dispose_trash's contract: true when disposed.
       allow(drct).to receive(:dispose) do |name|
         sent << "dispose #{name}"
         hands
+        true
       end
     end
 
@@ -517,9 +519,11 @@ RSpec.describe Lich::DragonRealms::DRCC do
       hands(left: old_pins)
       game('get my pins from #758689', got_pins, 'What were you referring to?') { hands(right: pins, left: old_pins) }
       game('count my pins', 'The straight iron pins has 2 uses remaining.')
+      # DRCI.dispose_trash's contract: true when disposed.
       allow(drct).to receive(:dispose) do |name|
         sent << "dispose #{name}"
         hands(left: old_pins)
+        true
       end
       allow(drct).to receive(:order_item) do |room, number|
         sent << "order #{number} at #{room}"
