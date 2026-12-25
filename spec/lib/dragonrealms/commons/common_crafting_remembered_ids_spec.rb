@@ -845,9 +845,11 @@ RSpec.describe Lich::DragonRealms::DRCC do
         hands(right: new_pins, left: half_made)
         'takes some coins from you'
       end
+      # DRCI.dispose_trash's contract: true when disposed.
       allow(drct).to receive(:dispose) do |name|
         sent << "dispose #{name}"
         hands(left: half_made)
+        true
       end
     end
 
