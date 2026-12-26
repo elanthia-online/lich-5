@@ -1790,6 +1790,69 @@ describe DRCC do
         expect { DRCC.find_recipe2(1, 'a shield') }.to raise_error(SystemExit)
       end
     end
+
+    context 'when the chapter lists the recipe' do
+      let(:sent) { [] }
+
+      before do
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          sent << command
+          case command
+          when /to chapter/ then 'You turn your book to chapter 4, entitled "Shields".'
+          when /^read/ then 'Page 18: a metal shield'
+          when /to page/ then 'You turn your book to page 18, instructions for crafting a metal shield.'
+          when /^study/ then 'Roundtime: 10 sec.'
+          end
+        end
+      end
+
+      it 'turns to the page the list gives, studies it and returns the STUDY reply' do
+        expect(DRCC.find_recipe2(4, 'a metal shield')).to eq('Roundtime: 10 sec.')
+        expect(sent).to eq(['turn my book to chapter 4', 'read my book', 'turn my book to page 18', 'study my book'])
+        expect(Lich::Messaging.messages).to be_empty
+      end
+    end
+
+    context 'when the chapter lists no such recipe' do
+      let(:sent) { [] }
+
+      def stub_read(reply)
+        allow(DRC).to receive(:bput) do |command, *_patterns|
+          sent << command
+          command.start_with?('read') ? reply : 'You turn your book to chapter 4, entitled "Shields".'
+        end
+      end
+
+      it 'returns nil without a page turn or STUDY when the read times out' do
+        stub_read('')
+
+        expect(DRCC.find_recipe2(4, 'a flying carpet')).to be_nil
+        expect(sent).to eq(['turn my book to chapter 4', 'read my book'])
+      end
+
+      it 'returns nil when the reply names a page for another recipe' do
+        stub_read('Page 3: a metal targe')
+
+        expect(DRCC.find_recipe2(4, 'a flying carpet')).to be_nil
+        expect(sent).not_to include(a_string_matching(/to page|^study/))
+      end
+
+      it 'tells the user which chapter lists no such recipe' do
+        stub_read('')
+
+        DRCC.find_recipe2(4, 'a flying carpet')
+
+        expect(Lich::Messaging.messages.map { |m| m[:message] })
+          .to eq(["DRCC: Chapter 4 of the book doesn't list 'a flying carpet'."])
+      end
+
+      it 'turns the master book to its discipline first, then stops the same way' do
+        stub_read('')
+
+        expect(DRCC.find_recipe2(4, 'a flying carpet', 'book', 'weaponsmithing')).to be_nil
+        expect(sent).to eq(['turn my book to discipline weaponsmithing', 'turn my book to chapter 4', 'read my book'])
+      end
+    end
   end
 
   # 2026-12-22 player log: forge got the book by id, then sent `turn my book
