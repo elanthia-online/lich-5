@@ -55,9 +55,11 @@ button.danger { color: white; background: var(--danger); border: 1px solid var(-
 /* Compact, explicitly themed pages provide stable meter/text presentation.
    These are bounded core styles, independent of any compatibility library. */
 /* The same tokens style pages, menus, dialogs and the app-window canvas.
-   Explicit component colors remain inline and take precedence. */
+   Explicit component colors remain inline and take precedence. During a
+   picture hold (app.js) the old page follows the new one, which sets the theme. */
 :root, .webui-page[data-theme="light"],
-:root:has(#pages > .webui-page[data-theme="light"]:only-child) {
+:root:has(#pages > .webui-page[data-theme="light"]:only-child),
+:root:has(#pages > .webui-page[data-theme="light"]:first-child + .webui-picture-held:last-child) {
   color-scheme: light; --text: #2e3436; --surface: #f6f5f4;
   --input-surface: #fff; --input-text: #000; --border: #cdc7c2; --table-text: #000;
   --disabled-text: #92908e; --header-text: #979a9b; --tab-surface: #dedcd9;
@@ -67,7 +69,8 @@ button.danger { color: white; background: var(--danger); border: 1px solid var(-
   --button-active: #d6d1cd; --button-disabled: #faf9f8;
 }
 .webui-page[data-theme="dark"],
-:root:has(#pages > .webui-page[data-theme="dark"]:only-child) {
+:root:has(#pages > .webui-page[data-theme="dark"]:only-child),
+:root:has(#pages > .webui-page[data-theme="dark"]:first-child + .webui-picture-held:last-child) {
   color-scheme: dark; --text: #eeeeec; --surface: #353535;
   --input-surface: #2d2d2d; --input-text: #fff; --border: #1b1b1b; --table-text: #eeeeec;
   --disabled-text: #929595; --header-text: #919494; --tab-surface: #2d2d2d;
@@ -365,6 +368,11 @@ button.danger { color: white; background: var(--danger); border: 1px solid var(-
 /* Bare instrument panels own their spacing. Fixed overlay labels must retain
    their column alignment even in a window narrower than the form breakpoint. */
 #pages:has(> .webui-page-bare:only-child) { width: 100%; margin: 0; padding: 0; }
+/* A held old picture (swapBehindPicture in app.js, z-index 1000) covers the new
+   page. The focused control stays above it: its caret, text and outline are live.
+   A story shows through its own opening, and a control with an image waits. */
+:where(.webui-page:has(+ .webui-picture-held) :focus) { position: relative; }
+.webui-page:has(+ .webui-picture-held) :focus:not(.webui-story *, :has(img)) { z-index: 1001 !important; }
 
 /* Meter panels center artwork without changing the configured pixel sizes. */
 .webui-stack.align-center { align-items: center; }
