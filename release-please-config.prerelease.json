@@ -13,5 +13,6 @@
         "lib/version.rb"
       ]
     }
-  }
+  },
+  "last-release-sha": "9efc99b4094c23b3c12094ac5cd1695e60c86378"
 }
