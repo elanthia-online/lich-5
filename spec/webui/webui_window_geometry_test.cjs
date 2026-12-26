@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { fixture: rendererFixture } = require('./webui_renderer_fixture.cjs');
 
 // Slice a private helper out of app.js, failing by marker name when the
 // helper layout changes rather than evaluating a wrong or empty slice.
@@ -30,7 +31,8 @@ function fixture(content = true) {
     removeEventListener: (name, callback) => { if (handlers.get(name) === callback) handlers.delete(name); },
     setInterval: callback => { intervals.add(callback); return callback; },
     clearInterval: callback => intervals.delete(callback) };
-  const context = vm.createContext({ window, emit: (page, component, event, payload) => sent.push(JSON.parse(payload.value)) });
+  const context = vm.createContext({ window, nextRequest: 0,
+    emit: (page, component, event, payload) => sent.push(JSON.parse(payload.value)) });
   vm.runInContext(helperSource(source, '  function windowGeometry(', '  function node('), context);
   const page = {};
   const component = { props: { value: JSON.stringify({ width: 196, height: 254 }) } };
@@ -71,3 +73,144 @@ test('launcher geometry retains outer-size semantics without resizing the window
   assert.deepEqual(f.resized, []);
   assert.deepEqual(f.sent.at(-1), { width: 196, height: 254, position: [20, 30] });
 });
+
+// The whole renderer with a launcher-shaped page: one hidden geometry field
+// bound to change. The poll is captured so a test decides when it fires.
+function launcher(...controls) {
+  const f = rendererFixture(null);
+  const polls = [];
+  const timers = [];
+  f.window.setTimeout = callback => { timers.push(callback); return timers.length; };
+  f.window.setInterval = callback => { polls.push(callback); return polls.length; };
+  f.receive({ type: 'hello', pages: [{ address: 'launcher' }] });
+  const cid = 'root/text_input:window-geometry';
+  const frame = generation => f.receive({ type: 'render', page: 'launcher', generation,
+    bindings: { [cid]: ['change'] }, submissions: {},
+    tree: { type: 'page', cid: 'root', props: { title: 'Launcher' }, children: [
+      { type: 'text_input', cid, props: { value: '{}', hidden: true } }, ...controls] } });
+  const reports = () => f.sent.filter(message => message.cid === cid && message.event === 'change');
+  const refuse = (report, generation, reason = 'stale_generation') => f.receive({ type: 'refusal', reason, generation,
+    page: 'launcher', cid, event: 'change', request: report.request });
+  return { f, frame, reports, refuse, poll: () => polls.at(-1)(), move: x => { f.window.screenX = x; },
+    root: () => f.elements.pages.children[0],
+    // A pointer press holds the next render; a window blur plus timers ends it.
+    hold: () => f.elements.pages.children[0].listeners.pointerdown({}),
+    release: () => { f.windowEvents.blur({ type: 'blur' }); timers.splice(0).forEach(callback => callback()); } };
+}
+
+test('a geometry report refused as stale is sent again against the shown tree', () => {
+  const l = launcher();
+  l.frame(1);
+  l.move(300);
+  l.poll();
+  assert.equal(l.reports().length, 1);
+  assert.equal(l.reports()[0].generation, 1);
+  // The server replaced the tree while the report was in flight: the new
+  // tree arrives first, then the refusal naming it.
+  l.frame(2);
+  l.refuse(l.reports()[0], 2);
+  assert.equal(l.reports().length, 2, 'the refused position is reported again at once');
+  assert.equal(l.reports()[1].generation, 2);
+  assert.deepEqual(JSON.parse(l.reports()[1].payload.value).position, [300, 0]);
+  l.poll();
+  assert.equal(l.reports().length, 2, 'an accepted report is not repeated');
+  assert.equal(l.f.elements.notifications.children.length, 0);
+});
+
+test('a stale geometry refusal that precedes its tree is reported again by the next poll', () => {
+  const l = launcher();
+  l.frame(1);
+  l.move(300);
+  l.poll();
+  l.refuse(l.reports()[0], 2);
+  assert.equal(l.reports().length, 1, 'nothing is sent against the tree already replaced');
+  l.frame(2);
+  l.poll();
+  assert.equal(l.reports().length, 2);
+  assert.equal(l.reports()[1].generation, 2);
+  assert.deepEqual(JSON.parse(l.reports()[1].payload.value).position, [300, 0]);
+});
+
+test('only a stale refusal of the latest geometry report sends it again', () => {
+  const l = launcher();
+  l.frame(1);
+  l.move(300);
+  l.poll();
+  l.frame(2);
+  l.move(400);
+  l.poll();
+  assert.equal(l.reports().length, 2);
+  // The first report was superseded by one the server took.
+  l.refuse(l.reports()[0], 2);
+  l.poll();
+  assert.equal(l.reports().length, 2, 'a superseded report is not revived');
+  // A refusal the server did evaluate is final: no report loop.
+  l.move(500);
+  l.poll();
+  l.refuse(l.reports()[2], 2, 'payload');
+  l.poll();
+  assert.equal(l.reports().length, 3, 'an evaluated refusal is not retried');
+});
+
+test('no geometry report is sent against a tree while a newer render is held', () => {
+  const l = launcher();
+  l.frame(1);
+  l.move(300);
+  l.poll();
+  assert.equal(l.reports().length, 1);
+  assert.equal(l.reports()[0].generation, 1);
+  const shown = l.root();
+  l.hold();
+  l.frame(2);
+  assert.equal(l.root(), shown, 'the newer render is held, so generation 1 is still shown');
+  l.refuse(l.reports()[0], 2);
+  for (let i = 0; i < 4; i += 1) l.poll();
+  assert.equal(l.reports().length, 1, 'polls during the hold send nothing');
+  l.release();
+  assert.notEqual(l.root(), shown, 'the held render is installed when the hold ends');
+  l.poll();
+  assert.equal(l.reports().length, 2, 'one report once the held tree is shown');
+  assert.equal(l.reports()[1].generation, 2);
+  assert.deepEqual(JSON.parse(l.reports()[1].payload.value).position, [300, 0]);
+  l.poll();
+  assert.equal(l.reports().length, 2);
+});
+
+const descendants = node => [node, ...(node.children || []).flatMap(descendants)];
+const closingHolds = {
+  'a select hold': {
+    control: { type: 'select', cid: 'choice', props: { value: 'last', options: [
+      { value: 'first', label: 'First' }, { value: 'last', label: 'Last' }] } },
+    start: l => {
+      const select = descendants(l.root()).find(node => node.tagName === 'select');
+      select.closest = selector => (selector === 'select' ? select : null);
+      l.f.documentEvents.pointerdown({ button: 0, target: select });
+    }
+  },
+  'a column drag': {
+    control: { type: 'table', cid: 'grid', props: { selection: 'single', selected: [],
+      columns: [{ key: 'name', label: 'Name', resizable: true }], rows: [{ key: 'a', cells: { name: 'A' } }] } },
+    start: l => descendants(l.root()).find(node => node.className === 'webui-column-resize')
+      .listeners.pointerdown({ button: 0, clientX: 10, pointerId: 1, preventDefault() {}, stopPropagation() {} })
+  }
+};
+
+for (const [name, { control, start }] of Object.entries(closingHolds)) {
+  test(`page hide during ${name} reports the last position against the held tree`, () => {
+    const l = launcher(control);
+    l.frame(1);
+    l.poll();
+    const shown = l.root();
+    start(l);
+    l.frame(2);
+    assert.equal(l.root(), shown, 'the newer render is held');
+    l.move(300);
+    l.poll();
+    assert.equal(l.reports().length, 1, 'the move is not reported during the hold');
+    l.f.windowEvents.pagehide({ type: 'pagehide' });
+    assert.notEqual(l.root(), shown, 'page hide installs the held tree');
+    assert.equal(l.reports().length, 2);
+    assert.equal(l.reports()[1].generation, 2);
+    assert.deepEqual(JSON.parse(l.reports()[1].payload.value).position, [300, 0]);
+  });
+}
