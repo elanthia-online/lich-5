@@ -19,7 +19,7 @@ module Lich
             },
             toggle: {
               properties: { label: property(SHORT), checked: property(BOOL, required: true, scope: :viewer),
-                            appearance: property(enum(:checkbox, :button, :menu, :switch), default: :checkbox) },
+                            appearance: property(enum(:checkbox, :button, :menu, :switch), default: 'checkbox') },
               children: :none, events: { change: event(record(value: property(BOOL, required: true))), activate: event(nil, terminal: true) }, value: BOOL,
             },
             checkbox: {
@@ -28,7 +28,7 @@ module Lich
             },
             # Independently placed members share exclusive selection within one page/viewer.
             radio_option: {
-              properties: { appearance: property(enum(:radio, :menu), default: :radio), label: property(SHORT, required: true), group: property(IDENT, required: true),
+              properties: { appearance: property(enum(:radio, :menu), default: 'radio'), label: property(SHORT, required: true), group: property(IDENT, required: true),
                             checked: property(BOOL, required: true, scope: :viewer) },
               children: :none, events: { change: event(record(value: property(BOOL, required: true))), activate: event(nil, terminal: true) }, value: BOOL,
             },
@@ -51,7 +51,7 @@ module Lich
                 has_frame: property(BOOL, default: true),
                 # GTK changed handlers and activate/focus-out handlers have different
                 # timing. Keep existing committed changes unless explicitly opted in.
-                change_mode: property(enum(:commit, :input), default: :commit),
+                change_mode: property(enum(:commit, :input), default: 'commit'),
               }, children: :none,
               events: {
                 change: event(record(value: property(string(:input_text), required: true))),
@@ -74,7 +74,7 @@ module Lich
             textarea: {
               properties: {
                 read_only: property(BOOL, default: false), cursor_visible: property(BOOL, default: true),
-                wrap: property(enum(:word, :word_char, :none), default: :word), follow: property(BOOL, default: false),
+                wrap: property(enum(:word, :word_char, :none), default: 'word'), follow: property(BOOL, default: false),
                 label: property(SHORT), value: property(string(:multiline_text), required: true, scope: :viewer),
                 rows: property(integer(min: 1, max: 64), default: 5),
                 max_length: property(integer(min: 1, max: 65_536)),

@@ -1,12 +1,23 @@
 # frozen_string_literal: true
 
 require_relative '../../spec_helper'
+require 'pp'
+require 'psych'
 require 'webui/validator'
 
 RSpec.describe Lich::WebUI::Validator do
   subject(:validator) { described_class.new }
 
   let(:context) { { owner: 'spec-owner', page_id: 'spec-page', cid: 'test:component' } }
+
+  it 'names itself by remembered id count in inspect, pp and YAML, never by remembered props' do
+    validator.validate_component!(:text, { content: 'canary-memo-91d4' }, **context)
+
+    expect(validator.inspect).to eq('#<Lich::WebUI::Validator remembered=1>')
+    [validator.inspect, PP.pp(validator, +''), Psych.dump(validator)].each do |text|
+      expect(text).not_to include('canary-memo-91d4')
+    end
+  end
 
   it 'bounds per-control alpha independently of whole-window presentation' do
     { stack: {}, button: { label: 'Action' }, text: { content: 'Item' } }.each do |type, base|
