@@ -710,12 +710,21 @@ module Lich
       # player log). A book not in hand (a master book left in its
       # container) is named as before.
       #
+      # When the chapter's list names no such recipe, it says so and stops
+      # there: no page turn and no STUDY. It used to go on with `turn <book>
+      # to page ` (no page number) and `study <book>`, each waiting out its
+      # bput timeout, so a script only found out after two blind commands.
+      #
       # @param chapter [Integer, String]
       # @param match_string [String] the recipe name, as the book lists it
       # @param book [String] how to name the book ("book", or the master
       #   crafting book's name)
       # @param discipline [String, nil] the master book's discipline
-      # @return [String] the STUDY reply
+      # @return [String, nil] the STUDY reply; nil when the chapter lists no
+      #   such recipe
+      # @example
+      #   DRCC.find_recipe2(4, 'a metal shield') #=> "Roundtime: 10 sec."
+      #   DRCC.find_recipe2(4, 'a flying carpet') #=> nil
       def find_recipe2(chapter, match_string, book = 'book', discipline = nil)
         book = crafting_held_ref(book)
         DRC.bput("turn #{book} to discipline #{discipline}", BOOK_DISCIPLINE_SUCCESS) unless discipline.nil?
@@ -729,6 +738,11 @@ module Lich
         recipe = DRC.bput("read #{book}", "Page \\d+:\\s(?:some|a|an)?\\s*#{match_string}").split('Page').find { |x| x =~ /#{match_string}/i }
         match = recipe&.match(/(?<page>\d+):/)
         page = match&.[](:page)
+        unless page
+          Lich::Messaging.msg('bold', "DRCC: Chapter #{chapter} of the book doesn't list '#{match_string}'.")
+          return nil
+        end
+
         DRC.bput("turn #{book} to page #{page}", BOOK_PAGE_SUCCESS, BOOK_PAGE_ALREADY)
         DRC.bput("study #{book}", BOOK_STUDY_SUCCESS)
       end
