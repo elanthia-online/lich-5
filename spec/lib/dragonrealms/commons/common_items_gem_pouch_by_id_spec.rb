@@ -47,6 +47,8 @@ RSpec.describe 'DRCI gem pouch fill and tie by id' do
   empty_tie = "Tie it off when it's empty?  Why?"
   needs_tie = "You'd better tie it up before putting any more gems in it."
   too_full = 'You think the soft gem pouch is too full to fit another gem into.'
+  # From a 2026-12 log: the FILL needs-tie wording, "You'll need" mid-line.
+  too_valuable = "The soft gem pouch is too valuable to leave untied.  You'll need to tie it up before putting more gems inside."
 
   def feed(*lines)
     lines.flatten.each { |l| Ox.sax_parse(parser, l, convert_special: false, symbolize: false, skip: :skip_none) }
@@ -213,6 +215,33 @@ RSpec.describe 'DRCI gem pouch fill and tie by id' do
                              "tie ##{pouch_id} ",
                              "fill ##{pouch_id} with ##{lootsack_id}"
                            ])
+      end
+
+      it 'ties and fills again after "too valuable to leave untied" (no bput timeout)' do
+        game([too_valuable, prompt], [tied, prompt], [filled, prompt])
+        started = Time.now
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'lootsack', nil, nil, true)
+        expect(Time.now - started).to be < 5
+        expect(sent).to eq([
+                             "fill ##{pouch_id} with ##{lootsack_id}",
+                             "tie ##{pouch_id} ",
+                             "fill ##{pouch_id} with ##{lootsack_id}"
+                           ])
+      end
+
+      it 'swaps the pouch after "too valuable to leave untied" when tying is off' do
+        expect(drci).to receive(:swap_out_full_gempouch?)
+          .with('soft', 'pouch', nil, 'rucksack', false).and_return(true)
+        game([too_valuable, prompt], [filled, prompt])
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'lootsack', nil, 'rucksack', false)
+        expect(sent.grep(/^fill/).size).to eq(2)
+      end
+
+      it 'is not fooled by another player quoting the line, and reads the real reply after it' do
+        quoted = %(Someone says, "#{too_valuable}")
+        game([quoted, filled, prompt])
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'lootsack', nil, nil, false)
+        expect(sent).to eq(["fill ##{pouch_id} with ##{lootsack_id}"])
       end
 
       it 'stops after the retry limit when every fill says the pouch needs tying and every tie works' do
