@@ -34,6 +34,7 @@ module Lich
         table: %i[key tooltip disabled hidden align margin width height min_height],
         dialog: %i[key width height min_height tone],
         composite: %i[key tooltip hidden align margin width height],
+        story: %i[key hidden align margin width height],
       }.freeze
 
       ATTRIBUTE_SCHEMAS = {

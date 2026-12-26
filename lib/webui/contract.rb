@@ -7,7 +7,7 @@ module Lich
   module WebUI
     # Machine-readable authority for the shared host/browser component contract.
     module Contract
-      VERSION = '2.54.0'
+      VERSION = '2.55.0'
       MAJOR_VERSION = 2
       # From this minor, a browser retries a stale-generation refusal against the
       # tree it already holds; older browsers wait for the server to resend it.
@@ -24,6 +24,7 @@ module Lich
         text markdown log progress image
         button toggle checkbox radio radio_option text_input password_input textarea number_input slider select
         table dialog composite
+        story
       ].freeze
 
       STRUCTURE_TYPES = TYPES.first(11).freeze
@@ -63,11 +64,13 @@ module Lich
       require_relative 'contract/components/structure'
       require_relative 'contract/components/display'
       require_relative 'contract/components/inputs'
+      require_relative 'contract/components/story'
 
       BASE_SCHEMAS = {
         **structure_schemas,
         **display_schemas,
         **inputs_schemas,
+        **story_schemas,
         table: { properties: {}, children: :none, events: {}, value: nil, special: :table },
         dialog: {
           properties: {

@@ -12,6 +12,7 @@ function measuredDomFixture() {
   dom.window.ResizeObserver = class {
     constructor(callback) { this.callback = callback; observers.push(this); }
     observe() {}
+    unobserve() {}
     disconnect() { this.disconnected = true; }
   };
   dom.window.HTMLElement.prototype.getBoundingClientRect = function () {

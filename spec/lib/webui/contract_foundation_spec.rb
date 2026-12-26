@@ -11,13 +11,13 @@ RSpec.describe 'WebUI contract foundation' do
   let(:contract) { Lich::WebUI::Contract }
 
   it 'publishes exactly the supported component vocabulary' do
-    expect(contract::VERSION).to eq('2.54.0')
+    expect(contract::VERSION).to eq('2.55.0')
     expect(contract::TYPES).to contain_exactly(
       :page, :group, :stack, :columns, :grid, :tabs, :expander, :split, :overlay, :scroll, :divider,
       :text, :markdown, :log, :progress, :image, :button, :toggle, :checkbox, :radio, :radio_option, :text_input,
-      :password_input, :textarea, :number_input, :slider, :select, :table, :dialog, :composite
+      :password_input, :textarea, :number_input, :slider, :select, :table, :dialog, :composite, :story
     )
-    expect(contract.schemas.size).to eq(30)
+    expect(contract.schemas.size).to eq(31)
   end
 
   it 'bounds literal tooltips on tabs and scroll, including empty clearing values' do
