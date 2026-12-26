@@ -1,5 +1,13 @@
 # Changelog
 
+## [5.27.1](https://github.com/elanthia-online/lich-5/compare/v5.27.0...v5.27.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **dr:** check_consumables counts a consumable that reached the hand before the belt untie retry got "Untie what?" ([#2748](https://github.com/elanthia-online/lich-5/issues/2748)) ([9efc99b](https://github.com/elanthia-online/lich-5/commit/9efc99b4094c23b3c12094ac5cd1695e60c86378))
+* **dr:** DRCC.check_consumables unties a consumable the crafting belt lists instead of buying another ([#2746](https://github.com/elanthia-online/lich-5/issues/2746)) ([cc63af6](https://github.com/elanthia-online/lich-5/commit/cc63af6b7a8a35c8a8219a23a2f469702be9178b))
+
 ## [5.27.0](https://github.com/elanthia-online/lich-5/compare/v5.26.0...v5.27.0) (2026-12-24)
 
 
