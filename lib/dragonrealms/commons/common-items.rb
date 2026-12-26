@@ -815,9 +815,21 @@ module Lich
         /^There aren't any gems/
       ].freeze
 
+      # The game's tie-it-up reply comes after another sentence on the same
+      # line. FILL gets:
+      #   The soft gem pouch is too valuable to leave untied.  You'll need to
+      #     tie it up before putting more gems inside.
+      # and STOW of a gem gets:
+      #   You've already got a wealth of gems in there!  You'd better tie it
+      #     up before putting more gems inside.
+      # `^[^"]*?` allows that lead-in but no quote before the phrase, so
+      # speech ("Someone says, \"...") can't fake it; trade.lic's STOW uses
+      # the same form. bput returns the text from the line start to the end
+      # of the match, which the `case` in fill_gem_pouch_with_container
+      # matches again.
       FILL_POUCH_NEEDS_TIE_PATTERNS = [
-        /^You'd better tie it up before putting/,
-        /^You'll need to tie it up before/
+        /^[^"]*?You'd better tie it up before putting/,
+        /^[^"]*?You'll need to tie it up before/
       ].freeze
 
       FILL_POUCH_FULL_PATTERN = /is too full to fit/.freeze
