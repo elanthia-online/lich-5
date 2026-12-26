@@ -299,6 +299,19 @@ RSpec.describe Lich::WebUI::BrowserLauncher do
                           ])
   end
 
+  it 'keeps a self-placing page running only when a saved position may need correcting' do
+    switch = '--disable-backgrounding-occluded-windows'
+    command = lambda do |position, **options|
+      described_class.command_for('http://127.0.0.1/', platform: 'mingw', browser_path: 'C:/chrome.exe', environment: {},
+                                  geometry: { width: 960, height: 720, position: position }, **options)
+    end
+
+    expect(command.call([5000, 4000], self_placing: true).last(3))
+      .to eq(['--window-position=5000,4000', switch, '--app=http://127.0.0.1/'])
+    expect(command.call(nil, self_placing: true)).not_to include(switch)
+    expect(command.call([5000, 4000])).not_to include(switch)
+  end
+
   it 'passes a default size when no prior position exists' do
     expect(described_class.geometry_arguments(width: 840, height: 680, position: nil))
       .to eq(['--window-size=840,680'])
