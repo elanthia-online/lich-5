@@ -876,6 +876,19 @@ RSpec.describe '#handle_detachable_client with SET_FRONTEND_CAPS' do
     expect(dispatched).to eq('["<c>look\\n"]')
     expect(declared).to eq('nil')
   end
+
+  # A web page's cross-origin request to the loopback detachable port arrives as
+  # an HTTP message; the handler closes the connection on the request line so
+  # neither it nor the body (which could carry ;e, arbitrary Ruby) is dispatched.
+  it 'drops a connection that opens with an HTTP request line, dispatching nothing' do
+    dispatched, = run_handler(["POST / HTTP/1.1\n", "Host: 127.0.0.1:8000\n", ";e system('id')\n"])
+    expect(dispatched).to eq('[]')
+  end
+
+  it 'still serves a frontend whose first line is a bare command' do
+    dispatched, = run_handler(["look\n"])
+    expect(dispatched).to eq('["<c>look\\n"]')
+  end
 end
 
 # A detachable client such as Saga or Profanity reports its own process ID with

@@ -2137,6 +2137,10 @@ $speech_highlight_end = ''
 
 require File.join(LIB_DIR, 'common', 'room_block.rb')
 require File.join(LIB_DIR, 'common', 'markup.rb')
+# Used by handle_detachable_client below to drop a browser connection that opens
+# with an HTTP request line. Required here (not only from main.rb) so the handler
+# resolves it wherever global_defs is loaded.
+require File.join(LIB_DIR, 'main', 'detachable_client_http_guard.rb')
 
 # Frontend markup translation lives in Lich::Common::Markup. These six names
 # stay global because scripts in the wild call them unqualified.
@@ -2332,7 +2336,21 @@ def handle_detachable_client(client)
   # the client declares script_list (https://github.com/elanthia-online/lich-5/wiki/Front-End-Script-List-Feed).
   Lich::Common::ScriptListFeed.client_ready(client)
 
+  first_client_string = true
   while (client_string = client.gets)
+    # A real frontend opens with SET_FRONTEND_*, a command, or nothing; only a web
+    # browser leads with an HTTP request line. Drop such a connection before any
+    # dispatch: its request line and body would otherwise run as commands (;e is
+    # arbitrary Ruby). Defense-in-depth behind the loopback bind; see
+    # Lich::Main::DetachableClientHttpGuard.
+    if first_client_string
+      first_client_string = false
+      if Lich::Main::DetachableClientHttpGuard.http_request_line?(client_string)
+        Lich.log "warning: detachable client sent an HTTP request line; closing (likely a web page, not a frontend): #{client_string.to_s.chomp.inspect}"
+        break
+      end
+    end
+
     # match, not match?: match? never sets the capture, which read back as PID 0.
     if (pid_match = client_string.match(/^SET_FRONTEND_PID\s+(\d+)\s*$/))
       # Recorded even when this client is not the primary one, so the PID can
