@@ -143,7 +143,7 @@ module Lich
         @browser_open = browser_open || lambda do |url|
           handle = Object.new
           Lich::WebUI::BrowserLauncher.open(
-            url, geometry: @window_geometry, browser_path: launch_browser_path,
+            url, geometry: @window_geometry, self_placing: true, browser_path: launch_browser_path,
                  on_start: ->(pid) { browser_started(handle, pid) },
                  on_exit: -> { browser_exited(handle) },
                  on_failure: ->(message) { @mutex.synchronize { @browser_failure = message } }
