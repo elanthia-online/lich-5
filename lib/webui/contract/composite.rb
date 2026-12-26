@@ -4,6 +4,25 @@ module Lich
   module WebUI
     module Contract
       TINT = union(record(tone: property(enum(*TONES), required: true)), RGBA).freeze
+      # Times a layer changes by itself in the browser, in Unix milliseconds of
+      # the clock the browser and Lich share, so it moves every frame without a
+      # render. From 2000 to 2100: the lower bound refuses Time.now.to_i, which
+      # is seconds and would be read as January 1970.
+      EPOCH_MS = integer(min: 946_684_800_000, max: 4_102_444_800_000)
+      # The layer is drawn only from shown_from and/or until shown_until.
+      CLOCK_FIELDS = { shown_from: property(EPOCH_MS), shown_until: property(EPOCH_MS) }.freeze
+      # An image revealed as a sector from twelve o'clock: whole at start,
+      # shrinking back to twelve o'clock until gone at end (a countdown ring).
+      SWEEP_LAYER = record(
+        start: property(EPOCH_MS, required: true), end: property(EPOCH_MS, required: true),
+        clockwise: property(BOOL, default: true)
+      ).freeze
+      # A label showing the time left until end, rounded up: whole seconds
+      # ("75"), or with format compact the largest unit ("45s", "2m",
+      # "3h"). The label's own text from end on.
+      COUNTDOWN_LAYER = record(
+        end: property(EPOCH_MS, required: true), format: property(enum(:seconds, :compact), default: 'seconds')
+      ).freeze
       POINT_FIELDS = {
         x: property(GEOMETRY, required: true), y: property(GEOMETRY, required: true),
       }.freeze
@@ -30,13 +49,14 @@ module Lich
           y: property(integer(min: -65_536, max: 65_536), required: true),
           opacity: property(number(min: 0.0, max: 1.0), default: 1.0),
           tint: property(TINT), mask: property(string(:body_text)),
+          sweep: property(SWEEP_LAYER), **CLOCK_FIELDS,
         }),
         record({
           kind: property(enum(:bar), required: true), **POINT_FIELDS,
           w: property(GEOMETRY, required: true), h: property(GEOMETRY, required: true),
           value: property(number(min: 0.0, max: 1.0), required: true),
           tone: property(union(enum(*TONES), RGBA), default: 'neutral'),
-          orientation: property(enum(:horizontal, :vertical), default: 'horizontal'),
+          orientation: property(enum(:horizontal, :vertical), default: 'horizontal'), **CLOCK_FIELDS,
         }),
         record({
           kind: property(enum(:label), required: true), **POINT_FIELDS,
@@ -44,7 +64,7 @@ module Lich
           text: property(SHORT, required: true), emphasis: property(enum(*EMPHASES), default: 'normal'),
           tone: property(enum(*TONES), default: 'neutral'),
           align: property(enum(:start, :center, :end), default: 'start'),
-          **TEXT_STYLE_PROPERTIES,
+          **TEXT_STYLE_PROPERTIES, countdown: property(COUNTDOWN_LAYER), **CLOCK_FIELDS,
         }),
         record(
           kind: property(enum(:region), required: true), key: property(IDENT, required: true),
