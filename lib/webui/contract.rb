@@ -7,7 +7,7 @@ module Lich
   module WebUI
     # Machine-readable authority for the shared host/browser component contract.
     module Contract
-      VERSION = '2.54.0'
+      VERSION = '2.55.0'
       MAJOR_VERSION = 2
       # From this minor, a browser retries a stale-generation refusal against the
       # tree it already holds; older browsers wait for the server to resend it.
