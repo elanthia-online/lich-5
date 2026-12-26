@@ -30,6 +30,9 @@ module Lich
         table dialog composite
       ].freeze
 
+      # Components focus_home may name: the ones a player types into.
+      FOCUS_HOME_TYPES = %i[text_input textarea].freeze
+
       attr_reader :bindings, :submissions, :facilities
 
       # Sets the page palette from render-time state (for example a launcher
@@ -227,6 +230,7 @@ module Lich
         validate_submissions!
         validate_accelerators!
         validate_focus!
+        validate_focus_home!
         selected_groups = @cids.values.select { |draft| draft.type == :radio_option && draft.props[:checked] }.group_by { |draft| draft.props[:group] }
         if selected_groups.any? { |_group, members| members.length > 1 }
           raise SchemaViolationError.new('radio group has multiple selected options', owner: owner_label, page_id: @page_id, field: :checked)
@@ -327,6 +331,19 @@ module Lich
         raise SchemaViolationError.new(
           'focus target is unknown or non-focusable',
           owner: owner_label, page_id: @page_id, cid: target, field: :focus
+        )
+      end
+
+      def validate_focus_home!
+        home = @facilities[:focus_home]
+        return unless home
+
+        component = @cids[home]
+        return if component && FOCUS_HOME_TYPES.include?(component.type)
+
+        raise SchemaViolationError.new(
+          'focus home is unknown or not a text box',
+          owner: owner_label, page_id: @page_id, cid: home, field: :focus_home
         )
       end
 
