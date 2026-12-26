@@ -1861,6 +1861,39 @@ RSpec.describe Lich::DragonRealms::DRCI do
         expect(patterns.any? { |p| "You'd better tie it up before putting".match?(p) }).to be true
         expect(patterns.any? { |p| "You'll need to tie it up before".match?(p) }).to be true
       end
+
+      # Game lines from 2026-12 logs; each is one line.
+      it 'matches the "too valuable to leave untied" line, where "You\'ll need" is mid-line' do
+        patterns = described_class::FILL_POUCH_NEEDS_TIE_PATTERNS
+        line = "The soft gem pouch is too valuable to leave untied.  You'll need to tie it up before putting more gems inside."
+        expect(patterns.any? { |p| line.match?(p) }).to be true
+      end
+
+      it 'matches the "wealth of gems" line (the game sends it to STOW; FILL takes it too)' do
+        patterns = described_class::FILL_POUCH_NEEDS_TIE_PATTERNS
+        line = "You've already got a wealth of gems in there!  You'd better tie it up before putting more gems inside."
+        expect(patterns.any? { |p| line.match?(p) }).to be true
+      end
+
+      it 'matches the text bput returns for the "too valuable" line (the case statement re-matches it)' do
+        patterns = described_class::FILL_POUCH_NEEDS_TIE_PATTERNS
+        line = "The black gem pouch is too valuable to leave untied.  You'll need to tie it up before putting more gems inside."
+        returned = patterns.lazy.map { |p| line.match(p) }.find(&:itself).to_a.first
+        expect(returned).to start_with('The black gem pouch is too valuable')
+        expect(patterns.any? { |p| returned.match?(p) }).to be true
+      end
+
+      it 'does not match the words quoted in speech' do
+        patterns = described_class::FILL_POUCH_NEEDS_TIE_PATTERNS
+        [
+          %(Someone says, "You'll need to tie it up before putting more gems inside."),
+          %(Someone says, "The pouch is too valuable to leave untied.  You'll need to tie it up before."),
+          %(You say, "You'd better tie it up before putting more gems inside."),
+          %(The guard says, "The pouch is too valuable to leave untied.  You'll need to tie it up before putting more gems inside.")
+        ].each do |line|
+          expect(patterns.none? { |p| line.match?(p) }).to be(true), line
+        end
+      end
     end
 
     describe 'FILL_POUCH_FULL_PATTERN' do
