@@ -2154,16 +2154,20 @@ module Lich
       #   untie can be told from an item that was already in hand
       # @return [Symbol] :in_hand when it was untied ("You remove", "You
       #   untie"), the game says it is already held ("You are already"), or
-      #   wounds still hinder the untie but it is in a hand anyway, or the
-      #   untie got no reply and an item +name+ means that was not held
-      #   before is now. :stuck when wounds still hinder the untie and it is
-      #   not in a hand: the belt may still hold it, so nothing is bought.
-      #   :absent when the belt has none ("Untie what?"); check_consumables
-      #   then looks in the bag, and orders when the bag has none, as it does
-      #   for a consumable off the belt. :unknown when the untie got no reply
-      #   (or one the BELT_UNTIE_* patterns don't know) and nothing new is in
-      #   hand: the belt may still hold it, so check_consumables looks in the
-      #   bag but does not order.
+      #   wounds still hinder the untie but it is in a hand anyway, or, for
+      #   any other reply ("Untie what?" included) or none, an item +name+
+      #   means that was not held before is now: an untie by id that timed
+      #   out can bring it into hand just before the untie by name, which
+      #   then finds nothing on the belt. Such an item is counted as the
+      #   untied one even if it reached the hand some other way during the
+      #   untie. :stuck when wounds still hinder the untie and it is not in a
+      #   hand: the belt may still hold it, so nothing is bought. :absent
+      #   when the belt has none ("Untie what?") and nothing new is in hand;
+      #   check_consumables then looks in the bag, and orders when the bag
+      #   has none, as it does for a consumable off the belt. :unknown when
+      #   the untie got no reply (or one the BELT_UNTIE_* patterns don't
+      #   know) and nothing new is in hand: the belt may still hold it, so
+      #   check_consumables looks in the bag but does not order.
       def untie_consumable(name, belt, before)
         result = untie_from_crafting_belt(name, crafting_belt_ref(belt))
         return :in_hand if result.match?(BELT_UNTIE_SUCCESS) || result.match?(BELT_UNTIE_ALREADY)
@@ -2171,9 +2175,12 @@ module Lich
           return DRCI.in_hands?(name) ? :in_hand : :stuck
         end
 
-        return :absent if result.match?(BELT_UNTIE_NOT_FOUND)
+        # The hands before the reply: an untie by id that timed out can land
+        # the consumable in hand just before the untie by name, which then
+        # gets "Untie what?" for the belt it has just left (issue #2747).
+        return :in_hand if DRCI.held_id(name, except: before)
 
-        DRCI.held_id(name, except: before) ? :in_hand : :unknown
+        result.match?(BELT_UNTIE_NOT_FOUND) ? :absent : :unknown
       end
       private_class_method :untie_consumable
 
