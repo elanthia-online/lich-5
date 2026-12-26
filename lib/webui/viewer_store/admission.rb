@@ -67,8 +67,8 @@ module Lich
 
       private
 
-      # A browser retries a stale toggle or plain button press against the newer
-      # tree, on the control the user acted on wherever it now is (app.js
+      # A browser retries a stale toggle, plain button press or wheel movement
+      # against the newer tree, on the control the user acted on wherever it now is (app.js
       # replayRenderIntents, locateControl). Doing that here instead keeps the user's order: a
       # retry sent after the refusal could land behind the user's next action,
       # so a checkbox change followed by Close ran the Close first and lost the
@@ -99,6 +99,12 @@ module Lich
         # A control relabelled since (a keyed Start that became Stop) is not the
         # button the user pressed.
         return unless shown.sign_by_cid[cid] == sent.sign_by_cid[message[:cid]]
+
+        # Wheel movement is relative, so over the same part it is the same
+        # intent in the newer tree. Refused, a fast wheel over a page that
+        # redraws several times a second lost the notches sent while a render
+        # was on its way.
+        return cid if message[:event].to_s == 'scroll'
 
         case [component.type, message[:event].to_s]
         when [:checkbox, 'change'], [:toggle, 'change'] then cid
