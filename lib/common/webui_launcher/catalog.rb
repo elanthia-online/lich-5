@@ -182,22 +182,80 @@ module Lich
 
         # The returned carrier is the first plaintext representation produced by
         # this boundary and never enters launcher state or a page tree.
+        # @param entry_key [String] saved configuration identity
+        # @param master_password [String, nil] unlocked master password; nil reads the keychain
+        # @return [WebUI::SensitiveValue] one-shot carrier holding the account password
+        # @raise [KeyError] when the entry no longer exists
+        # @raise [MasterPasswordRequired] when enhanced encryption has no unlocked master password
         def credential(entry_key, master_password: nil)
           @mutex.synchronize do
             metadata = entries_without_lock.find { |entry| entry[:key] == entry_key }
             raise KeyError, 'saved entry no longer exists' unless metadata
 
             raw, mode = raw_credential(metadata)
-            if mode == :enhanced && master_password.nil?
-              master_password = @master_password_manager.retrieve_master_password
-              raise MasterPasswordRequired, 'master password is required' if master_password.to_s.empty?
+            decrypted_credential(raw, mode, metadata[:user_id], master_password)
+          end
+        end
+
+        # Decrypts one saved account's password, for actions on the account rather
+        # than on one of its characters (an account with no characters has no entry
+        # key). Reads the accounts-based catalog only, as the CLI's --login NEW does.
+        # @param account [String] saved account name
+        # @param master_password [String, nil] unlocked master password; nil reads the keychain
+        # @return [WebUI::SensitiveValue] one-shot carrier holding the account password
+        # @raise [KeyError] when the account, or its saved password, is absent
+        # @raise [LegacyConversionRequired] while entry.dat still needs migration
+        # @raise [MasterPasswordRequired] when enhanced encryption has no unlocked master password
+        def account_credential(account, master_password: nil)
+          @mutex.synchronize do
+            data = writable_yaml_data
+            name = account.to_s.upcase
+            account_data = data['accounts'][name]
+            raise KeyError, 'saved account no longer exists' unless account_data
+
+            raw = account_data['password'].to_s
+            raise KeyError, 'saved account has no password' if raw.empty?
+
+            decrypted_credential(raw, data['encryption_mode'].to_sym, name, master_password)
+          end
+        end
+
+        # Applies a server character refresh to one account in a single write:
+        # appends the new characters and removes the pruned ones. The changes are
+        # worked out inside the catalog lock from a copy of what is stored now, so
+        # an edit made while the server was being asked is never overwritten.
+        # Writes nothing when there is nothing to change.
+        # @param account [String] saved account name
+        # @yieldparam stored [Array<Hash>] copy of the account's stored characters (string keys)
+        # @yieldreturn [Authentication::AccountCharacters::Changes] characters to add and prune
+        # @return [Hash] :changes (the block's result) and :removed, the
+        #   [char_name, game_code] pairs that matched at least one stored record
+        # @raise [KeyError] when the account no longer exists
+        # @raise [LegacyConversionRequired] while entry.dat still needs migration
+        # @raise [RuntimeError] when the write fails
+        def refresh_account_characters(account)
+          @mutex.synchronize do
+            data = writable_yaml_data
+            account_data = data['accounts'][account.to_s.upcase]
+            raise KeyError, 'saved account no longer exists' unless account_data
+
+            characters = account_data['characters'] ||= []
+            changes = yield(Marshal.load(Marshal.dump(characters)))
+            changes.new_characters.each { |character| characters << stored_character_fields(character) }
+            wanted = changes.unlisted.map { |char_name, game_code| [normalize_character_name(char_name), game_code] }
+            removed = []
+            characters.reject! do |candidate|
+              key = [normalize_character_name(candidate['char_name']), candidate['game_code']]
+              next false unless wanted.include?(key)
+
+              removed << changes.unlisted[wanted.index(key)]
+              true
             end
-            plaintext = @entry_store.decrypt_password(
-              raw, mode: mode, account_name: metadata[:user_id], master_password: master_password
-            )
-            Lich::WebUI::SensitiveValue.server(plaintext)
-          ensure
-            plaintext&.replace("\0" * plaintext.bytesize)&.clear if plaintext.is_a?(String) && !plaintext.frozen?
+            if changes.new_characters.any? || removed.any?
+              normalize_favorite_order(data) if removed.any?
+              raise 'character refresh save failed' unless write_yaml(data)
+            end
+            { changes: changes, removed: removed.uniq }
           end
         end
 
@@ -538,6 +596,26 @@ module Lich
 
         def raw_credential(metadata)
           [metadata.fetch(:password).to_s, metadata.fetch(:encryption_mode).to_sym]
+        end
+
+        # Decrypts a stored password into a one-shot carrier, scrubbing the plaintext.
+        # Call with the catalog lock held.
+        # @param raw [String] stored (possibly encrypted) password
+        # @param mode [Symbol] :plaintext, :standard or :enhanced
+        # @param account [String] account name the password belongs to
+        # @param master_password [String, nil] unlocked master password; nil reads the keychain
+        # @return [WebUI::SensitiveValue] carrier holding the plaintext
+        # @raise [MasterPasswordRequired] when enhanced encryption has no unlocked master password
+        # @api private
+        def decrypted_credential(raw, mode, account, master_password)
+          if mode == :enhanced && master_password.nil?
+            master_password = @master_password_manager.retrieve_master_password
+            raise MasterPasswordRequired, 'master password is required' if master_password.to_s.empty?
+          end
+          plaintext = @entry_store.decrypt_password(raw, mode: mode, account_name: account, master_password: master_password)
+          Lich::WebUI::SensitiveValue.server(plaintext)
+        ensure
+          scrub!(plaintext)
         end
 
         # Refuses partial YAML creation while legacy migration is required.
