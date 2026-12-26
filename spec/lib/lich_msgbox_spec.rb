@@ -61,3 +61,38 @@ RSpec.describe 'Lich.msgbox GTK responses' do
     expect(stdout.lines.map(&:strip)).to eq(['destroyed', ':ok'])
   end
 end
+
+# Ruby on Windows starts with a Win32 module of its own (Win32::DllDirectory)
+# and lib/init.rb adds Lich's message box to it later, after its lich.sav check.
+RSpec.describe "Lich.msgbox when only Ruby's own Win32 module is defined" do
+  let(:lich_rb) { File.expand_path('../../lib/lich.rb', __dir__) }
+  let(:ruby_win32) { 'module Win32; module DllDirectory; end; end' }
+
+  def run_child(script)
+    Open3.capture3(RbConfig.ruby, '-e', script, lich_rb)
+  end
+
+  it 'does not raise and returns nil with no toolkit loaded' do
+    stdout, stderr, status = run_child(<<~RUBY)
+      #{ruby_win32}
+      LICH_VERSION = 'test'
+      require ARGV[0]
+      puts "result=\#{Lich.msgbox(message: 'Startup failed', icon: :error).inspect}"
+    RUBY
+
+    expect(status.success?).to be(true), stderr
+    expect(stdout.lines.map(&:strip)).to include('result=nil')
+  end
+
+  it 'says the native message box is not ready, and is ready once MB_OK is defined' do
+    stdout, stderr, status = run_child(<<~RUBY)
+      #{ruby_win32}
+      LICH_VERSION = 'test'
+      require ARGV[0]
+      puts [Lich.win32_msgbox?, (Win32.const_set(:MB_OK, 0); Lich.win32_msgbox?)].inspect
+    RUBY
+
+    expect(status.success?).to be(true), stderr
+    expect(stdout.strip).to eq('[false, true]')
+  end
+end

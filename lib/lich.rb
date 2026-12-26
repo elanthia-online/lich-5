@@ -249,9 +249,27 @@ module Lich
     end
   end
 
+  # Whether Lich's native Windows message box is ready to use. Ruby on Windows
+  # defines a Win32 module of its own before any Lich code loads (RubyInstaller's
+  # Win32::DllDirectory), so the module being defined does not mean lib/init.rb
+  # has added the MB_* constants and MessageBox to it yet. The Lich 4.4 lich.sav
+  # check at the top of lib/init.rb calls Lich.msgbox before that point.
+  # @return [Boolean] true once Win32::MB_OK is defined
+  # @example
+  #   Lich.win32_msgbox? # => false on Linux and macOS, and on Windows before lib/init.rb defines Win32::MB_OK
+  def Lich.win32_msgbox?
+    defined?(Win32::MB_OK) ? true : false
+  end
+
+  # Uses the native Windows message box once lib/init.rb has defined it (see
+  # Lich.win32_msgbox?), then GTK when it is loaded, then a terminal. Before
+  # lib/init.rb has defined the message box, Windows takes the same GTK or
+  # terminal path as other hosts.
+  # @param args [Hash, String] message, optional title, buttons, and icon
+  # @return [Symbol, nil] the button chosen, or nil when no dialog was shown or it was closed without choosing a button
   def Lich.msgbox(args)
     args = { message: args.to_s } unless args.is_a?(Hash)
-    if defined?(Win32)
+    if Lich.win32_msgbox?
       if args[:buttons] == :ok_cancel
         buttons = Win32::MB_OKCANCEL
       elsif args[:buttons] == :yes_no
