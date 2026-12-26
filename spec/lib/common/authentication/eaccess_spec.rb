@@ -60,28 +60,6 @@ RSpec.describe Lich::Common::Authentication::EAccess do
     end
   end
 
-  describe '.pem_exist?' do
-    context 'when pem file exists' do
-      before do
-        allow(File).to receive(:exist?).with(described_class.pem).and_return(true)
-      end
-
-      it 'returns true' do
-        expect(described_class.pem_exist?).to be true
-      end
-    end
-
-    context 'when pem file does not exist' do
-      before do
-        allow(File).to receive(:exist?).with(described_class.pem).and_return(false)
-      end
-
-      it 'returns false' do
-        expect(described_class.pem_exist?).to be false
-      end
-    end
-  end
-
   describe 'CONNECT_TIMEOUT' do
     it 'is 5 seconds' do
       expect(described_class::CONNECT_TIMEOUT).to eq(5)
@@ -151,22 +129,12 @@ RSpec.describe Lich::Common::Authentication::EAccess do
     # asserting the timeout kwarg was passed and the error propagates
     # normally (no cleartext fallback, no swallowing).
     it 'bounds the TCP connect with CONNECT_TIMEOUT instead of an unbounded TCPSocket.open' do
-      allow(described_class).to receive(:pem_exist?).and_return(true)
+      allow(described_class).to receive(:write_pem)
       expect(Socket).to receive(:tcp)
         .with('eaccess.play.net', 7910, connect_timeout: described_class::CONNECT_TIMEOUT)
         .and_raise(Errno::ETIMEDOUT)
 
       expect { described_class.socket }.to raise_error(Errno::ETIMEDOUT)
-    end
-  end
-
-  describe '.download_pem' do
-    it 'bounds the TCP connect with CONNECT_TIMEOUT instead of an unbounded TCPSocket.new' do
-      expect(Socket).to receive(:tcp)
-        .with('eaccess.play.net', 7910, connect_timeout: described_class::CONNECT_TIMEOUT)
-        .and_raise(Errno::ETIMEDOUT)
-
-      expect { described_class.download_pem }.to raise_error(Errno::ETIMEDOUT)
     end
   end
 
@@ -314,7 +282,6 @@ RSpec.describe Lich::Common::Authentication::EAccess do
 
     before do
       allow(described_class).to receive(:socket).and_return(conn)
-      allow(described_class).to receive(:verify_pem)
       allow(conn).to receive(:puts)
       allow(conn).to receive(:close)
       allow(conn).to receive(:closed?).and_return(false)
@@ -448,7 +415,6 @@ RSpec.describe Lich::Common::Authentication::EAccess do
 
     before do
       allow(described_class).to receive(:socket).and_return(conn)
-      allow(described_class).to receive(:verify_pem)
       allow(conn).to receive(:puts)
       allow(conn).to receive(:close)
       allow(conn).to receive(:closed?).and_return(false)
