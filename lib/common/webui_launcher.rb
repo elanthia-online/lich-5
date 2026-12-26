@@ -460,6 +460,8 @@ module Lich
 
       require_relative 'webui_launcher/workflows/accounts'
 
+      require_relative 'webui_launcher/workflows/account_characters'
+
       require_relative 'webui_launcher/workflows/encryption'
 
       # Queues a catalog reload and page refresh on the launcher executor.
@@ -713,7 +715,7 @@ module Lich
       # @api private
       # @param operation [Operation] launch token still owned by the worker
       # @param launch [Array] prepared frontend launch data
-      # @param origin [Symbol] :manual or :saved_entry
+      # @param origin [Symbol] :manual, :saved_entry or :generator
       # @return [Boolean] whether launch was admitted
       def terminal_launch(operation, launch, origin)
         accepted = commit(operation) do
@@ -1075,9 +1077,13 @@ module Lich
       # @api private
       def launch_context(entry)
         values = entry.to_h
-        { char_name: values[:char_name], game_code: values[:game_code], frontend: values[:frontend],
-          custom_launch: values[:custom_launch], custom_launch_dir: values[:custom_launch_dir],
-          data_dir: @data_dir, force_path_flags: true }
+        context = { char_name: values[:char_name], game_code: values[:game_code], frontend: values[:frontend],
+                    custom_launch: values[:custom_launch], custom_launch_dir: values[:custom_launch_dir],
+                    data_dir: @data_dir, force_path_flags: true }
+        # A generator child has no character to log in as; SessionLauncher spawns
+        # it as --login NEW --account=ACCOUNT.
+        context.merge!(generator: true, user_id: values[:user_id]) if values[:generator]
+        context
       end
 
       # Chooses the browser for the launcher window. A path given to the constructor
