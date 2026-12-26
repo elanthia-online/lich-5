@@ -19,25 +19,28 @@ module Lich
     # address a non-HTTP local peer, which the unauthenticated-loopback design
     # already accepts (see +--bind-address+ / +--headless+ guidance in help_text).
     #
-    # The match is deliberately narrow so it never rejects legitimate frontend
-    # input. It requires the full HTTP/1.x request-line grammar -- an all-uppercase
-    # method, a single non-space request-target, then +HTTP/<digit>+. Game commands
-    # and the meta-commands frontends send (+<c>...+, +_flag+, +_menu+,
-    # +SET_FRONTEND_*+) never take that exact shape, because none carries a
-    # " HTTP/<digit>" tail in the request-target position; a +GET+/+PUT+ game verb
-    # ("GET sword", "PUT gem in sack") has no such tail. Only the first line of a
-    # connection is tested, so even a contrived false positive could at most drop a
-    # single just-opened connection, which the frontend reconnects.
+    # The match is deliberately narrow so it does not reject legitimate frontend
+    # input. It requires a whole line to be the full HTTP/1.x request-line grammar
+    # (end-anchored): an all-uppercase method, a single non-space request-target,
+    # then +HTTP/<digit>+ and nothing after but the line end. The meta-commands
+    # frontends send (+<c>...+, +_flag+, +_menu+, +SET_FRONTEND_*+) do not take that
+    # shape, and a +GET+/+PUT+ game verb ("GET sword", "PUT gem in sack") has no
+    # +HTTP/<digit>+ tail. The one residual collision is a line that happens to be
+    # exactly +METHOD TARGET HTTP/<digit>+ -- e.g. a shouted "SAY HI HTTP/2"; the
+    # end anchor already excludes any trailing text ("SAY HI HTTP/2 rocks"). Because
+    # only the first line of a connection is tested, even that collision could at
+    # most drop a single just-opened connection, which the frontend reconnects.
     #
-    # @since 5.28.0
+    # @since 5.27.1
     module DetachableClientHttpGuard
       module_function
 
-      # The RFC 7230 request-line shape: method SP request-target SP HTTP-version.
-      # Anchored at the start of the line; any trailing CR/LF and the version minor
-      # are ignored. GET/POST/HEAD cover fetch, form, and WebSocket-upgrade first
-      # lines; the open method class also covers OPTIONS preflights and the rest.
-      HTTP_REQUEST_LINE = %r{\A[A-Z]{3,} \S+ HTTP/\d}
+      # The RFC 7230 request-line shape: method SP request-target SP HTTP-version,
+      # anchored at both ends (a trailing CR/LF and the version minor are allowed).
+      # GET/POST/HEAD cover fetch, form, and WebSocket-upgrade first lines; the open
+      # method class also covers OPTIONS preflights and the rest. End-anchoring keeps
+      # a game line that merely contains "HTTP/..." mid-sentence from matching.
+      HTTP_REQUEST_LINE = %r{\A[A-Z]{3,} \S+ HTTP/\d(?:\.\d)?\r?\n?\z}
 
       # Whether a line read from a detachable-client socket is an HTTP request line.
       #

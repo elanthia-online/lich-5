@@ -59,6 +59,8 @@ RSpec.describe Lich::Main::DetachableClientHttpGuard do
         'say check out HTTP/2 it is neat',
         'SAY CHECK OUT HTTP/2',            # method + multiple tokens, not a request line
         'GET A HTTP',                      # no HTTP/<digit> tail
+        'WHISPER BOB HTTP/1.1 rocks',      # trailing text after the version (end-anchored out)
+        "SAY HI HTTP/2 rocks\r\n",         # trailing text after the version (end-anchored out)
         'whisper bob GET / HTTP/1.1'       # does not start with a method
       ].each do |line|
         it "accepts #{line.inspect}" do

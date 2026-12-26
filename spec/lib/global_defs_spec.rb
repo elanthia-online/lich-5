@@ -876,18 +876,77 @@ RSpec.describe '#handle_detachable_client with SET_FRONTEND_CAPS' do
     expect(dispatched).to eq('["<c>look\\n"]')
     expect(declared).to eq('nil')
   end
+end
 
-  # A web page's cross-origin request to the loopback detachable port arrives as
-  # an HTTP message; the handler closes the connection on the request line so
-  # neither it nor the body (which could carry ;e, arbitrary Ruby) is dispatched.
-  it 'drops a connection that opens with an HTTP request line, dispatching nothing' do
+# A web page the user is viewing can make a cross-origin request to the loopback
+# detachable port; it arrives as an HTTP message. The handler closes the
+# connection on the request line, so neither it nor the body (which could carry
+# ;e, arbitrary Ruby) is dispatched -- but only the first line is inspected, so a
+# frontend that later sends an HTTP-shaped line is unaffected. The real handler
+# runs in a subprocess, as above; dispatched lines and Lich.log warnings are
+# recorded.
+RSpec.describe '#handle_detachable_client with an HTTP request line' do
+  def run_handler(lines)
+    root = File.expand_path('../..', __dir__)
+    source = <<~RUBY
+      require './spec/spec_helper'
+      require 'common/detachable_client_registry'
+      require 'common/class_exts/synchronizedsocket'
+      require 'common/client_capabilities'
+      require './lib/global_defs'
+      require 'common/shutdown_log'
+
+      ARGV.replace(%w[--without-frontend --detachable-client=8000])
+      Frontend.define_singleton_method(:client) { 'genie' }
+      Frontend.define_singleton_method(:has_capability?) { |*| false }
+      Lich::Common::ScriptListFeed.define_singleton_method(:client_ready) { |_c| nil }
+      Object.send(:define_method, :detachable_client_send_init) { |_client| nil }
+      Object.send(:define_method, :detachable_client_send_player_id) { |_client| nil }
+      $dispatched = []
+      Object.send(:define_method, :dispatch_client_input) { |line| $dispatched << line }
+      $logs = []
+      Lich.define_singleton_method(:log) { |message| $logs << message }
+      module Lich
+        module Main
+          module UserExitDispatch
+            def self.dispatch_detachable_client(*) = false
+          end
+        end
+      end
+      $cmd_prefix = '<c>'
+
+      raw = Object.new
+      lines = #{lines.inspect}
+      raw.define_singleton_method(:gets) { lines.shift }
+      raw.define_singleton_method(:closed?) { false }
+      raw.define_singleton_method(:close) { nil }
+      client = Lich::Common::SynchronizedSocket.new(raw, role: :detachable)
+      before = Thread.list
+      handle_detachable_client(client)
+      (Thread.list - before).each { |thread| thread.join(5) }
+      puts "DISPATCHED=\#{$dispatched.inspect}"
+      puts "LOGS=\#{$logs.inspect}"
+    RUBY
+    stdout, stderr, status = Open3.capture3(RbConfig.ruby, "-I#{File.join(root, 'lib')}", '-e', source, :chdir => root)
+    expect(stderr.lines.reject { |line| line.include?('Bundler::StubSpecification') }.join).to be_empty
+    expect(status).to be_success
+    [stdout[/^DISPATCHED=(.*)$/, 1], stdout[/^LOGS=(.*)$/, 1]]
+  end
+
+  it 'closes on the request line without dispatching it or the body' do
     dispatched, = run_handler(["POST / HTTP/1.1\n", "Host: 127.0.0.1:8000\n", ";e system('id')\n"])
     expect(dispatched).to eq('[]')
   end
 
-  it 'still serves a frontend whose first line is a bare command' do
-    dispatched, = run_handler(["look\n"])
-    expect(dispatched).to eq('["<c>look\\n"]')
+  it 'logs a fixed reason and never the request contents' do
+    _dispatched, logs = run_handler(["GET /SECRETMARKER123 HTTP/1.1\n", ";e 1\n"])
+    expect(logs).to include('HTTP request line')
+    expect(logs).not_to include('SECRETMARKER123')
+  end
+
+  it 'inspects only the first line, so a later HTTP-shaped line is still dispatched' do
+    dispatched, = run_handler(["look\n", "GET / HTTP/1.1\n", "north\n"])
+    expect(dispatched).to eq('["<c>look\\n", "<c>GET / HTTP/1.1\\n", "<c>north\\n"]')
   end
 end
 

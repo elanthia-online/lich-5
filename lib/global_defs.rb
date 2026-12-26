@@ -2346,7 +2346,11 @@ def handle_detachable_client(client)
     if first_client_string
       first_client_string = false
       if Lich::Main::DetachableClientHttpGuard.http_request_line?(client_string)
-        Lich.log "warning: detachable client sent an HTTP request line; closing (likely a web page, not a frontend): #{client_string.to_s.chomp.inspect}"
+        # A fixed reason only: the request line is attacker-controlled (a page
+        # chooses its length and content) and Lich.log has no size cap, so logging
+        # it would hand a reconnecting page a log-growth lever. Mirrors the WebUI
+        # refusal logger, which records the reason and never the request contents.
+        Lich.log 'warning: detachable client sent an HTTP request line; closing the connection (a web page, not a frontend)'
         break
       end
     end
