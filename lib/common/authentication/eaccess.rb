@@ -262,10 +262,11 @@ module Lich
           ssl_context.cert_store = cert_store
           ssl_context.verify_mode = OpenSSL::SSL::VERIFY_PEER
           ssl_context.verify_callback = lambda do |preverify_ok, store_context|
+            # Recorded at any depth: a chain with an untrusted CA fails before depth 0.
+            presented ||= store_context.chain&.first
             next preverify_ok unless store_context.error_depth.zero?
 
-            presented = store_context.current_cert
-            preverify_ok && trusted.any? { |certificate| certificate.to_der == presented.to_der }
+            preverify_ok && trusted.any? { |certificate| certificate.to_der == store_context.current_cert.to_der }
           end
           ssl_socket = OpenSSL::SSL::SSLSocket.new(socket, ssl_context)
           ssl_socket.sync_close = true

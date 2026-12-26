@@ -39,10 +39,11 @@ RSpec.describe Lich::Common::Authentication::EAccess, 'certificate pinning' do
   end
 
   # Serves one connection and records what the client sent after the handshake.
-  def with_server(certificate, key)
+  def with_server(certificate, key, chain: [])
     context = OpenSSL::SSL::SSLContext.new
     context.cert = certificate
     context.key = key
+    context.extra_chain_cert = chain
     tcp = TCPServer.new('127.0.0.1', 0)
     received = Queue.new
     thread = Thread.new do
@@ -61,8 +62,8 @@ RSpec.describe Lich::Common::Authentication::EAccess, 'certificate pinning' do
     thread&.join(5)
   end
 
-  def connect(certificate, key)
-    with_server(certificate, key) do |port, received|
+  def connect(certificate, key, chain: [])
+    with_server(certificate, key, chain: chain) do |port, received|
       ssl = described_class.socket('127.0.0.1', port)
       ssl.puts 'K'
       ssl.close
@@ -151,9 +152,25 @@ RSpec.describe Lich::Common::Authentication::EAccess, 'certificate pinning' do
       expect(logged).to contain_exactly(include("stage 'tls_handshake:main' failed", 'intercepting', override_path))
     end
 
+    # Verification stops at the untrusted CA, before it reaches the leaf.
+    it "names the server's own certificate when it also sends its CA" do
+      ca_key = OpenSSL::PKey::RSA.new(2048)
+      ca = make_certificate(key: ca_key, name: '/O=Other CA')
+      leaf = make_certificate(key: other_key, issuer: ca, issuer_key: ca_key)
+      expect { connect(leaf, other_key, chain: [ca]) }
+        .to raise_error(described_class::CertificateError, /Presented: #{described_class.fingerprint(leaf)}/)
+    end
+
     it 'does not trust a certificate left in simu.pem' do
       File.write(pem_path, other.to_pem)
       expect { connect(other, other_key) }.to raise_error(described_class::CertificateError)
+    end
+
+    it 'does not trust a wrong simu.pem that cannot be replaced' do
+      File.write(pem_path, other.to_pem)
+      allow(File).to receive(:write).with(pem_path, anything).and_raise(Errno::EACCES)
+      expect { connect(other, other_key) }.to raise_error(described_class::CertificateError)
+      expect(File.read(pem_path)).to eq(other.to_pem)
     end
 
     it 'connects despite a wrong certificate left in simu.pem' do
