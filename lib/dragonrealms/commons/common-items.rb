@@ -326,6 +326,15 @@ module Lich
         TIE_ITEM_ALREADY_TIED_PATTERN
       ].freeze
 
+      # Success replies to a bare TIE (no container), which ties a container
+      # off: {TIE_ITEM_SUCCESS_PATTERNS} without "You attach", which answers
+      # only TIE ... TO ... ("You attach <item> to a strap on your <belt>.").
+      # WEAR answers "You attach a soft gem pouch to your belt." too, and a
+      # WEAR that returned early (its bput matched a combat line such as "You
+      # manage to remain upright!") leaves that reply for the TIE sent next.
+      # Read as the TIE's success, it marked an empty, untied pouch as tied.
+      TIE_OFF_SUCCESS_PATTERNS = (TIE_ITEM_SUCCESS_PATTERNS - [/^You attach/]).freeze
+
       # The game's reply when asked to tie off an empty container: nothing is
       # tied (see {.tie_item_result}).
       TIE_ITEM_EMPTY_PATTERN = /Tie it off when it's empty\?/.freeze
@@ -2516,6 +2525,10 @@ module Lich
 
       # Ties an item and reports what happened.
       #
+      # With no container, "You attach ..." is not a success
+      # ({TIE_OFF_SUCCESS_PATTERNS}): it is a late WEAR reply, so the TIE goes
+      # on reading for its own.
+      #
       # @param item [String] item noun to tie
       # @param container [String, nil] container to tie to, or nil for default
       # @return [Symbol] +:tied+, +:already_tied+, +:empty+ (an empty container
@@ -2527,10 +2540,11 @@ module Lich
       # @see .tie_item?
       def tie_item_result(item, container = nil)
         place = container ? "to #{item_ref(container)}" : nil
-        case DRC.bput("tie #{item_ref(item)} #{place}", TIE_ITEM_SUCCESS_PATTERNS, TIE_ITEM_EMPTY_PATTERN, TIE_ITEM_FAILURE_PATTERNS)
+        success = container ? TIE_ITEM_SUCCESS_PATTERNS : TIE_OFF_SUCCESS_PATTERNS
+        case DRC.bput("tie #{item_ref(item)} #{place}", success, TIE_ITEM_EMPTY_PATTERN, TIE_ITEM_FAILURE_PATTERNS)
         when TIE_ITEM_ALREADY_TIED_PATTERN
           :already_tied
-        when *TIE_ITEM_SUCCESS_PATTERNS
+        when *success
           :tied
         when TIE_ITEM_EMPTY_PATTERN
           :empty

@@ -431,6 +431,30 @@ RSpec.describe 'DRCI gem pouch fill and tie by id' do
     end
   end
 
+  # A WEAR that returned early (its bput matched "You manage to remain
+  # upright!") left "You attach a soft gem pouch to your belt." for the TIE
+  # after it. Read as the TIE's success, the empty pouch was remembered as
+  # tied, so no later fill tied it (2026-12 log).
+  describe 'a WEAR reply left over for the TIE of a new pouch' do
+    wear_reply = 'You attach a soft gem pouch to your belt.'
+
+    it 'does not remember the pouch tied, so the next fill with tying on ties it' do
+      feed(worn_list(pouch_line, *others))
+      game([wear_reply, empty_tie, prompt], [filled, prompt], [tied, prompt])
+      Timeout.timeout(5) do
+        expect(drci.tie_gem_pouch?('soft', 'pouch')).to be false
+        expect(drci.send(:gem_pouch_tied?, "##{pouch_id}")).to be false
+        drci.fill_gem_pouch_with_container('soft', 'pouch', 'lootsack', nil, nil, true)
+      end
+      expect(sent).to eq([
+                           "tie ##{pouch_id} ",
+                           "fill ##{pouch_id} with ##{lootsack_id}",
+                           "tie ##{pouch_id} "
+                         ])
+      expect(drci.send(:gem_pouch_tied?, "##{pouch_id}")).to be true
+    end
+  end
+
   describe 'the tied-pouch memory' do
     it 'keeps at most TIED_GEM_POUCH_IDS_MAX ids, dropping the oldest' do
       max = drci::TIED_GEM_POUCH_IDS_MAX
