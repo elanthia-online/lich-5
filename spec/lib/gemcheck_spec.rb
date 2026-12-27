@@ -930,6 +930,34 @@ RSpec.describe Lich::GemCheck do
       expect(described_class.missing_gems).to eq(['ox'])
     end
 
+    # Bundler 4.1 dependencies answer plugin?; the doubles above do not, as in
+    # Bundler 4.0.
+    context 'when Bundler lists Gemfile plugins as dependencies' do
+      let(:listed) do
+        { 'rubygems-requirements-system' => true, 'ox' => false }.map do |name, plugin|
+          double(name, name: name, requirement: Gem::Requirement.default, groups: [:default], plugin?: plugin)
+        end
+      end
+
+      before do
+        allow(definition).to receive(:current_dependencies).and_return(listed)
+        allow(Gem::Specification).to receive(:find_all_by_name).and_return([])
+      end
+
+      it 'reports a missing gem but never a plugin' do
+        expect(described_class.missing_gems([:default])).to eq(['ox'])
+      end
+
+      it 'starts without a repair prompt when only a plugin is not installed' do
+        allow(definition).to receive(:current_dependencies).and_return(listed.first(1))
+        allow(described_class).to receive_messages(bypass_requested?: false, configure_gemfile!: nil, self_healing_supported?: false)
+        expect(described_class).not_to receive(:recover_with_bundler_consent!)
+        expect(described_class).not_to receive(:alert)
+
+        expect(described_class.verify!(:default)).to be_nil
+      end
+    end
+
     it 'sorts and uniqs the result' do
       dup_missing = double('dep', name: 'ox', requirement: Gem::Requirement.default, groups: [:default])
       other_missing = double('dep', name: 'atk', requirement: Gem::Requirement.default, groups: [:default])
