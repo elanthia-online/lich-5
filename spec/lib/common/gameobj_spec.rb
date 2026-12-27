@@ -866,10 +866,13 @@ RSpec.describe Lich::Common::GameObj do
       described_class.class_variable_set(:@@data_loaded, false)
       obj = described_class.new('900', 'rapier', 'a rapier')
 
+      allow(described_class).to receive(:load_data).and_call_original
+
       expect { obj.type }.not_to raise_error # first call: load_data fails, data -> nil
       expect(obj.type).to be_nil # later call: nil data, reload guard holds
       expect { obj.sellable }.not_to raise_error
       expect(obj.sellable).to be_nil
+      expect(described_class).to have_received(:load_data).once # a failed load is not retried
     end
 
     it 'reload delegates to load_data with filename' do
