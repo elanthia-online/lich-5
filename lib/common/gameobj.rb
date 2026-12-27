@@ -1448,10 +1448,8 @@ module Lich
       #   its official patterns and adding any the entry supplies. The new name
       #   must not already be in use.
       #
-      # Entries apply in file order, and +<type>+ and +<sellable>+ are independent.
-      # An unknown action, a missing category or an invalid rename is reported and
-      # skipped. An entry without a +name+ is ignored. An invalid regular expression
-      # stops the custom load, leaving earlier entries in effect.
+      # +<type>+ and +<sellable>+ entries are independent, and each kind applies in
+      # file order.
       #
       # Scripts look categories up by name, so removing or renaming one affects
       # every script that uses the official name.
