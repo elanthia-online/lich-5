@@ -2596,11 +2596,13 @@ module Lich
       # so it ends even if lines keep coming and the clock stands still.
       WEAR_CONFIRM_MAX_LINES = 500
 
-      # {WEAR_ITEM_SUCCESS_PATTERNS}, each extended to the end of the line, so
-      # the text bput returns is the rest of the reply and can be checked for
-      # the item's noun ({.wear_reply_names?}). Each still matches its
-      # original pattern at the same place, so the result is read as before.
-      WEAR_REPLY_LINE_PATTERNS = WEAR_ITEM_SUCCESS_PATTERNS.map { |pattern| Regexp.new("(?:#{pattern.source}).*", pattern.options) }.freeze
+      # {WEAR_ITEM_SUCCESS_PATTERNS}, each widened to the whole line, so the
+      # text bput returns is the whole reply and can be checked for the item's
+      # noun ({.wear_reply_names?}). Two patterns match mid-line, after the
+      # item's name ("You dislocate the segments on your clerical collar ...,
+      # then put it on around your neck."), so the line start must be kept
+      # too. Anchored patterns still match only at the start of the line.
+      WEAR_REPLY_LINE_PATTERNS = WEAR_ITEM_SUCCESS_PATTERNS.map { |pattern| Regexp.new("^.*(?:#{pattern.source}).*", pattern.options) }.freeze
 
       # Wears an item without "my " prefix qualification.
       #

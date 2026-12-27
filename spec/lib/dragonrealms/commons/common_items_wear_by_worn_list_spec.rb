@@ -184,6 +184,21 @@ RSpec.describe 'DRCI.wear_item? confirmed by the worn list and the hands' do
     end
   end
 
+  context 'when the reply names the item before the matched text' do
+    # Real reply, from the log in elanthia-online/dr-scripts#6688: /put it on/
+    # matches mid-line, after the item's name.
+    collar_id = '130000001'
+    collar_reply = 'You dislocate the segments on your clerical collar into malleable positions, then put it on around your neck.'
+
+    it 'is true at the reply, without the wait' do
+      gameobj.new_right_hand(collar_id, 'collar', 'clerical collar')
+      collar_line = %(  a <a exist="#{collar_id}" noun="collar">thin clerical collar</a>)
+      game(['<right>Empty</right>', *worn_list(collar_line, *others), collar_reply, prompt])
+      expect(drci).not_to receive(:wear_confirmed?)
+      expect(drci.wear_item?("##{collar_id}")).to be true
+    end
+  end
+
   context 'when the WEAR is answered at once' do
     it 'is true at the first reply and leaves nothing for the next command' do
       game(worn_reply(pouch_line, *others), ['You tie up the soft gem pouch.', prompt])
