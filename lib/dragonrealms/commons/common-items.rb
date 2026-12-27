@@ -2598,19 +2598,129 @@ module Lich
         wear_item_unsafe?(item_ref(item))
       end
 
+      # Seconds {.wear_item_unsafe?} keeps reading for the WEAR's own reply
+      # after its bput matched a line that wasn't it ({.wear_confirmed?}).
+      WEAR_CONFIRM_TIMEOUT = 5
+
+      # Pause between reads while that wait finds no line.
+      WEAR_CONFIRM_POLL_INTERVAL = 0.1
+
+      # Extra reads that wait allows on top of its polls. The loop runs at
+      # most polls + this many times, shared between lines and empty polls,
+      # so it ends even if lines keep coming and the clock stands still.
+      WEAR_CONFIRM_MAX_LINES = 500
+
+      # {WEAR_ITEM_SUCCESS_PATTERNS}, each widened to the whole line, so the
+      # text bput returns is the whole reply and can be checked for the item's
+      # noun ({.wear_reply_names?}). Two patterns match mid-line, after the
+      # item's name ("You dislocate the segments on your clerical collar ...,
+      # then put it on around your neck."), so the line start must be kept
+      # too. Anchored patterns still match only at the start of the line.
+      WEAR_REPLY_LINE_PATTERNS = WEAR_ITEM_SUCCESS_PATTERNS.map { |pattern| Regexp.new("^.*(?:#{pattern.source}).*", pattern.options) }.freeze
+
       # Wears an item without "my " prefix qualification.
+      #
+      # When the item in hand has an id ({.held_id}), a success line is the
+      # WEAR's reply only if it names the item ({.wear_reply_names?}: every
+      # WEAR reply in the DR logs does, and combat lines such as "You manage
+      # to remain upright!" or "You spin around to face ..." don't), and the
+      # WEAR counts only once the item is worn ({.worn_off_hand?}): in the
+      # worn list (GameObj.inv) or out of both hands. On DR the hand tag and
+      # the worn list arrive before the reply text, so the real reply settles
+      # it at once. Any other success line, even one read after the parser
+      # already shows the item worn, makes the WEAR read on for its own reply
+      # ({.wear_confirmed?}), so that reply is not left for the next command.
+      # With no id (a name that matches no held item, or both hands) the reply
+      # alone decides, as before.
       #
       # @param item [String] item name (unqualified)
       # @return [Boolean] true if item was worn successfully
       # @api private
       def wear_item_unsafe?(item)
-        case item_bput("wear #{item}", WEAR_ITEM_SUCCESS_PATTERNS, WEAR_ITEM_FAILURE_PATTERNS)
-        when *WEAR_ITEM_SUCCESS_PATTERNS, PlayerSuccess
-          return true
+        id = held_id(item)
+        noun = id && held_noun(id)
+        result = item_bput("wear #{item}", WEAR_REPLY_LINE_PATTERNS, WEAR_ITEM_FAILURE_PATTERNS)
+        case result
+        when PlayerSuccess
+          id.nil? || worn_off_hand?(id) || wear_confirmed?(id, noun)
+        when *WEAR_ITEM_SUCCESS_PATTERNS
+          return true if id.nil?
+          return true if wear_reply_names?(result, noun) && worn_off_hand?(id)
+
+          wear_confirmed?(id, noun)
         else
-          return false
+          false
         end
       end
+
+      # Whether the item with this id is worn now: in the worn list, or in
+      # neither hand (a legacy worn list carries no ids, and an item can
+      # change id as it is worn). Sends no game command.
+      #
+      # @param id [String] item id, without "#"
+      # @return [Boolean]
+      # @api private
+      def worn_off_hand?(id)
+        return true if (GameObj.inv || []).any? { |obj| obj.id.to_s == id }
+
+        !held_ids.include?(id)
+      end
+
+      # The noun of the held item with this id, from its hand tag.
+      #
+      # @param id [String] item id, without "#"
+      # @return [String, nil] nil when no hand holds it or the tag has no noun
+      # @api private
+      def held_noun(id)
+        obj = [GameObj.right_hand, GameObj.left_hand].find { |hand| held_obj_id(hand) == id }
+        noun = obj ? obj.noun.to_s.strip : ''
+        noun.empty? ? nil : noun
+      end
+
+      # Whether a success line names the item, as every WEAR reply in the DR
+      # logs does ("You attach a soft gem pouch to your belt."). True when
+      # the noun is unknown.
+      #
+      # @param line [String]
+      # @param noun [String, nil]
+      # @return [Boolean]
+      # @api private
+      def wear_reply_names?(line, noun)
+        noun.nil? || line.match?(/\b#{Regexp.escape(noun)}\b/i)
+      end
+
+      # Reads on after a WEAR whose bput matched a line that was not its own
+      # reply, until that reply: a failure reply is false; a success reply
+      # that names the item (or the player's reply for it) with the item
+      # worn is true. Bounded by {WEAR_CONFIRM_TIMEOUT} and by a count of
+      # polls and lines; at the end, the item being worn decides. Reads with
+      # bare +get?+, as {DRC.bput} does: it is private (lib/global_defs.rb).
+      #
+      # @param id [String] item id, without "#"
+      # @param noun [String, nil] the item's noun, from its hand tag
+      # @return [Boolean]
+      # @api private
+      def wear_confirmed?(id, noun)
+        player = GearMessages.patterns('wear')
+        deadline = Time.now + WEAR_CONFIRM_TIMEOUT
+        polls = (WEAR_CONFIRM_TIMEOUT / WEAR_CONFIRM_POLL_INTERVAL).ceil
+        (polls + WEAR_CONFIRM_MAX_LINES).times do
+          break if Time.now >= deadline
+
+          line = get?
+          if line.nil?
+            sleep WEAR_CONFIRM_POLL_INTERVAL
+            next
+          end
+          return false if WEAR_ITEM_FAILURE_PATTERNS.any? { |pattern| line.match?(pattern) }
+
+          reply = player.any? { |pattern| line.match?(pattern) } ||
+                  (WEAR_ITEM_SUCCESS_PATTERNS.any? { |pattern| line.match?(pattern) } && wear_reply_names?(line, noun))
+          return true if reply && worn_off_hand?(id)
+        end
+        worn_off_hand?(id)
+      end
+      private_class_method :worn_off_hand?, :held_noun, :wear_reply_names?, :wear_confirmed?
 
       #########################################
       # REMOVE ITEM
