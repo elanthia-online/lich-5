@@ -410,7 +410,9 @@ RSpec.describe 'DRCI gem pouch fill and tie by id' do
         # No <left>Empty</left>: the left hand still reads as the full pouch.
         ["You put your pouch in your traveler's pack.", prompt],
         [%(<right exist="#{spare}" noun="pouch">soft gem pouch</right>), 'You get a soft gem pouch from inside your thigh quiver.', prompt],
-        ['You attach a soft gem pouch to your belt.', prompt]
+        # The game's WEAR: hand tag and worn list first, then the reply.
+        ['<right>Empty</right>', *worn_list(%(  a <a exist="#{spare}" noun="pouch">soft gem pouch</a>), *others),
+         'You attach a soft gem pouch to your belt.', prompt]
       )
       allow(drci).to receive(:put_away_item?).and_wrap_original do |original, *args|
         original.call(*args)

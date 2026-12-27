@@ -2584,19 +2584,83 @@ module Lich
         wear_item_unsafe?(item_ref(item))
       end
 
+      # Seconds {.wear_item_unsafe?} keeps reading for the WEAR's own reply
+      # after its bput matched a line while the item was still in hand.
+      WEAR_CONFIRM_TIMEOUT = 5
+
+      # Pause between reads while that wait finds no line.
+      WEAR_CONFIRM_POLL_INTERVAL = 0.1
+
+      # Most lines that wait reads; with the polls it bounds the loop even if
+      # lines arrive faster than the clock moves.
+      WEAR_CONFIRM_MAX_LINES = 500
+
       # Wears an item without "my " prefix qualification.
+      #
+      # When the item in hand has an id ({.held_id}), a success reply only
+      # counts once the item is worn ({.worn_off_hand?}): in the worn list
+      # (GameObj.inv, from the game's worn-items stream) or out of both hands.
+      # On DR the hand tag and the worn list arrive before the reply text, so
+      # the real reply finds it worn at once. A line that matched while the
+      # item was still in hand came from something else ("You manage to remain
+      # upright!" during a stomp matches +/^You manage/+), so the WEAR goes on
+      # reading for its own reply ({.wear_confirmed?}); that reply is not left
+      # for the next command. With no id (a name that matches no held item, or
+      # both hands) the reply alone decides, as before.
       #
       # @param item [String] item name (unqualified)
       # @return [Boolean] true if item was worn successfully
       # @api private
       def wear_item_unsafe?(item)
+        id = held_id(item)
         case item_bput("wear #{item}", WEAR_ITEM_SUCCESS_PATTERNS, WEAR_ITEM_FAILURE_PATTERNS)
         when *WEAR_ITEM_SUCCESS_PATTERNS, PlayerSuccess
-          return true
+          id.nil? || worn_off_hand?(id) || wear_confirmed?(id)
         else
-          return false
+          false
         end
       end
+
+      # Whether the item with this id is worn now: in the worn list, or in
+      # neither hand (a legacy worn list carries no ids, and an item can
+      # change id as it is worn). Sends no game command.
+      #
+      # @param id [String] item id, without "#"
+      # @return [Boolean]
+      # @api private
+      def worn_off_hand?(id)
+        return true if (GameObj.inv || []).any? { |obj| obj.id.to_s == id }
+
+        !held_ids.include?(id)
+      end
+
+      # Reads on after a WEAR whose bput matched a line while the item was
+      # still in hand, until the WEAR's own reply: a failure reply is false;
+      # a success reply (built-in or the player's) with the item worn is true.
+      # Bounded by {WEAR_CONFIRM_TIMEOUT} and by a count of polls and lines;
+      # at the end, the item being worn decides.
+      #
+      # @param id [String] item id, without "#"
+      # @return [Boolean]
+      # @api private
+      def wear_confirmed?(id)
+        success = WEAR_ITEM_SUCCESS_PATTERNS + GearMessages.patterns('wear')
+        deadline = Time.now + WEAR_CONFIRM_TIMEOUT
+        polls = (WEAR_CONFIRM_TIMEOUT / WEAR_CONFIRM_POLL_INTERVAL).ceil
+        (polls + WEAR_CONFIRM_MAX_LINES).times do
+          break if Time.now >= deadline
+
+          line = DRC.get?
+          if line.nil?
+            sleep WEAR_CONFIRM_POLL_INTERVAL
+            next
+          end
+          return false if WEAR_ITEM_FAILURE_PATTERNS.any? { |pattern| line.match?(pattern) }
+          return true if success.any? { |pattern| line.match?(pattern) } && worn_off_hand?(id)
+        end
+        worn_off_hand?(id)
+      end
+      private_class_method :worn_off_hand?, :wear_confirmed?
 
       #########################################
       # REMOVE ITEM
