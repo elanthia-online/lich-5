@@ -30,6 +30,7 @@ module Lich
         /^As you begin to prepare the spell the wind blows small objects at you thwarting your attempt\.$/,
         /^You do not know that spell!$/,
         /^All you manage to do is cough up some blood\.$/,
+        /^You can't do that with all the ooze pressing in around you!$/,
         /^The incantations of countless spells swirl through your mind as a golden light flashes before your eyes\./
       )
       @@results_regex = Regexp.union(
@@ -45,6 +46,7 @@ module Lich
         /^All you manage to do is cough up some blood\.$/,
         /^And give yourself away!  Never!$/,
         /^You are unable to do that right now\.$/,
+        /^You can't do that with all the ooze pressing in around you!$/,
         /^You feel a sudden rush of power as you absorb [0-9]+ mana!$/,
         /^You are unable to drain it!$/,
         /leaving you casting at nothing but thin air!$/,
@@ -769,6 +771,8 @@ module Lich
                       end
                     elsif prepare_result =~ /^You can't think clearly enough to prepare a spell!$|^You are concentrating too intently .*?to prepare a spell\.$|^You are too injured to make that dextrous of a movement|^The searing pain in your throat makes that impossible|^But you don't have any mana!\.$|^You can't make that dextrous of a move!$|^As you begin to prepare the spell the wind blows small objects at you thwarting your attempt\.$|^You do not know that spell!$|^All you manage to do is cough up some blood\.$|The incantations of countless spells swirl through your mind as a golden light flashes before your eyes\./
                       sleep 0.1
+                      return prepare_result
+                    elsif prepare_result =~ /^You can't do that with all the ooze pressing in around you!$/
                       return prepare_result
                     end
                   }
