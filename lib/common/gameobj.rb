@@ -40,6 +40,9 @@ module Lich
       @@type_data     = {}
       @@type_cache    = {}
       @@sellable_data = {}
+      # True once the official data file has parsed. The tables can't say so
+      # themselves: a custom file may remove every category and leave them empty.
+      @@data_loaded   = false
 
       # ---------------------------------------------------------------------------
       # Shared identity index - single persistent O(1) lookup pool with TTL.
@@ -248,12 +251,12 @@ module Lich
       def type
         # +load_data+ nils +@@type_data+ (not +{}+) when the data file is missing
         # or corrupt, and returns false rather than raising. Only attempt the load
-        # from the pristine +{}+ state (a nil is falsy under +&&+, so a failed load
+        # when none has succeeded or failed yet (a nil table means it failed, so it
         # isn't retried on every call -- it echoes its error once, then degrades),
         # and guard the lookup so a broken +gameobj-data.xml+ yields +nil+ instead
         # of crashing every +#type+ caller -- including every Inventory::Item,
         # which now exposes this as public API.
-        GameObj.load_data if @@type_data && @@type_data.empty?
+        GameObj.load_data unless @@data_loaded || @@type_data.nil?
         return nil if @@type_data.nil?
 
         cache_key = "#{@noun}|#{@name}|#{full_name}"
@@ -277,10 +280,7 @@ module Lich
       def sellable
         # See +#type+: degrade to +nil+ (loudly once, then quietly) when the data
         # file is missing/corrupt rather than raising on +nil.empty?+/+nil.keys+.
-        # An empty table only means "not loaded yet" while +@@type_data+ is empty
-        # too: a custom file may remove every sellable category, and that must
-        # not re-read the data files on each call.
-        GameObj.load_data if @@sellable_data && @@sellable_data.empty? && @@type_data.to_h.empty?
+        GameObj.load_data unless @@data_loaded || @@sellable_data.nil?
         return nil if @@sellable_data.nil?
 
         matches = matching_data_keys(@@sellable_data)
@@ -1465,6 +1465,7 @@ module Lich
       # @return [Boolean] +true+ on success, +false+ on failure
       def self.load_data(filename = nil)
         primary = filename || File.join(DATA_DIR, 'gameobj-data.xml')
+        @@data_loaded = false
 
         unless File.exist?(primary)
           @@type_data = @@sellable_data = nil
@@ -1477,6 +1478,7 @@ module Lich
           @@sellable_data = {}
           @@type_cache    = {}
           parse_data_file(primary)
+          @@data_loaded = true
         rescue => e
           @@type_data = @@sellable_data = nil
           echo "error: GameObj.load_data: #{e}"

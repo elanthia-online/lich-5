@@ -752,11 +752,26 @@ RSpec.describe Lich::Common::GameObj do
         expect(type_of('rag doll')).to eq('gem')
       end
 
-      it 'does not re-read the files when every sellable category is removed' do
+      it 'does not re-read the files on #type or #sellable when every category is removed' do
+        load_custom(<<~XML)
+          <type name="gem" action="remove"/>
+          <type name="toy" action="remove"/>
+          <type name="clothing" action="remove"/>
+          <sellable name="gem" action="remove"/>
+        XML
+        allow(described_class).to receive(:load_data).and_call_original
+        ruby = described_class.new('803', 'ruby', 'uncut ruby')
+
+        expect(ruby.type).to be_nil
+        expect(ruby.sellable).to be_nil
+        expect(described_class).not_to have_received(:load_data)
+      end
+
+      it 'does not re-read the files on #sellable when only the sellable categories are removed' do
         load_custom('<sellable name="gem" action="remove"/>')
         allow(described_class).to receive(:load_data).and_call_original
 
-        expect(described_class.new('803', 'ruby', 'uncut ruby').sellable).to be_nil
+        expect(described_class.new('804', 'ruby', 'uncut ruby').sellable).to be_nil
         expect(described_class).not_to have_received(:load_data)
       end
 
@@ -848,6 +863,7 @@ RSpec.describe Lich::Common::GameObj do
       stub_const('DATA_DIR', Dir.mktmpdir)
       described_class.class_variable_set(:@@type_data, {})
       described_class.class_variable_set(:@@sellable_data, {})
+      described_class.class_variable_set(:@@data_loaded, false)
       obj = described_class.new('900', 'rapier', 'a rapier')
 
       expect { obj.type }.not_to raise_error # first call: load_data fails, data -> nil

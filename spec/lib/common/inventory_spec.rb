@@ -50,6 +50,7 @@ RSpec.describe Lich::Common::Inventory do
     # without this an example's outcome would depend on run order.
     g.class_variable_set(:@@type_data, {})
     g.class_variable_set(:@@sellable_data, {})
+    g.class_variable_set(:@@data_loaded, false)
     described_class.reset!
   end
 
