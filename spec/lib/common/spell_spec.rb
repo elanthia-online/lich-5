@@ -42,6 +42,40 @@ RSpec.describe Lich::Common::Spell do
     end
   end
 
+  describe '#cast while engulfed by an ooze' do
+    let(:refusal) { "You can't do that with all the ooze pressing in around you!" }
+    let(:spell) { described_class[610].dup }
+    let(:sent) { [] }
+
+    before do
+      script = Struct.new(:want_downstream, :want_downstream_xml).new(false, false)
+      stub_const('Script', double(current: script, list: [script]))
+      stub_const('Char', double(mana: 100, spirit: 10, stamina: 100, stance: 'offensive'))
+      stub_const('Feat', double(known?: false))
+      stub_const('Effects::Spells', double(active?: false))
+      allow(spell).to receive_messages(
+        mana_cost: 0, spirit_cost: 0, stamina_cost: 0, checkprep: 'None',
+        waitrt?: nil, waitcastrt?: nil, sleep: nil, restore_stance_after_cast: nil
+      )
+      allow(spell).to receive(:dothistimeout) do |command, _timeout, pattern|
+        sent << command
+        raise 'cast kept retrying' if sent.size > 3
+
+        refusal if refusal.match?(pattern)
+      end
+    end
+
+    it 'returns the refusal after one prepare' do
+      expect(spell.cast('#1')).to eq(refusal)
+      expect(sent).to eq(['prepare 610'])
+    end
+
+    it 'returns the refusal to an incant' do
+      expect(spell.force_incant).to eq(refusal)
+      expect(sent).to eq(['incant 610'])
+    end
+  end
+
   describe '.[]' do
     context 'when looking up by number' do
       it 'finds Spirit Warding I by number 101' do
