@@ -1449,9 +1449,12 @@ module Lich
       #   must not already be in use.
       #
       # Entries apply in file order, and +<type>+ and +<sellable>+ are independent.
-      # An entry that cannot be applied is reported and skipped. Scripts look
-      # categories up by name, so removing or renaming one affects every script
-      # that uses the official name.
+      # An unknown action, a missing category or an invalid rename is reported and
+      # skipped. An entry without a +name+ is ignored. An invalid regular expression
+      # stops the custom load, leaving earlier entries in effect.
+      #
+      # Scripts look categories up by name, so removing or renaming one affects
+      # every script that uses the official name.
       #
       # @example gameobj-custom/gameobj-data.xml
       #   <data>
