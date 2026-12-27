@@ -2525,8 +2525,6 @@ module Lich
 
       # Ties an item and reports what happened.
       #
-      # @param item [String] item noun to tie
-      # @param container [String, nil] container to tie to, or nil for default
       # With no container, "You attach ..." is not a success
       # ({TIE_OFF_SUCCESS_PATTERNS}): it is a late WEAR reply, so the TIE goes
       # on reading for its own.
