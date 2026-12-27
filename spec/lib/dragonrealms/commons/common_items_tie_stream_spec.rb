@@ -65,16 +65,61 @@ RSpec.describe 'DRCI tie replies read through the real DRC.bput' do
   end
 
   {
-    'You tie up the soft gem pouch.'                                         => :tied,
-    'You attach a loimic slender awl to a strap on your tailor\'s toolbelt.' => :tied,
-    'You carefully tie your rope to your belt.'                              => :tied,
-    'The soft gem pouch has already been tied off.'                          => :already_tied
+    'You tie up the soft gem pouch.'                => :tied,
+    'You carefully tie your rope to your belt.'     => :tied,
+    'The soft gem pouch has already been tied off.' => :already_tied
   }.each do |reply, result|
     it "still reads #{reply.inspect} as #{result.inspect} after unrelated lines" do
       game(['You must be closer to use tactical abilities on your opponent.',
             'You untie your skates and slip them off of your feet.',
             reply])
       expect(drci.tie_item_result('soft pouch')).to eq(result)
+    end
+  end
+
+  it 'still reads a TIE ... TO ... "You attach" reply as :tied after unrelated lines' do
+    game(['You must be closer to use tactical abilities on your opponent.',
+          'You untie your skates and slip them off of your feet.',
+          "You attach a loimic slender awl to a strap on your tailor's toolbelt."])
+    expect(drci.tie_item_result('slender.awl', 'toolbelt')).to eq(:tied)
+    expect(sent).to eq(['tie my slender.awl to my toolbelt'])
+  end
+
+  # A WEAR whose bput matched a combat line ("You manage to remain upright!"
+  # is in WEAR_ITEM_SUCCESS_PATTERNS) returns before its reply; the TIE sent
+  # next then reads it. Line order from a 2026-12 log: wear, combat line,
+  # tie, the WEAR's "You attach", then the TIE's own reply.
+  describe 'a WEAR reply left over for a bare TIE' do
+    wear_replies = [
+      'You attach a soft gem pouch to your belt.',
+      'You attach a heavy Imperial weave cloth lootsack to your belt.',
+      'You attach a light lumium plate mask to your nose.',
+      'You attach a dainty cowbell fit with a polished basswood handle to your wrist.'
+    ]
+
+    wear_replies.each do |wear_reply|
+      it "reads the TIE's own empty-pouch reply, not #{wear_reply.inspect}" do
+        game([wear_reply, "Tie it off when it's empty?  Why?"])
+        expect(drci.tie_item_result('#129201569')).to eq(:empty)
+        expect(sent).to eq(['tie #129201569 '])
+      end
+    end
+
+    it 'reads the real tie after the WEAR reply' do
+      game([wear_replies.first, 'You tie up the soft gem pouch.'])
+      expect(drci.tie_item_result('#129201569')).to eq(:tied)
+    end
+
+    it 'tie_item? is false when the TIE says the pouch is empty' do
+      game([wear_replies.first, "Tie it off when it's empty?  Why?"])
+      expect(drci.tie_item?('#129201569')).to be false
+    end
+
+    it 'does not report :tied when only the WEAR reply arrives' do
+      game([wear_replies.first])
+      with_short_bput_timeout do
+        expect(drci.tie_item_result('#129201569')).to eq(:failed)
+      end
     end
   end
 

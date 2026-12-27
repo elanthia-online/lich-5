@@ -922,7 +922,8 @@ RSpec.describe Lich::DragonRealms::DRCI do
   describe '#tie_item_result' do
     {
       'You tie up the soft gem pouch.'                => :tied,
-      'You attach your rope to your belt.'            => :tied,
+      # A bare TIE (no container) ties off; this is a late WEAR reply.
+      'You attach a soft gem pouch to your belt.'     => :failed,
       'The soft gem pouch has already been tied off.' => :already_tied,
       "Tie it off when it's empty?  Why?"             => :empty,
       'Tie what?'                                     => :failed,
@@ -935,6 +936,11 @@ RSpec.describe Lich::DragonRealms::DRCI do
         stub_bput(reply)
         expect(described_class.tie_item_result('soft pouch')).to eq(result)
       end
+    end
+
+    it 'is :tied for "You attach" when tying to a container' do
+      stub_bput('You attach your rope to your belt.')
+      expect(described_class.tie_item_result('rope', 'belt')).to eq(:tied)
     end
 
     it 'sends the same command as tie_item?' do
