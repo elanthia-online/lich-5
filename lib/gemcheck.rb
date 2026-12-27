@@ -539,6 +539,9 @@ module Lich
     end
 
     # Reads required declarations without evaluating Windows Gemfile plugins.
+    # Elsewhere, Bundler 4.1 lists a Gemfile +plugin+ line as a dependency in
+    # the default group. Lich never loads it, so it is not a required gem.
+    # Bundler 4.0 leaves plugins out itself and has no +plugin?+ method.
     # @param groups [Array<Symbol>] groups being verified
     # @return [Array<Gem::Dependency>]
     def required_dependencies(groups)
@@ -547,7 +550,9 @@ module Lich
         reader = RuntimeGemContract.new(gemfile: File.binread(path), groups: groups)
         return reader.roots.map { |name, requirements| Gem::Dependency.new(name, *requirements) }
       end
-      bundler.definition.current_dependencies.select { |dep| (dep.groups & groups).any? }
+      bundler.definition.current_dependencies.select do |dep|
+        (dep.groups & groups).any? && !(dep.respond_to?(:plugin?) && dep.plugin?)
+      end
     rescue StandardError, LoadError, SyntaxError => error
       raise DeclarationError, "could not read required gem declarations: #{error.message}"
     end
