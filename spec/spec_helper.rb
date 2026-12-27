@@ -2193,9 +2193,13 @@ module Kernel
   def clear; end unless method_defined?(:clear)
   private :clear
 
+  # Private, as in Lich (lib/global_defs.rb defines get? at the top level):
+  # a public stand-in let specs pass for code calling DRC.get?, which raises
+  # NoMethodError in Lich.
   def get?
     nil
   end unless method_defined?(:get?)
+  private :get?
 
   def move(_dir)
     true

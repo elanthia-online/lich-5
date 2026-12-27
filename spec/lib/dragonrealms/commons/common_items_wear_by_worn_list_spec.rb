@@ -57,6 +57,10 @@ RSpec.describe 'DRCI.wear_item? confirmed by the worn list and the hands' do
     ['<right>Empty</right>', *worn_list(*items), reply, prompt]
   end
 
+  # A send's entry is its lines, or { ahead: [...], lines: [...] }: the
+  # +ahead+ lines go through the parser when the command is sent, before the
+  # script reads anything (the parser running ahead of a script that is still
+  # reading older lines), and only +lines+ are left to read.
   def game(*lines_per_send)
     allow(drc).to receive(:waitrt?)
     allow(drc).to receive(:clear)
@@ -64,9 +68,18 @@ RSpec.describe 'DRCI.wear_item? confirmed by the worn list and the hands' do
       sent << message
       raise "unexpected send: #{message}" if sent.size > lines_per_send.size
 
-      pending.concat(Array(lines_per_send[sent.size - 1]))
+      entry = lines_per_send[sent.size - 1]
+      if entry.is_a?(Hash)
+        feed(entry[:ahead])
+        entry = entry[:lines]
+      end
+      pending.concat(Array(entry))
     end
-    allow(drc).to receive(:get?) do
+    # One queue for every reader, with get?'s production visibility: it is
+    # private (lib/global_defs.rb defines it at the top level, and
+    # spec_helper.rb makes its stand-in private too), so these stubs stay
+    # private and an explicit receiver (DRC.get?) raises as it does in Lich.
+    read = lambda do
       reads[0] += 1
       line = pending.shift
       if line&.include?('<')
@@ -75,6 +88,8 @@ RSpec.describe 'DRCI.wear_item? confirmed by the worn list and the hands' do
       end
       line
     end
+    allow(drc).to receive(:get?) { read.call }
+    allow(drci).to receive(:get?) { read.call }
     allow(drc).to receive(:pause) { sleep(0.001) }
     allow(drci).to receive(:sleep) { sleep(0.001) }
   end
@@ -99,6 +114,35 @@ RSpec.describe 'DRCI.wear_item? confirmed by the worn list and the hands' do
         expect(drci.tie_item_result("##{pouch_id}")).to eq(:empty)
       end
       expect(sent).to eq(["wear ##{pouch_id}", "tie ##{pouch_id} "])
+    end
+
+    it 'reads its own reply even when the parser already has the pouch worn' do
+      # The hand tag and worn list are parsed while the script is still
+      # reading the stomp, so the pouch reads as worn when the stomp matches.
+      game({ ahead: ['<right>Empty</right>', *worn_list(pouch_line, *others)], lines: [stomp, attach, prompt] },
+           ["Tie it off when it's empty?  Why?", prompt])
+      Timeout.timeout(5) do
+        expect(drci.wear_item?("##{pouch_id}")).to be true
+        expect(drci.tie_item_result("##{pouch_id}")).to eq(:empty)
+      end
+    end
+
+    # Other lines from the 2026-12 logs that match a WEAR success pattern
+    # without being a WEAR reply: none names the item being worn.
+    [
+      'You struggle to begin a halting ruff on your copper zills.',
+      'You slip out of concealment and blindside a jeol moradu!',
+      'You spin around to face a jeol moradu.',
+      'You manage to get out of the way of the spinning scythe!'
+    ].each do |line|
+      it "does not take #{line.inspect} for the reply when the parser is ahead" do
+        game({ ahead: ['<right>Empty</right>', *worn_list(pouch_line, *others)], lines: [line, attach, prompt] },
+             ["Tie it off when it's empty?  Why?", prompt])
+        Timeout.timeout(5) do
+          expect(drci.wear_item?("##{pouch_id}")).to be true
+          expect(drci.tie_item_result("##{pouch_id}")).to eq(:empty)
+        end
+      end
     end
 
     it 'is false when its own reply is a refusal' do
@@ -126,6 +170,17 @@ RSpec.describe 'DRCI.wear_item? confirmed by the worn list and the hands' do
       Timeout.timeout(5) { expect(drci.wear_item?("##{pouch_id}")).to be false }
       bound = (drci::WEAR_CONFIRM_TIMEOUT / drci::WEAR_CONFIRM_POLL_INTERVAL).ceil + drci::WEAR_CONFIRM_MAX_LINES
       expect(reads[0]).to be <= bound + 1
+    end
+  end
+
+  context "when the WEAR's reply does not name the item" do
+    it 'is true once the item is worn, after the wait' do
+      # No reply in the logs is worded like this; the worn list still decides.
+      game(['<right>Empty</right>', *worn_list(pouch_line, *others), 'You put it on.', prompt])
+      real_now = Time.now
+      ticks = 0
+      allow(Time).to receive(:now) { real_now + (ticks += 1) }
+      Timeout.timeout(5) { expect(drci.wear_item?("##{pouch_id}")).to be true }
     end
   end
 
