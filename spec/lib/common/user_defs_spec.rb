@@ -50,6 +50,25 @@ RSpec.describe Lich::Common::UserDefs do
       expect(calls).to eq(2)
     end
 
+    # Another thread's expiry swaps @cache for a new Hash. A warm lookup that
+    # reads @cache twice could see the key in the old Hash and read the new,
+    # empty one, returning nil. Simulated deterministically: the presence
+    # check itself swaps the Hash.
+    it 'returns the cached value when the memo is swapped between the presence check and the read' do
+      racing = Class.new(Hash) do
+        attr_accessor :on_check
+
+        def key?(key)
+          super.tap { on_check&.call }
+        end
+      end.new
+      racing[:k] = :v
+      racing.on_check = -> { defs.instance_variable_set(:@cache, {}) }
+      defs.instance_variable_set(:@cache, racing)
+
+      expect(defs.cached(:k) { :rebuilt }).to eq(:v)
+    end
+
     it 'caches false and nil rather than recomputing them (presence, not truthiness)' do
       calls = 0
       2.times { defs.cached(:falsy) { calls += 1; false } }

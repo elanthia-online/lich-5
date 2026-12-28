@@ -98,11 +98,17 @@ module Lich
       # memo was filled, so a module whose source is the settings rebuilds
       # after the player edits them.
       #
+      # The warm path reads @cache once: an expiry in another thread replaces
+      # the Hash, and a second read could land on the new, empty one and
+      # return nil. A lookup that overlaps an expiry returns the value from
+      # just before it, once.
+      #
       # @param key [Object] memo key
       # @return [Object] the cached or freshly computed value
       def memoize(key)
         expire_stale_memo
-        return @cache[key] if @cache.key?(key)
+        cache = @cache
+        return cache[key] if cache.key?(key)
 
         @lock.synchronize do
           return @cache[key] if @cache.key?(key)
