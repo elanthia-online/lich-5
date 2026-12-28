@@ -297,7 +297,8 @@ module Lich
         /^You drape/,
         /You lean over and slip your feet into the boots./, # a pair of weathered barkcloth boots lined in flannel,
         /^You reach down and step into/, # pair of enaada boots clasped by asharsh'dai
-        /Gritting your teeth/ # Gritting your teeth, you grip each of your heavy combat boots in turn by the straps, and drive your feet into them for a secure fit.
+        /Gritting your teeth/, # Gritting your teeth, you grip each of your heavy combat boots in turn by the straps, and drive your feet into them for a secure fit.
+        /^As you move to wear/ # As you move to wear a shroud of somber shadowskin, it surges forward against your body, expanding like living tar to envelope you in a cold, suffocating embrace before settling into a protective layer of armored darkness. 
       ].freeze
 
       WEAR_ITEM_FAILURE_PATTERNS = [
@@ -389,7 +390,8 @@ module Lich
         /^You work your way out/,
         /^Grunting with momentary exertion/, # Grunting with momentary exertion, you grip each of your heavy combat boots in turn by the heel, and pull them off.
         /^With masterful grace, you ready/,
-        /^A brisk chill leaves you as you/ # cold-enchanted items (e.g., ice-veined leather gloves)
+        /^A brisk chill leaves you as you/, # cold-enchanted items (e.g., ice-veined leather gloves)
+        /^You claw at the shadowskin/ # You claw at the shadowskin covering your neck, finally forcing it to release a sliver of its grip.  The darkness stretches like viscous ichor, fighting your movements and clinging desperately to your limbs until you finally rip it free.  You give your shed Gor'Tog shadow one final shake, loosening its form in preparation for a well-earned rest. 
       ].freeze
 
       REMOVE_ITEM_FAILURE_PATTERNS = [
