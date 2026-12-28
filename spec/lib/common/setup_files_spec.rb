@@ -888,6 +888,32 @@ RSpec.describe Lich::Common::SetupFiles do
       end
     end
 
+    # A changed file goes into the cache as the scan reaches it, so a kill
+    # later in the same scan must still move the generation: the next scan
+    # finds that file's digest matching and would never report it.
+    context 'with an interrupt after a changed profile is cached' do
+      before do
+        File.write(File.join(profiles_dir, 'base.yaml'), { version: 1 }.to_yaml)
+        File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { hometown: 'Crossing' }.to_yaml)
+        setup_files.reload
+        File.write(File.join(profiles_dir, 'base.yaml'), { version: 2 }.to_yaml)
+        File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { hometown: 'Shard' }.to_yaml)
+        block_file_read('TestChar-setup.yaml')
+      end
+
+      it 'still moves profiles_generation' do
+        loaded = setup_files.profiles_generation
+        thread = spawn_loader { setup_files.reload }
+        wait_until_entered
+        thread.kill
+        release << :go
+        expect_finished(thread)
+
+        expect(cached_entries['base.yaml'].peek(:version)).to eq(2) # cached before the kill
+        expect(setup_files.profiles_generation).not_to eq(loaded)
+      end
+    end
+
     context 'with an interrupt that arrives outside the guarded calls' do
       it 'still kills a thread waiting for the monitor' do
         block_profiles_glob

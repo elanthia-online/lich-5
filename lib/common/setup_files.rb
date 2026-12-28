@@ -358,7 +358,11 @@ module Lich
       # caller had them.
       #
       # When +profiles+ is true and the scan evicted or (re)loaded any entry,
-      # {#profiles_generation} moves to a new value.
+      # {#profiles_generation} moves to a new value. It moves even when the
+      # thread is killed partway: a file cached before the kill would
+      # otherwise read as unchanged on every later scan. Each change is
+      # marked before the cache is touched, so a kill can cause one unneeded
+      # move but never a missed one.
       #
       # @param glob_patterns [Array<String>] glob patterns, highest precedence first
       # @param profiles [Boolean] whether this is a profile scan
@@ -366,6 +370,7 @@ module Lich
       # @api private
       def load_files(glob_patterns = [], profiles: false)
         synchronize do
+          changed = false
           safe_log "#{self.class}::#{__callee__} glob_patterns=#{glob_patterns}" if @debug
           # Build a map of filename -> filepath for all files currently on disk
           current_files = {}
@@ -380,13 +385,13 @@ module Lich
           # AND whose name matches our glob patterns. This prevents a data-dir
           # reload from evicting identically-named profile-dir entries.
           scan_dirs = glob_patterns.map { |p| File.dirname(p) }.uniq
-          cached_before = @files_cache.size
           @files_cache.delete_if do |name, info|
-            scan_dirs.include?(info.path) &&
-              !current_files.key?(name) &&
-              glob_patterns.any? { |p| File.fnmatch(File.basename(p), name) }
+            evict = scan_dirs.include?(info.path) &&
+                    !current_files.key?(name) &&
+                    glob_patterns.any? { |p| File.fnmatch(File.basename(p), name) }
+            changed ||= evict
+            evict
           end
-          changed = @files_cache.size < cached_before
 
           current_files.each do |filename, filepath|
             # Freshness is decided by file content (SHA256), not mtime. mtime is
@@ -402,12 +407,13 @@ module Lich
             if cached_file.nil? ||
                cached_file.path != File.dirname(filepath) ||
                cached_file.digest != current_digest
-              cache_put_by_filepath(filepath, digest: current_digest)
               changed = true
+              cache_put_by_filepath(filepath, digest: current_digest)
             end
           end
-          @profiles_generation = self.class.next_generation if profiles && changed
           current_files
+        ensure
+          @profiles_generation = self.class.next_generation if profiles && changed
         end
       end
 
