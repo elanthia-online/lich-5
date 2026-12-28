@@ -24,7 +24,9 @@ module Lich
     #
     # Results are memoized per settings key (built once, on first use) so hot
     # parse paths do not repeatedly call +get_settings+ or recompile regexes.
-    # Call {reset!} to rebuild after a settings reload.
+    # They are rebuilt after the player edits their settings, the next time
+    # any script reads the settings, as every other setting is; {reset!}
+    # (called at login) also rebuilds them.
     #
     # @example Merge user scroll rewrites on top of the built-in defaults
     #   pre = Lich::DragonRealms::CustomSubstitutions.resolve(
@@ -76,6 +78,14 @@ module Lich
         end
 
         private
+
+        # The memo follows the player's settings files.
+        #
+        # @return [Integer, nil]
+        # @see Lich::Common::UserDefs#memo_stamp
+        def memo_stamp
+          settings_generation
+        end
 
         # Reads, validates, and returns the user additions at +key+.
         #

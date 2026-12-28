@@ -473,6 +473,88 @@ RSpec.describe Lich::Common::SetupFiles do
     end
   end
 
+  # The signal UserDefs modules (GearMessages, CustomSubstitutions) rebuild
+  # their memo on, so a YAML edit reaches them without a re-login.
+  describe '#profiles_generation' do
+    let(:setup_file) { File.join(profiles_dir, 'TestChar-setup.yaml') }
+
+    before do
+      # Same mtime for every write: content alone must decide.
+      allow(File).to receive(:mtime).and_return(Time.at(0))
+      File.write(File.join(profiles_dir, 'base.yaml'), { version: 1 }.to_yaml)
+      File.write(setup_file, { gear: [] }.to_yaml)
+    end
+
+    it 'changes when get_settings first loads the profiles, then holds while nothing changes' do
+      before_load = setup_files.profiles_generation
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+      expect(loaded).not_to eq(before_load)
+
+      3.times { setup_files.get_settings }
+      setup_files.reload
+      expect(setup_files.profiles_generation).to eq(loaded)
+    end
+
+    it 'changes when the character file is rewritten, even at the same mtime' do
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+
+      File.write(setup_file, { gear: [{ name: 'shadowskin', remove_text: 'You claw at the shadowskin' }] }.to_yaml)
+      expect(setup_files.get_settings.gear.first[:remove_text]).to eq('You claw at the shadowskin')
+      expect(setup_files.profiles_generation).not_to eq(loaded)
+    end
+
+    it 'changes when an include file is edited or removed' do
+      File.write(setup_file, { include: ['gear'] }.to_yaml)
+      include_file = File.join(profiles_dir, 'include-gear.yaml')
+      File.write(include_file, { gear: [] }.to_yaml)
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+
+      File.write(include_file, { gear: [{ name: 'sling' }] }.to_yaml)
+      setup_files.get_settings
+      edited = setup_files.profiles_generation
+      expect(edited).not_to eq(loaded)
+
+      File.delete(include_file)
+      setup_files.get_settings
+      expect(setup_files.profiles_generation).not_to eq(edited)
+    end
+
+    it 'changes when reload finds a changed profile' do
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+
+      File.write(File.join(profiles_dir, 'base.yaml'), { version: 2 }.to_yaml)
+      setup_files.reload
+      expect(setup_files.profiles_generation).not_to eq(loaded)
+    end
+
+    it 'does not change when data files are loaded or change' do
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+
+      data_file = File.join(data_dir, 'base-spells.yaml')
+      File.write(data_file, { spell_data: {} }.to_yaml)
+      setup_files.get_data('spells')
+      File.write(data_file, { spell_data: { 'Shield' => {} } }.to_yaml)
+      setup_files.get_data('spells')
+      setup_files.reload
+      expect(setup_files.profiles_generation).to eq(loaded)
+    end
+
+    it 'is never shared by two instances, so a replaced $setupfiles still reads as changed' do
+      other = described_class.new
+      allow(other).to receive(:checkname).and_return('TestChar')
+      expect(other.profiles_generation).not_to eq(setup_files.profiles_generation)
+
+      setup_files.get_settings
+      other.get_settings
+      expect(other.profiles_generation).not_to eq(setup_files.profiles_generation)
+    end
+  end
+
   describe 'caching' do
     before do
       File.write(File.join(profiles_dir, 'base.yaml'), { cached: true }.to_yaml)

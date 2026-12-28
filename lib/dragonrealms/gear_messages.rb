@@ -28,7 +28,10 @@ module Lich
     # Entries are validated before use. A value that is not text is reported
     # and skipped, without disabling the item's other texts (the
     # {Lich::Common::UserDefs} rules). The patterns are built once per verb,
-    # on first use, and rebuilt after {reset!} (called at login).
+    # on first use, and rebuilt after the player edits their settings: the
+    # next time any script reads the settings (most do when they start,
+    # weararmor included) sees the change, as it does for every other
+    # setting. {reset!} (called at login) also rebuilds them.
     #
     # @see Lich::DragonRealms::DRCI.item_bput
     # @see Lich::Common::UserDefs
@@ -51,7 +54,7 @@ module Lich
 
       class << self
         # The success patterns for +verb+ built from the player's gear
-        # entries, memoized until {reset!}.
+        # entries, memoized until the settings change or {reset!}.
         #
         # @param verb [String] one of {VERBS}
         # @return [Array<Regexp>] the patterns (possibly empty)
@@ -81,6 +84,14 @@ module Lich
         end
 
         private
+
+        # The memo follows the player's settings files.
+        #
+        # @return [Integer, nil]
+        # @see Lich::Common::UserDefs#memo_stamp
+        def memo_stamp
+          settings_generation
+        end
 
         # @param field [Symbol] a {FIELDS} value
         # @return [Array<Regexp>] the valid texts' patterns, deduplicated

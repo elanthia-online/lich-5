@@ -85,11 +85,45 @@ module Lich
         end
       end
 
+      # Source of every {#profiles_generation} value, shared by all instances
+      # so two instances never report the same generation: a module that
+      # stamped its memo with one instance's value still sees a change after
+      # $setupfiles is replaced.
+      GENERATIONS = Mutex.new
+      @last_generation = 0
+
+      # The next value of the shared generation sequence.
+      #
+      # @return [Integer]
+      # @api private
+      def self.next_generation
+        GENERATIONS.synchronize { @last_generation += 1 }
+      end
+
       def initialize(debug = false)
         super()
         @files_cache = {}
         @debug = debug
+        @profiles_generation = self.class.next_generation
       end
+
+      # A value that changes whenever a profile file (base.yaml, an include
+      # file, a character file) is added to, changed in or removed from this
+      # instance's cache, which happens when {#get_settings} or {#reload}
+      # finds the file different on disk. Data files ({#get_data}) do not
+      # change it.
+      #
+      # A module that memoizes something it built from the settings compares
+      # this value with the one it built at, and rebuilds when they differ, so
+      # an edit to the YAML reaches it the next time anything reads the
+      # settings, as it reaches every other setting. See
+      # {Lich::Common::UserDefs}.
+      #
+      # Read without the lock: one Integer read, and a reader that just misses
+      # a change sees it on its next call.
+      #
+      # @return [Integer] unique across instances; only equality is meaningful
+      attr_reader :profiles_generation
 
       # Loads one YAML file as a Hash. The file must be trusted: it is parsed
       # with YAML.unsafe_load, which can instantiate arbitrary Ruby objects.
@@ -243,7 +277,7 @@ module Lich
       end
 
       def reload_profiles(filenames = [])
-        load_files(get_profiles_glob_patterns(filenames))
+        load_files(get_profiles_glob_patterns(filenames), profiles: true)
       end
 
       def reload_data(filenames = [])
@@ -323,10 +357,14 @@ module Lich
       # (logging, YAML parsing, error messages) runs with interrupts as the
       # caller had them.
       #
+      # When +profiles+ is true and the scan evicted or (re)loaded any entry,
+      # {#profiles_generation} moves to a new value.
+      #
       # @param glob_patterns [Array<String>] glob patterns, highest precedence first
+      # @param profiles [Boolean] whether this is a profile scan
       # @return [Hash{String => String}] basename => winning path for every file found
       # @api private
-      def load_files(glob_patterns = [])
+      def load_files(glob_patterns = [], profiles: false)
         synchronize do
           safe_log "#{self.class}::#{__callee__} glob_patterns=#{glob_patterns}" if @debug
           # Build a map of filename -> filepath for all files currently on disk
@@ -342,11 +380,13 @@ module Lich
           # AND whose name matches our glob patterns. This prevents a data-dir
           # reload from evicting identically-named profile-dir entries.
           scan_dirs = glob_patterns.map { |p| File.dirname(p) }.uniq
+          cached_before = @files_cache.size
           @files_cache.delete_if do |name, info|
             scan_dirs.include?(info.path) &&
               !current_files.key?(name) &&
               glob_patterns.any? { |p| File.fnmatch(File.basename(p), name) }
           end
+          changed = @files_cache.size < cached_before
 
           current_files.each do |filename, filepath|
             # Freshness is decided by file content (SHA256), not mtime. mtime is
@@ -363,8 +403,10 @@ module Lich
                cached_file.path != File.dirname(filepath) ||
                cached_file.digest != current_digest
               cache_put_by_filepath(filepath, digest: current_digest)
+              changed = true
             end
           end
+          @profiles_generation = self.class.next_generation if profiles && changed
           current_files
         end
       end

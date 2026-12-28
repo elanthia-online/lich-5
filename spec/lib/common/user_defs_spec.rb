@@ -150,6 +150,100 @@ RSpec.describe Lich::Common::UserDefs do
     end
   end
 
+  describe 'memo_stamp' do
+    # An extender whose stamp the example sets, as GearMessages' follows
+    # the settings files.
+    let(:stamped) do
+      Module.new do
+        extend Lich::Common::UserDefs
+
+        class << self
+          attr_accessor :stamp
+
+          def cached(key, &block) = memoize(key, &block)
+
+          private
+
+          def memo_stamp = stamp
+        end
+      end
+    end
+
+    it 'never expires the memo by default (nil stamp)' do
+      calls = 0
+      3.times { defs.cached(:k) { calls += 1 } }
+      expect(calls).to eq(1)
+    end
+
+    it 'keeps every key while the stamp holds and drops them all when it changes' do
+      calls = Hash.new(0)
+      stamped.stamp = 1
+      2.times { %i[a b].each { |key| stamped.cached(key) { calls[key] += 1 } } }
+      expect(calls).to eq(a: 1, b: 1)
+
+      stamped.stamp = 2
+      %i[a b].each { |key| stamped.cached(key) { calls[key] += 1 } }
+      expect(calls).to eq(a: 2, b: 2)
+
+      stamped.cached(:a) { calls[:a] += 1 }
+      expect(calls[:a]).to eq(2)
+    end
+
+    it 'rebuilds on a change back to an earlier stamp (equality, not order)' do
+      calls = 0
+      [1, 2, 1].each do |stamp|
+        stamped.stamp = stamp
+        stamped.cached(:k) { calls += 1 }
+      end
+      expect(calls).to eq(3)
+    end
+
+    it 'leaves the memo alone when the stamp turns nil' do
+      calls = 0
+      stamped.stamp = 1
+      stamped.cached(:k) { calls += 1 }
+      stamped.stamp = nil
+      stamped.cached(:k) { calls += 1 }
+      expect(calls).to eq(1)
+    end
+
+    it 'clears the timeout-report dedup set with the memo' do
+      pattern = /a+$/
+      text = +'aaaa'
+      allow(text).to receive(:sub).with(pattern, '').and_raise(Regexp::TimeoutError)
+      stamped.stamp = 1
+      stamped.cached(:k) { :v }
+      stamped.apply_regexes(text, [pattern])
+      Lich::Messaging.clear_messages!
+
+      stamped.stamp = 2
+      stamped.cached(:k) { :v }
+      stamped.apply_regexes(text, [pattern])
+      expect(last_messages).to include('took too long')
+    end
+  end
+
+  describe 'settings_generation' do
+    around do |example|
+      saved = $setupfiles
+      example.run
+    ensure
+      $setupfiles = saved
+    end
+
+    it 'is the profiles_generation of $setupfiles' do
+      $setupfiles = double('setupfiles', profiles_generation: 42)
+      expect(defs.send(:settings_generation)).to eq(42)
+    end
+
+    it 'is nil before $setupfiles exists, or when it has no generation' do
+      $setupfiles = nil
+      expect(defs.send(:settings_generation)).to be_nil
+      $setupfiles = Object.new
+      expect(defs.send(:settings_generation)).to be_nil
+    end
+  end
+
   describe 'isolation between extending modules' do
     it 'gives each extender its own memo and timeout set' do
       other = Module.new { extend Lich::Common::UserDefs }
