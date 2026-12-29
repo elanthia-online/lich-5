@@ -104,12 +104,10 @@ module Lich
         ) do
           if %i[widget_drop pointer_release].include?(context.event)
             run_bounded_gesture(attachment, admission, message, callback, context)
+          elsif held_table_change?(component, context.event)
+            run_held_table_change(attachment, component, message[:request], callback, context)
           else
-            begin
-              callback.call(context)
-            ensure
-              @viewers.acknowledge(attachment, component, message[:request]) if held_table_change?(component, context.event)
-            end
+            callback.call(context)
           end
         end
         dispatched = true
@@ -165,6 +163,36 @@ module Lich
       # @api private
       def held_table_change?(component, event)
         component.type == :table && %i[selection_change cursor_change cell_edit].include?(event)
+      end
+
+      # Runs a held table change's callback and acknowledges the change once the
+      # server holds its value, in owner order. A selection or cursor is held
+      # since admission (ViewerStore#update), so it is acknowledged before the
+      # callback and any render the callback sends names it. A cell edit's value
+      # exists only once the callback has applied it, so it is acknowledged
+      # after; a render that went out while the callback ran (the callback's own
+      # Lich::WebUI.refresh, or another thread's) did not name it, so one more
+      # render follows the acknowledgement.
+      # @param attachment [ViewerStore::Attachment] viewer that sent the change
+      # @param component [Component] table the change was applied to
+      # @param request [Integer, nil] the change's request ID
+      # @param callback [#call] captured server binding
+      # @param context [EventContext] validated change
+      # @return [void]
+      # @api private
+      def run_held_table_change(attachment, component, request, callback, context)
+        unless context.event == :cell_edit
+          @viewers.acknowledge(attachment, component, request)
+          return callback.call(context)
+        end
+
+        before = @viewers.delivered_generation(attachment)
+        begin
+          callback.call(context)
+        ensure
+          @viewers.acknowledge(attachment, component, request)
+          schedule_refresh(attachment.page) if request.is_a?(Integer) && @viewers.delivered_generation(attachment) != before
+        end
       end
 
       # Evaluate guarded proposals in owner order against current live selection.

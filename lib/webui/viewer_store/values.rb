@@ -70,10 +70,11 @@ module Lich
 
       # Names a table change (selection, cursor or cell edit) as handled in the
       # next render's input_requests, so the browser stops holding it over
-      # renders built before then. The runtime calls this from the owner queue
-      # after the change's callback, so the acknowledgement follows callback
-      # order: a guarded selection is committed only when its job runs, and a
-      # later cursor change must not acknowledge it first. Request IDs only grow.
+      # renders built before then. The runtime calls this from the change's own
+      # owner job (Runtime#run_held_table_change, #dispatch_guarded_selection),
+      # so the acknowledgement follows callback order: a guarded selection is
+      # committed only when its job runs, and a later cursor change must not
+      # acknowledge it first. Request IDs only grow.
       # @param attachment [Attachment] viewer that sent the change
       # @param component [Component] table the change was applied to
       # @param request [Integer, nil] the change's request ID
@@ -85,6 +86,14 @@ module Lich
           current = attachment.input_requests[component.cid]
           attachment.input_requests[component.cid] = request if current.nil? || request > current
         end
+      end
+
+      # The generation of the render last delivered to this viewer, so the
+      # runtime can tell whether a render went out while a callback ran.
+      # @param attachment [Attachment] exact viewer/page association
+      # @return [Integer, nil] nil before the first delivery
+      def delivered_generation(attachment)
+        @mutex.synchronize { attachment.delivered_generation }
       end
 
       # Applies a validated interaction to the corresponding viewer-local control state.

@@ -1871,7 +1871,7 @@ RSpec.describe Lich::WebUI::Runtime do
     end
 
     %w[selection_change cursor_change cell_edit].each do |name|
-      it "acknowledges a #{name} only after its callback has run" do
+      it "acknowledges a #{name} only once its owner job runs" do
         payloads = { 'selection_change' => { rows: ['b'] }, 'cursor_change' => { row: 'b' },
                      'cell_edit' => { row: 'b', column: 'on', value: true } }
         page = table_page("ack-#{name}", { name.to_sym => proc {} })
@@ -1921,6 +1921,68 @@ RSpec.describe Lich::WebUI::Runtime do
       end
       expect(restoring['input_requests']).to include(table => 5)
       expect(restoring.dig('tree', 'children', 0, 'props', 'selected')).to eq(['a'])
+    end
+
+    # Renders sent after the first +before+, oldest first, once the block accepts them.
+    def renders_after(before)
+      Timeout.timeout(2) do
+        loop do
+          renders = first_connection.sent.select { |message| message['type'] == 'render' }.drop(before)
+          return renders if yield(renders)
+
+          sleep 0.005
+        end
+      end
+    end
+
+    %w[selection_change cursor_change].each do |name|
+      it "acknowledges a #{name} in a render its own callback sends" do
+        payloads = { 'selection_change' => { rows: ['b'] }, 'cursor_change' => { row: 'b' } }
+        page = table_page("ack-self-#{name}", { name.to_sym => proc { |context| runtime.refresh(context.page) } })
+        address, render = attach(first_connection, page)
+        table = render.dig('tree', 'children', 0, 'cid')
+        before = first_connection.sent.count { |message| message['type'] == 'render' }
+        expect(send_event(address, render, name, payloads.fetch(name), 5)).to eq(:queued)
+        drain
+        own = renders_after(before) { |renders| renders.any? }.first
+        expect(own['input_requests']).to include(table => 5)
+      end
+    end
+
+    # A native cell_edit callback that changes the value and refreshes the page
+    # sends its render before the edit is acknowledged; the browser must still
+    # end on the callback's value, not the text the user typed (#2790 review).
+    it 'ends on the value a cell_edit callback stored when the callback refreshes the page itself' do
+      stored = 'old'
+      store_and_refresh = proc do |context|
+        stored = context.payload[:value].upcase
+        runtime.refresh(context.page)
+      end
+      edited = Lich::WebUI::Page.new(owner: owner, id: 'ack-cell-refresh', title: 'cells') do
+        table(key: 'rows', columns: [{ key: 'name', label: 'Name', editor: { type: 'text' } }],
+              rows: [{ key: 'a', cells: { name: stored } }], selection: :single, on: { cell_edit: store_and_refresh })
+      end
+      registry.register(edited)
+      address, render = attach(first_connection, edited)
+      table = render.dig('tree', 'children', 0, 'cid')
+      before = first_connection.sent.count { |message| message['type'] == 'render' }
+      expect(send_event(address, render, 'cell_edit', { row: 'a', column: 'name', value: 'typed' }, 5)).to eq(:queued)
+      drain
+      cell = ->(message) { message.dig('tree', 'children', 0, 'props', 'rows', 0, 'cells', 'name') }
+      renders = renders_after(before) { |sent| sent.any? { |message| (message['input_requests'] || {})[table].to_i >= 5 } }
+      acknowledged = renders.find { |message| (message['input_requests'] || {})[table].to_i >= 5 }
+      expect(cell.call(acknowledged)).to eq('TYPED')
+      expect(cell.call(renders.last)).to eq('TYPED')
+    end
+
+    it 'sends no extra render after a cell_edit whose callback rendered nothing' do
+      page = table_page('ack-cell-quiet', { cell_edit: proc {} })
+      address, render = attach(first_connection, page)
+      before = first_connection.sent.count { |message| message['type'] == 'render' }
+      expect(send_event(address, render, 'cell_edit', { row: 'b', column: 'on', value: true }, 5)).to eq(:queued)
+      drain
+      sleep 0.1
+      expect(first_connection.sent.count { |message| message['type'] == 'render' }).to eq(before)
     end
 
     it 'acknowledges a change whose callback raised, so the browser stops holding it' do
