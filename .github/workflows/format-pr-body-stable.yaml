@@ -22,6 +22,13 @@
 ##   only have written notes from an older commit, and the next run, which the
 ##   push or edit triggers, sees the sentinel name a commit the branch has left
 ##   and reformats.
+## - So a maintainer's edit to the formatted body sticks while it keeps the
+##   sentinel, until the release branch moves. Deleting the sentinel (or a
+##   branch move) rebuilds the body from CHANGELOG.md, so removed bullets come
+##   back; edit the notes through the PR titles or Release Please instead.
+## - GitHub starts no pull_request run while the PR has a merge conflict.
+##   Release Please rebuilds its branch on main at every update, so the release
+##   PR does not stay conflicted.
 ##
 ## Block scalars for `if:`:
 ## - Prefer the folded scalar (>) for multi-line expressions because GitHub's `if:`

@@ -92,6 +92,9 @@ runs:
         BREAK_AUTO: ${{ inputs.break_autolinks_in_bullets }}
         PR_NUMBER: ${{ inputs.pr_number }}
       with:
+        # No other run retries a failed one, so ride out transient API errors
+        # (5xx, rate limits) here. 404 and 422 still fail at once.
+        retries: 3
         script: |
           const MODE = process.env.MODE; // 'beta' or 'stable'
           const SOURCE = process.env.NOTES_SOURCE; // 'body' or 'changelog'
@@ -124,12 +127,13 @@ runs:
           // CHANGELOG.md on the release branch and to the PR body. A commit never
           // changes, so notes read at a commit SHA cannot be replaced by a later
           // writer the way the PR body (which this step overwrites) can.
+          // The raw media type has no 1 MB cap, unlike the JSON (base64) form.
           async function getChangelogNotes(sha) {
-            const { data } = await github.rest.repos.getContent({ owner, repo, path: 'CHANGELOG.md', ref: sha });
-            if (Array.isArray(data) || data.type !== 'file' || data.encoding !== 'base64') {
-              throw new Error(`CHANGELOG.md at ${sha} is not a readable file.`);
-            }
-            const lines = Buffer.from(data.content, 'base64').toString('utf8').split(/\r?\n/);
+            const { data } = await github.rest.repos.getContent({
+              owner, repo, path: 'CHANGELOG.md', ref: sha, mediaType: { format: 'raw' },
+            });
+            if (typeof data !== 'string') throw new Error(`CHANGELOG.md at ${sha} is not a readable file.`);
+            const lines = data.split(/\r?\n/);
             const isVersionHeading = l => /^#{2,3}\s*\[\s*v?\d+\.\d+\.\d+/.test(l);
             const start = lines.findIndex(isVersionHeading);
             if (start < 0) throw new Error(`CHANGELOG.md at ${sha} has no release entry.`);

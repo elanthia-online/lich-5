@@ -50,6 +50,57 @@ function condition(expr, ctx) {
   return m[2] === '==' ? actual === m[3] : actual !== m[3];
 }
 
+// Job-level `if:`: ==, !=, !, &&, ||, parentheses, string literals, context
+// paths (with `.*.` filters) and contains/startsWith/join.
+function evaluate(expr, ctx) {
+  const src = String(expr).trim().replace(/^\$\{\{([\s\S]*)\}\}$/, '$1');
+  const tokens = src.match(/'(?:[^']|'')*'|==|!=|&&|\|\||[!(),]|[A-Za-z_][\w-]*(?:\.(?:\*|[A-Za-z_][\w-]*))*|\S/g);
+  let i = 0;
+  const peek = () => tokens[i];
+  const take = t => { assert.equal(tokens[i], t, `expected ${t} in: ${src}`); i++; };
+  const truthy = v => !(v === '' || v == null || v === false || v === 0);
+  const path = p => p.split('.').reduce((v, k) => {
+    if (k === '*') return Array.isArray(v) ? v : [];
+    return Array.isArray(v) ? v.map(x => (x == null ? undefined : x[k])) : (v == null ? undefined : v[k]);
+  }, ctx);
+  const fns = {
+    contains: (h, n) => (Array.isArray(h) ? h.some(x => String(x).toLowerCase() === String(n).toLowerCase())
+      : String(h ?? '').toLowerCase().includes(String(n).toLowerCase())),
+    startsWith: (h, n) => String(h ?? '').toLowerCase().startsWith(String(n).toLowerCase()),
+    join: (a, sep = ',') => (Array.isArray(a) ? a.join(sep) : String(a ?? '')),
+  };
+  function primary() {
+    const t = tokens[i++];
+    assert.ok(t !== undefined, `unexpected end of: ${src}`);
+    if (t === '(') { const v = or(); take(')'); return v; }
+    if (t === '!') return !truthy(primary());
+    if (t.startsWith("'")) return t.slice(1, -1).replace(/''/g, "'");
+    if (peek() === '(') {
+      assert.ok(fns[t], `unsupported function ${t}`);
+      take('(');
+      const args = [];
+      while (peek() !== ')') { args.push(or()); if (peek() === ',') take(','); }
+      take(')');
+      return fns[t](...args);
+    }
+    assert.match(t, /^[A-Za-z_]/, `unexpected token ${t} in: ${src}`);
+    return path(t);
+  }
+  function eq() {
+    const left = primary();
+    if (peek() !== '==' && peek() !== '!=') return left;
+    const op = tokens[i++];
+    const right = primary();
+    const same = String(left ?? '').toLowerCase() === String(right ?? '').toLowerCase();
+    return op === '==' ? same : !same;
+  }
+  function and() { let v = eq(); while (peek() === '&&') { i++; const r = eq(); v = truthy(v) && truthy(r); } return v; }
+  function or() { let v = and(); while (peek() === '||') { i++; const r = and(); v = truthy(v) || truthy(r); } return v; }
+  const v = or();
+  assert.equal(i, tokens.length, `trailing tokens in: ${src}`);
+  return truthy(v);
+}
+
 // ---- Fixtures -------------------------------------------------------------
 const OWNER = 'elanthia-online';
 const REPO = 'lich-5';
@@ -89,7 +140,6 @@ function makeServer({ body, refSha, commits, titles = TITLES, prState = 'open' }
             if (Number(pull_number) === PR) {
               return { data: { number: PR, state: s.prState, body: s.body, title: 'chore(main): release 5.23.1',
                 user: { login: APP }, labels: [{ name: 'autorelease: pending' }], base: { ref: 'main' },
-                // pulls.get can report the previous head for ~20 s after a push.
                 head: { ref: BRANCH, sha: s.prHeadSha } } };
             }
             if (!s.titles[pull_number]) throw notFound();
@@ -112,10 +162,11 @@ function makeServer({ body, refSha, commits, titles = TITLES, prState = 'open' }
           },
         },
         repos: {
-          getContent: async ({ path, ref }) => {
+          getContent: async ({ path, ref, mediaType }) => {
             await tick('repos.getContent');
             const sha = ref === BRANCH || ref === `refs/heads/${BRANCH}` ? s.refSha : ref;
             if (path !== 'CHANGELOG.md' || !(sha in s.commits)) throw notFound();
+            if (mediaType && mediaType.format === 'raw') return { data: s.commits[sha] };
             return { data: { type: 'file', encoding: 'base64', content: Buffer.from(s.commits[sha]).toString('base64') } };
           },
         },
@@ -126,8 +177,9 @@ function makeServer({ body, refSha, commits, titles = TITLES, prState = 'open' }
   };
   // Release Please refreshing the PR with the App token: it pushes the branch,
   // then edits the title and body. Each write emits a pull_request event.
+  // pulls.get keeps reporting the old head.sha throughout (it lags ~20 s).
   s.rpPush = (sha, notes) => { s.commits[sha] = changelog(notes); s.refSha = sha; return 'synchronize'; };
-  s.rpEdit = notes => { s.body = rawBody(notes); s.prHeadSha = s.refSha; return 'edited'; };
+  s.rpEdit = notes => { s.body = rawBody(notes); return 'edited'; };
   return s;
 }
 
@@ -176,16 +228,20 @@ async function runComposite(inputs, github, context) {
 }
 
 // ---- Runs, as the two formatter workflows create them -----------------------
-function payloadFor(event) {
+function payloadFor(event, { number = PR, login = APP, base = 'main', labels = ['autorelease: pending'] } = {}) {
   if (event === 'workflow_run') return { workflow_run: { name: 'Prepare Stable Release', conclusion: 'success' } };
-  return { action: event, number: PR, pull_request: { number: PR, user: { login: APP }, base: { ref: 'main' },
-    labels: [{ name: 'autorelease: pending' }] } };
+  return { action: event, number, pull_request: { number, user: { login }, base: { ref: base },
+    labels: labels.map(name => ({ name })) } };
 }
 const eventName = event => (event === 'workflow_run' ? 'workflow_run' : 'pull_request');
-function groupOf(workflow, event) {
-  const ctx = { github: { workflow: workflow.name, event_name: eventName(event), event: payloadFor(event) } };
-  return interpolate(workflow.concurrency.group, ctx);
+const githubCtx = (workflow, event, pr) =>
+  ({ github: { workflow: workflow.name, event_name: eventName(event), event: payloadFor(event, pr) } });
+function groupOf(workflow, event, pr) {
+  return interpolate(workflow.concurrency.group, githubCtx(workflow, event, pr));
 }
+// Whether a workflow's format job runs for an event on a PR.
+const jobRuns = (workflow, event, pr) =>
+  Object.values(workflow.jobs).some(j => evaluate(j.if ?? 'true', githubCtx(workflow, event, pr)));
 function stableRunFor(event) {
   const name = eventName(event);
   if (!stable.on[name]) return null;
@@ -204,7 +260,7 @@ function stableRunFor(event) {
 // stable release PR its job is skipped, but the run still joins its group.
 const prereleaseRunFor = event => (eventName(event) === 'pull_request'
   ? { label: `prerelease/${event}`, group: groupOf(prerelease, event), noop: true } : null);
-assert.match(String(Object.values(prerelease.jobs)[0].if), /pre\/beta/, 'prerelease job no longer gated to pre/beta');
+assert.equal(jobRuns(prerelease, 'edited'), false, 'the prerelease formatter job must skip the stable release PR');
 
 // Runs one event creates, in creation order. `prereleaseFirst` picks which of
 // the two workflows' runs GitHub creates first for a pull_request event.
@@ -310,6 +366,26 @@ const formatted = body => /<!-- FORMATTER:v1 [^>]*mode=stable[^>]*-->\s*$/.test(
   check(groupOf(stable, 'edited') !== groupOf(prerelease, 'edited'),
     'stable and prerelease formatters use different concurrency groups for the same PR',
     `both: ${groupOf(stable, 'edited')}`);
+  // Another PR's runs (the job skipped) must not share the release PR's group.
+  check(groupOf(stable, 'edited') !== groupOf(stable, 'edited', { number: PR + 1, login: 'someone' }),
+    'the stable concurrency group is per PR', `both: ${groupOf(stable, 'edited')}`);
+  // Release Please's App-token writes arrive as these events.
+  const types = (stable.on.pull_request && stable.on.pull_request.types) || [];
+  const missingTypes = ['opened', 'reopened', 'labeled', 'synchronize', 'edited'].filter(t => !types.includes(t));
+  check(missingTypes.length === 0, 'the stable formatter runs on every event a release PR update emits',
+    `missing: ${missingTypes.join(', ')}`);
+  // The job gate, evaluated: release PRs by the App or the legacy bots run;
+  // other PRs, unlabelled ones and other bases do not.
+  for (const [pr, expected, label] of [
+    [{}, true, 'App-authored release PR'],
+    [{ login: 'github-actions[bot]' }, true, 'legacy github-actions[bot] release PR'],
+    [{ login: 'release-please[bot]' }, true, 'legacy release-please[bot] release PR'],
+    [{ login: 'MahtraDR' }, false, 'PR by a person'],
+    [{ labels: ['autorelease: tagged'] }, false, 'PR without autorelease: pending'],
+    [{ base: 'pre/beta' }, false, 'PR against pre/beta'],
+  ]) {
+    check(jobRuns(stable, 'edited', pr) === expected, `stable job ${expected ? 'runs' : 'skips'} for ${label}`);
+  }
 
   // 2. Every ordering of one formatter run against a Release Please refresh.
   const firstEvent = stable.on.workflow_run ? 'workflow_run' : 'edited';
@@ -356,6 +432,22 @@ const formatted = body => /<!-- FORMATTER:v1 [^>]*mode=stable[^>]*-->\s*$/.test(
     const res = await execute(server, stableRunFor('labeled'));
     check(!res.failed && server.body.includes('/pull/202)') && server.writes === writes + 1,
       `stale formatted body with ${label} is reformatted from the branch`, res.failed || server.body);
+  }
+
+  // 3b. The branch moves between compose and the re-read, with the body still
+  //     unchanged (Release Please has pushed but not yet edited): that attempt
+  //     must not PATCH; the next one composes from the new head.
+  {
+    const server = makeServer({ body: rawBody(NOTES_A), refSha: SHA_A, commits: { [SHA_A]: changelog(NOTES_A) } });
+    let getRefs = 0;
+    const client = server.client;
+    server.client = () => client(async (k, name) => {
+      if (name === 'git.getRef' && ++getRefs === 2) server.rpPush(SHA_B, NOTES_B);
+    });
+    const res = await execute(server, stableRunFor('edited'));
+    check(!res.failed && getRefs >= 2 && server.writes === 1 && server.body.includes('/pull/202)'),
+      'a head move between compose and re-read discards that attempt and writes once, from the new head',
+      res.failed || `writes ${server.writes}, getRef calls ${getRefs}\n${server.body}`);
   }
 
   // 4. An up-to-date formatted body is left alone (no write).
