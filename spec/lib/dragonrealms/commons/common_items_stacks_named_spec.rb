@@ -157,6 +157,184 @@ RSpec.describe Lich::DragonRealms::DRCI do
     end
   end
 
+  # lich-5#2756. The real 418-item capture (spec/fixtures/inventory/
+  # dr_full_inventory.xml) holds both shapes: a worn eddy #40235966, the
+  # only item with an in_selector, with wallets, sewing needles and a beer
+  # barrel inside it that carry none; and a worn multi-strapped carryall
+  # #40235910 with sewing needles #40235913 and a mortar #40235928 inside it.
+  describe '.reachable_feed_item?' do
+    let(:capture) { File.read(File.join(FIXTURE_DIR, 'inventory', 'dr_full_inventory.xml')) }
+
+    # Parses the capture, after +edit+ (if any) rewrites its XML, and
+    # returns the snapshot.
+    #
+    # @param edit [Proc, nil] String -> String
+    # @return [Lich::Common::Inventory::Snapshot]
+    def capture_snapshot(edit = nil)
+      inventory.observe(edit ? edit.call(capture.dup) : capture)
+      inventory.instance_variable_get(:@snapshot)
+    end
+
+    # The capture with +attrs+ added to item +id+'s element.
+    #
+    # @return [Proc]
+    def with_attrs(id, attrs)
+      ->(xml) { xml.sub(/(<i id='#{id}' [^>]*?)\/>/) { "#{Regexp.last_match(1)} #{attrs}/>" } }
+    end
+
+    # The capture with +items+ appended inside the inventoryManager element.
+    #
+    # @return [Proc]
+    def with_items(*items)
+      ->(xml) { xml.sub('</inventoryManager>', "#{items.join}</inventoryManager>") }
+    end
+
+    def reachable?(snapshot, id)
+      item = snapshot[id]
+      raise "no item #{id} in the snapshot" unless item
+
+      described_class.reachable_feed_item?(item)
+    end
+
+    context 'with an item in a container inside the eddy' do
+      it 'is not reachable: an infuser stone in a leather wallet inside the eddy' do
+        snapshot = capture_snapshot
+        expect(snapshot['40236439'].parent_item.id).to eq('40235966')
+        expect(snapshot['40236439'].in_selector).to be_nil
+        expect(reachable?(snapshot, '40236440')).to be(false)
+      end
+
+      it 'is not reachable: cotton thread in sewing needles inside the eddy' do
+        expect(reachable?(capture_snapshot, '40236442')).to be(false)
+      end
+
+      it 'is not reachable: an item in the beer barrel inside the eddy' do
+        snapshot = capture_snapshot(with_items(feed_item('99000001', 'in,40236470', 'an,infuser,stone')))
+        expect(reachable?(snapshot, '99000001')).to be(false)
+      end
+
+      it 'is not reachable in a renamed barrel either, so the eddy, not the trash noun, decides it' do
+        renamed = lambda do |xml|
+          with_items(feed_item('99000001', 'in,40236470', 'an,infuser,stone')).call(xml.sub('dragonwood beer,barrel', 'dragonwood beer,keg'))
+        end
+        snapshot = capture_snapshot(renamed)
+        expect(snapshot['40236470'].noun).to eq('keg')
+        expect(reachable?(snapshot, '99000001')).to be(false)
+      end
+
+      it 'leaves every such item out of carried_named and stacks_named' do
+        snapshot = capture_snapshot
+        expect(described_class.carried_named('infuser stone', snapshot: snapshot)).to eq([])
+        expect(described_class.stacks_named('infuser stone', snapshot: snapshot)).to eq([])
+        expect(described_class.carried_named('cotton thread', snapshot: snapshot).map(&:id)).not_to include('40236442')
+      end
+    end
+
+    it 'is not reachable directly in the eddy, as before' do
+      expect(reachable?(capture_snapshot, '40236441')).to be(false)
+    end
+
+    context 'with an item in an open container inside an ordinary worn container' do
+      it 'is reachable: thread in sewing needles, and salve in a mortar, inside the worn carryall' do
+        snapshot = capture_snapshot
+        expect(reachable?(snapshot, '40235914')).to be(true)
+        expect(reachable?(snapshot, '40235929')).to be(true)
+      end
+
+      it 'is still found by carried_named, next to the thread directly in the carryall and the pack' do
+        ids = described_class.carried_named('cotton thread', snapshot: capture_snapshot).map(&:id)
+        expect(ids).to contain_exactly('40235917', '40235914', '40236013')
+      end
+
+      it 'is not reachable when the carryall around it is closed' do
+        snapshot = capture_snapshot(with_attrs('40235910', "flags='closed'"))
+        expect(snapshot['40235913']).not_to be_closed
+        expect(reachable?(snapshot, '40235914')).to be(false)
+        expect(reachable?(snapshot, '40235917')).to be(false)
+      end
+
+      context 'with a pouch inside the sewing needles, three containers deep' do
+        let(:in_needles) do
+          with_items(feed_item('99000010', 'in,40235913', 'a,leather,pouch', "in_max='10'"),
+                     feed_item('99000011', 'in,99000010', 'an,infuser,stone'))
+        end
+
+        it 'is reachable while the pouch, the needles and the carryall are all open' do
+          expect(reachable?(capture_snapshot(in_needles), '99000011')).to be(true)
+        end
+
+        it 'is not reachable when the needles in the middle are closed, though the carryall is open' do
+          snapshot = capture_snapshot(->(xml) { with_attrs('40235913', "flags='closed'").call(in_needles.call(xml)) })
+          expect(snapshot['40235910']).not_to be_closed
+          expect(reachable?(snapshot, '99000011')).to be(false)
+        end
+
+        it 'is not reachable when the needles in the middle carry an in_selector' do
+          snapshot = capture_snapshot(->(xml) { with_attrs('40235913', "in_selector='my portal in #40235913'").call(in_needles.call(xml)) })
+          expect(reachable?(snapshot, '99000011')).to be(false)
+        end
+      end
+
+      it 'is not reachable when a container further out carries an in_selector' do
+        snapshot = capture_snapshot(with_attrs('40235910', "in_selector='my watery portal in #40235910'"))
+        expect(reachable?(snapshot, '40235914')).to be(false)
+      end
+
+      it "is not reachable when the carryall has a player's custom_trash_storage noun" do
+        Lich::DragonRealms::CustomSubstitutions.reset!
+        allow(Lich::DragonRealms::CustomSubstitutions)
+          .to receive(:get_settings).and_return(OpenStruct.new(custom_trash_storage: ['carryall']))
+        expect(reachable?(capture_snapshot, '40235914')).to be(false)
+      ensure
+        Lich::DragonRealms::CustomSubstitutions.reset!
+      end
+
+      it 'is not reachable when the listing lacks the carryall the needles are in' do
+        snapshot = capture_snapshot(->(xml) { xml.sub(/<i id='40235910' [^>]*\/>/, '') })
+        expect(snapshot['40235910']).to be_nil
+        expect(snapshot['40235913'].parent_id).to eq('40235910')
+        expect(reachable?(snapshot, '40235914')).to be(false)
+      end
+
+      it 'is not reachable when a container is "on" one the listing lacks' do
+        snapshot = capture_snapshot(with_items(feed_item('99000012', 'on,88888888', 'a,leather,pouch', "in_max='10'"),
+                                               feed_item('99000013', 'in,99000012', 'an,infuser,stone')))
+        expect(snapshot['99000012'].parent_item).to be_nil
+        expect(reachable?(snapshot, '99000013')).to be(false)
+      end
+
+      it 'is still not reachable when it was thrown away' do
+        snapshot = capture_snapshot
+        described_class.note_thrown_away('40235914')
+        expect(reachable?(snapshot, '40235914')).to be(false)
+      end
+    end
+
+    it 'is reachable in a held open bag, with no container around it' do
+      snapshot = capture_snapshot(with_items(feed_item('99000002', 'lefthand,player', 'a,leather,pouch', "in_max='10'"),
+                                             feed_item('99000003', 'in,99000002', 'an,infuser,stone')))
+      expect(reachable?(snapshot, '99000003')).to be(true)
+    end
+
+    it 'gives false, without hanging, for containers whose locs form a cycle' do
+      snapshot = snapshot_of(feed_item('1', 'in,2', 'a,leather,pouch', "in_max='10'"),
+                             feed_item('2', 'in,1', 'a,leather,pouch', "in_max='10'"),
+                             feed_item('3', 'in,1', 'an,infuser,stone'))
+      expect(snapshot['1'].parent_item.parent_item).to equal(snapshot['1'])
+      expect(reachable?(snapshot, '3')).to be(false)
+    end
+
+    it 'gives false for a chain of containers deeper than Inventory::MAX_TREE_DEPTH, true just inside it' do
+      depth = Lich::Common::Inventory::MAX_TREE_DEPTH
+      chain = ->(n) { (1..n).map { |i| feed_item((900_000 + i).to_s, i == 1 ? 'worn,player' : "in,#{900_000 + i - 1}", 'a,leather,pouch', "in_max='10'") } }
+      deep = snapshot_of(*chain.call(depth + 1), feed_item('999999', "in,#{900_001 + depth}", 'an,infuser,stone'))
+      expect(reachable?(deep, '999999')).to be(false)
+      inventory.reset!
+      within = snapshot_of(*chain.call(depth), feed_item('999999', "in,#{900_000 + depth}", 'an,infuser,stone'))
+      expect(reachable?(within, '999999')).to be(true)
+    end
+  end
+
   describe '.count_stack' do
     def replies(reply)
       allow(Lich::DragonRealms::DRC).to receive(:bput).and_return(reply)

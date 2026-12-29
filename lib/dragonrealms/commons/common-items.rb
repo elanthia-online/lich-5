@@ -996,21 +996,64 @@ module Lich
         (item.long || item.name).to_s.sub(FEED_NAME_ARTICLE, '').strip.downcase
       end
 
-      # Whether a get by id reaches an inventory feed item: it sits directly
-      # in an open container ("in" relation), not in one reached another way
-      # (an eddy's +in_selector+), not in a trash can (a worn bucket lists
-      # what was dropped in until it is flushed, {trash_storage}, the player's
-      # +custom_trash_storage+ included), and was not thrown away
-      # ({thrown_away?}).
+      # Whether a get by id reaches an inventory feed item: it sits in an
+      # open container ("in" relation), was not thrown away ({thrown_away?}),
+      # and neither its container nor any container around that one
+      # ({reachable_feed_bags?}) is closed, reached another way (an eddy's
+      # +in_selector+) or a trash can.
+      #
+      # Every container up the chain counts, not only the item's own: the
+      # feed gives an +in_selector+ only to the eddy itself, not to a barrel
+      # or pouch inside it, yet for an item in such a pouch `get #<id>` and
+      # `get #<id> from my portal` answer "What were you referring to?" (in
+      # game, 2026-12-01 and 2026-12-05; lich-5#2756). A pouch inside a
+      # closed container or a trash can is out of reach the same way its
+      # own contents would be.
       #
       # @param item [Lich::Common::Inventory::Item]
       # @return [Boolean]
+      # @example An infuser stone in a wallet inside an eddy
+      #   DRCI.reachable_feed_item?(snapshot['40236440']) #=> false
+      # @example Thread in sewing needles inside a worn carryall
+      #   DRCI.reachable_feed_item?(snapshot['40235914']) #=> true
       def reachable_feed_item?(item)
         bag = item.parent_item
-        return false unless item.relation == 'in' && !bag.nil? && bag.container? && !bag.closed? && bag.in_selector.nil?
+        return false unless item.relation == 'in' && !bag.nil?
 
-        !trash_storage.include?(bag.noun.to_s.downcase) && !thrown_away?(item.id)
+        reachable_feed_bags?(bag) && !thrown_away?(item.id)
       end
+
+      # Whether +bag+ and every container around it, up to the outermost one
+      # (worn, held or on the ground), lets a get by id through: none is
+      # closed, none has an +in_selector+ (reached another way, as an eddy is
+      # through its portal), and none has a trash can's noun ({trash_storage},
+      # the player's +custom_trash_storage+ included: a worn bucket lists
+      # what was dropped in until it is flushed, and a pouch dropped in went
+      # with whatever it holds).
+      #
+      # A chain the feed doesn't finish counts as out of reach: a container
+      # "in" or "on" another the listing doesn't hold (its parent is unknown,
+      # so whether that is open is too), or a chain deeper than
+      # {Lich::Common::Inventory::MAX_TREE_DEPTH}, which a +loc+ cycle always
+      # is (the walk is bounded, so a cycle ends it too). The callers then
+      # fall back to a TAP or a search by name rather than a get that fails.
+      #
+      # @param bag [Lich::Common::Inventory::Item] the item's own container
+      # @return [Boolean]
+      # @api private
+      def reachable_feed_bags?(bag)
+        trash = trash_storage
+        Lich::Common::Inventory::MAX_TREE_DEPTH.times do
+          return false if bag.closed? || !bag.in_selector.nil? || trash.include?(bag.noun.to_s.downcase)
+
+          outer = bag.parent_item
+          return !%w[in on].include?(bag.relation) if outer.nil?
+
+          bag = outer
+        end
+        false
+      end
+      private_class_method :reachable_feed_bags?
 
       # The items carried whose full name is exactly +full_name+
       # ({feed_full_name}) and that a get by id reaches
@@ -1035,8 +1078,8 @@ module Lich
         snapshot.all.select { |item| reachable_feed_item?(item) && feed_full_name(item) == wanted }
       end
 
-      # The items carried that a name means, in hand or directly in an open
-      # container a get reaches ({reachable_feed_item?}), in the feed's order.
+      # The items carried that a name means, in hand or in a container a get
+      # by id reaches ({reachable_feed_item?}), in the feed's order.
       # The name's last word is the item's noun (a trailing "s" aside) and each
       # other word is a word of the item's full name ({feed_full_name}): "coal
       # nugget" means "a massive coal nugget", "alcohol" means "some grain
