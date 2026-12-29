@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'digest'
+require 'json'
 require_relative 'settings_form'
 
 module Lich
@@ -50,9 +52,8 @@ module Lich
         if @lists.key?(key)
           overrides.delete(:label)
           definition = @lists.fetch(key)
-          rows = definition.fetch(:rows).call.each_with_index.map do |cells, index|
-            { key: "row-#{index}", cells: cells }
-          end
+          cells = definition.fetch(:rows).call
+          rows = row_keys(cells).zip(cells).map { |row_key, row_cells| { key: row_key, cells: row_cells } }
           @tables[key] = tree.table(key: key.to_s, columns: definition.fetch(:columns), rows: rows,
                                     selection: :single, selected: @selection[key] ? [@selection[key]] : [], **overrides,
                                     on: { selection_change: proc { |event| @selection[key] = event.payload[:rows].first } })
@@ -82,7 +83,8 @@ module Lich
           @selection.delete(key)
           @list_revision[key] += 1 if definition[:clear_after_add]
         elsif @selection[key]
-          definition.fetch(:delete).call(@selection[key].delete_prefix('row-').to_i)
+          index = row_keys(definition.fetch(:rows).call).index(@selection[key])
+          definition.fetch(:delete).call(index) if index
           @selection.delete(key)
         end
         @values[key] = definition.fetch(:value).call
@@ -90,8 +92,8 @@ module Lich
         WebUI.refresh(@page)
       end
 
-      # Row keys are positional and a rendered selection never replaces a viewer's own,
-      # so the acting viewer's highlight is cleared along with the form's selection.
+      # A rendered selection never replaces a viewer's own, so the acting
+      # viewer's highlight is cleared along with the form's selection.
       # A refused write, such as for a disconnected viewer, which keeps its own
       # selection if it resumes, is skipped and never stops the refresh.
       # @return [void]
@@ -102,6 +104,21 @@ module Lich
         @page.set(table.cid, :selected, [], viewer: event.viewer_id)
       rescue Error
         nil
+      end
+
+      # Keys rows by their content, numbering identical rows in order, so a key
+      # keeps naming the same entry when an Add or Delete moves it. A selection
+      # sent against an older list, whose stale event the server applies to the
+      # current one (ViewerStore#stale_target), then selects that entry or
+      # nothing, never the entry that took its position.
+      # @param rows [Array<Hash>] row cells in display order
+      # @return [Array<String>] one row key per row
+      def row_keys(rows)
+        seen = Hash.new(0)
+        rows.map do |cells|
+          digest = Digest::SHA256.hexdigest(JSON.generate(cells))[0, 16]
+          "row-#{digest}-#{(seen[digest] += 1) - 1}"
+        end
       end
 
       # Reads current caller-owned lists before delegating ordinary field persistence.

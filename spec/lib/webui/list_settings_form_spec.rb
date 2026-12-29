@@ -76,8 +76,9 @@ RSpec.describe Lich::WebUI::ListSettingsForm do
 
   it 'clears the acting viewer selection after Add so Delete cannot act on a stale highlight' do
     form.show
-    select_row('row-1')
-    expect(highlight).to eq(['row-1'])
+    second = table.props[:rows][1][:key]
+    select_row(second)
+    expect(highlight).to eq([second])
     event('Add', 'added')
     expect(highlight).to eq([])
     event('Delete')
@@ -86,7 +87,7 @@ RSpec.describe Lich::WebUI::ListSettingsForm do
 
   it 'does not leave the viewer selection on the row that moved into a deleted position' do
     form.show
-    select_row('row-0')
+    select_row(table.props[:rows][0][:key])
     event('Delete')
     expect(items).to eq(%w[duplicate duplicate])
     expect(highlight).to eq([])
@@ -94,9 +95,33 @@ RSpec.describe Lich::WebUI::ListSettingsForm do
     expect(items).to eq(%w[duplicate duplicate])
   end
 
+  # A stale selection the server applies to the current list (#2609) must
+  # name the entry the user clicked, never the one that took its position.
+  it 'keys each row by its content, so a key keeps naming its entry when the list changes' do
+    form.show
+    keys = -> { table.props[:rows].to_h { |row| [row[:key], row[:cells]['text']] } }
+    before = keys.call
+    expect(before.length).to eq(3)
+    items.unshift('inserted first')
+    event('Add', 'added')
+    expect(keys.call).to include(before)
+    target = before.key('Keep spaces  ')
+    select_row(target)
+    event('Delete')
+    expect(items).to eq(['inserted first', 'duplicate', 'duplicate', 'added'])
+  end
+
+  it 'deletes nothing when the selected key is no longer in the list' do
+    form.show
+    select_row(table.props[:rows][0][:key])
+    items.shift
+    event('Delete')
+    expect(items).to eq(%w[duplicate duplicate])
+  end
+
   it 'still deletes and refreshes when the acting viewer has left before its callback runs' do
     form.show
-    select_row('row-0')
+    select_row(table.props[:rows][0][:key])
     viewers.close(connection_id: 'fixture', address: attachment.address)
     expect { event('Delete') }.to(change { form.page.last_render.generation })
     expect(items).to eq(%w[duplicate duplicate])

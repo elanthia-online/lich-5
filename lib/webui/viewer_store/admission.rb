@@ -73,8 +73,16 @@ module Lich
       # retry sent after the refusal could land behind the user's next action,
       # so a checkbox change followed by Close ran the Close first and lost the
       # change. The event then goes through the same validation against the
-      # current tree as the retry would. Events that depend on the tree they were
-      # sent against (text, tables, drops, submissions) keep the strict check.
+      # current tree as the retry would. The same holds for a choice (an
+      # editable one sends its text on every keystroke, in order) and for a
+      # table event that names its rows by key: row keys are stable IDs (see
+      # Contract::TABLE_PROPERTIES; ListSettingsForm derives them from the row's
+      # content), and the browser retries such an event unchanged too. Without
+      # this, a cell edit or selection sent against the old tree ran after a
+      # plain button pressed once the new one arrived, so a Save or Read callback
+      # saw the table without the user's change. A table event whose rows the
+      # current tree no longer has keeps the strict check. Text inputs, drops
+      # and submissions keep it as well.
       # Caller holds the store monitor.
       # @param attachment [Attachment] live viewer
       # @param message [Hash] validated event envelope
@@ -101,9 +109,30 @@ module Lich
         return unless shown.sign_by_cid[cid] == sent.sign_by_cid[message[:cid]]
 
         case [component.type, message[:event].to_s]
-        when [:checkbox, 'change'], [:toggle, 'change'] then cid
+        when [:checkbox, 'change'], [:toggle, 'change'], [:select, 'change'] then cid
         when [:button, 'activate'] then cid if attachment.render.submissions.fetch(cid, []).empty?
+        when *STALE_TABLE_EVENTS then cid if table_rows_present?(component, message[:payload])
         end
+      end
+
+      # Table events that name rows by key, which a stale event may apply to the
+      # current tree while every row it names is still there.
+      STALE_TABLE_EVENTS = %w[selection_change cursor_change cell_edit row_activate row_toggle].map { |name| [:table, name] }.freeze
+      private_constant :STALE_TABLE_EVENTS
+
+      # Whether every row a table event names is in the current tree.
+      # @param component [Component] current table
+      # @param payload [Hash, nil] event fields, not yet validated
+      # @return [Boolean]
+      # @api private
+      def table_rows_present?(component, payload)
+        return false unless payload.is_a?(Hash)
+
+        named = payload.key?(:rows) ? payload[:rows] : [payload[:row]]
+        return false unless named.is_a?(Array)
+
+        keys = component.props[:rows].to_h { |row| [(row[:key] || row['key']).to_s, true] }
+        named.all? { |key| key.is_a?(String) && keys.key?(key) }
       end
 
       # Checks connection identity as well as transient-disconnect state.
