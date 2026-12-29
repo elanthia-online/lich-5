@@ -78,23 +78,42 @@ module Lich
       # once per Lich version: a start from SGE or a .sal file has no
       # terminal, and a dialog on every start would get in the way.
       #
-      # @param argv_options [Hash] parsed options; reads +:sal+
+      # A headless start (--without-frontend, or a detachable client port,
+      # as Saga's temporary .sal starts use) gets the log line only. The
+      # dialog is modal and comes before the detachable listener opens, so
+      # it would hold the start until someone clicked it. The version is
+      # stored before the dialog shows, so a Lich killed while it is up
+      # does not block the next start with it again.
+      #
+      # @param argv_options [Hash] parsed options; reads +:sal+ and
+      #   +:detachable_client_port+
+      # @param argv [Array<String>] the command line, for --without-frontend
       # @return [Boolean] whether a link was found and the notice written
-      def self.notice_if_linked(argv_options)
+      def self.notice_if_linked(argv_options, argv: ARGV)
         return false unless argv_options[:sal]
         return false unless linked?
 
         message = linked_message
         Lich.log(message)
-        unless notice_shown_for?(LICH_VERSION)
-          Lich.msgbox(message: message, icon: :warning)
+        unless headless?(argv_options, argv) || notice_shown_for?(LICH_VERSION)
           remember_notice(LICH_VERSION)
+          Lich.msgbox(message: message, icon: :warning)
         end
         true
       rescue StandardError => e
         Lich.log("error: could not check for an SGE or .sal link: #{e.class}: #{e.message}")
         false
       end
+
+      # @param argv_options [Hash] parsed options
+      # @param argv [Array<String>] the command line
+      # @return [Boolean] whether nobody is there to click a dialog: no
+      #   frontend, or a detachable client port a launcher will connect to
+      # @api private
+      def self.headless?(argv_options, argv)
+        argv.include?('--without-frontend') || !argv_options[:detachable_client_port].nil?
+      end
+      private_class_method :headless?
 
       # @return [Boolean] whether either link is in place
       def self.linked?

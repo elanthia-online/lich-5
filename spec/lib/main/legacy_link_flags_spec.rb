@@ -175,6 +175,50 @@ RSpec.describe Lich::Main::LegacyLinkFlags do
       expect(dialogs.size).to eq(2)
     end
 
+    context 'on a headless start, which no one is there to click through' do
+      before { registry_values[[sal_key, 'RealCommand']] = '"C:\\Simu\\Launcher.exe" %1' }
+
+      it 'only logs with --without-frontend, and still shows the dialog on the next normal start' do
+        expect(described_class.notice_if_linked(sal, argv: ['--without-frontend', sal[:sal]])).to be(true)
+
+        expect(logged).to eq([described_class.linked_message])
+        expect(dialogs).to be_empty
+
+        described_class.notice_if_linked(sal, argv: [sal[:sal]])
+        expect(dialogs.size).to eq(1)
+      end
+
+      [0, 8000].each do |port|
+        it "only logs with a detachable client port (#{port}), as a Saga .sal start has" do
+          options = sal.merge(detachable_client_port: port)
+
+          expect(described_class.notice_if_linked(options, argv: ["--detachable-client=#{port}", sal[:sal]])).to be(true)
+
+          expect(logged.size).to eq(1)
+          expect(dialogs).to be_empty
+          expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to be_nil
+        end
+      end
+    end
+
+    it 'stores the version before the dialog, so a Lich killed while it is up does not block the next start' do
+      registry_values[[sal_key, 'RealCommand']] = '"C:\\Simu\\Launcher.exe" %1'
+      database = db
+      stored_when_shown = []
+      Lich.define_singleton_method(:msgbox) do |_args|
+        stored_when_shown << database.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")
+        raise Interrupt # the player kills Lich with the dialog up
+      end
+
+      expect { described_class.notice_if_linked(sal, argv: [sal[:sal]]) }.to raise_error(Interrupt)
+      expect(stored_when_shown).to eq(['5.27.0'])
+
+      shown = dialogs
+      Lich.define_singleton_method(:msgbox) { |args| shown << args }
+      described_class.notice_if_linked(sal, argv: [sal[:sal]])
+      expect(dialogs).to be_empty
+    end
+
     it 'tells the player to run --uninstall and what happens if they do not' do
       expect(described_class.linked_message).to include('run Lich once with --uninstall', 'moved or deleted', 'https://github.com/elanthia-online/lich-5/issues/2388')
     end
