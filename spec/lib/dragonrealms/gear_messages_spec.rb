@@ -3,6 +3,7 @@
 require_relative '../../spec_helper'
 
 require File.join(LIB_DIR, 'dragonrealms', 'gear_messages.rb')
+require File.join(LIB_DIR, 'dragonrealms', 'custom_substitutions.rb')
 require 'common/settings_transformer'
 require 'common/setup_files'
 require 'tmpdir'
@@ -193,6 +194,37 @@ RSpec.describe Lich::DragonRealms::GearMessages do
       write_gear(shadowskin.merge(remove_text: 'You claw at the shadowskin'))
       expect(matches?('remove', remove_line)).to be(true) # first build, reads the edit
       expect(matches?('remove', remove_line)).to be(true) # rebuilt once, same result
+    end
+
+    # An install from before dr-scripts moved base-empty.yaml to profiles/
+    # can have both copies; the settings transformer reads it with
+    # get_data('empty') after every get_settings.
+    it 'keeps both memos across unchanged reads with base-empty.yaml in profiles and data' do
+      subs = Lich::DragonRealms::CustomSubstitutions
+      subs.reset!
+      allow(subs).to receive(:get_settings) { setup_files.get_settings }
+      FileUtils.mkdir_p(File.join(tmpdir, 'data'))
+      File.write(File.join(tmpdir, 'profiles', 'base-empty.yaml'), { empty_values: {} }.to_yaml)
+      File.write(File.join(tmpdir, 'data', 'base-empty.yaml'), { empty_values: {} }.to_yaml)
+      File.write(setup_file, { gear: [shadowskin.merge(remove_text: 'You claw at the shadowskin')], custom_names: %w[tug] }.to_yaml)
+      setup_files.reload
+      described_class.reset!
+
+      patterns = described_class.patterns('remove')
+      names = subs.resolve(:custom_names, [], type: :names)
+      3.times do
+        setup_files.get_settings
+        setup_files.get_data('empty')
+        expect(described_class.patterns('remove')).to equal(patterns)
+        expect(subs.resolve(:custom_names, [], type: :names)).to equal(names)
+      end
+
+      File.write(setup_file, { gear: [shadowskin.merge(remove_text: 'You rip the shadowskin free')], custom_names: %w[drop] }.to_yaml)
+      setup_files.get_settings
+      expect(matches?('remove', 'You rip the shadowskin free.')).to be(true)
+      expect(subs.resolve(:custom_names, [], type: :names)).to eq(%w[drop])
+    ensure
+      subs&.reset!
     end
 
     it 'reports a text problem again after an edit, once' do
