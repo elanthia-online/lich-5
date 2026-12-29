@@ -502,7 +502,10 @@ reconnect_if_wanted = proc {
         accepted_socket, = listener.accept
         $_CLIENT_ = SynchronizedSocket.new(accepted_socket)
       }
-      Frontend.create_session_file(Lich::Common::Account.character, listener.local_address.ip_address, localport, display_session: false)
+      # No session descriptor for this listener: it only waits for the
+      # frontend launched below and closes once that frontend connects, so its
+      # port can never be attached to. Descriptors come only from the
+      # detachable listener, which stays open for the whole session (#2555).
       begin
         unless custom_launch_dir.nil? || custom_launch_dir.empty?
           Dir.chdir(custom_launch_dir)
@@ -904,6 +907,8 @@ reconnect_if_wanted = proc {
         sleep 0.2
         retry unless !$_CLIENT_.alive? or Game.closed? or !Game.thread.alive? or ($!.to_s =~ /invalid argument|A connection attempt failed|An existing connection was forcibly closed/i)
       ensure
+        # The primary client going away shuts Lich down (below), so stop
+        # advertising the detachable listener's session now.
         Frontend.cleanup_session_file
       end
       Lich::Common::ShutdownCoordinator.request(reason: :client_disconnect, source: :primary_frontend)
@@ -942,9 +947,7 @@ reconnect_if_wanted = proc {
 
               if resolved_char_name.nil?
                 # Reuses the same --login / Account.character / XMLData.name ladder
-                # session_name above was resolved from (the GUI single-launch path's
-                # own create_session_file call at line ~502 only checks
-                # Account.character, not this full ladder). The placeholder fallback
+                # session_name above was resolved from. The placeholder fallback
                 # means none of those three had an answer yet -- not a real name --
                 # so the poller below takes over.
                 resolved_char_name = Lich::InternalAPI::ActiveSessions::Lifecycle.resolve_session_name(
