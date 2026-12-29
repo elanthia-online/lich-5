@@ -9,6 +9,11 @@ module Lich
       # Fatal auth failure - should not be retried
       class FatalAuthError < StandardError; end
 
+      # A login was asked for on an instance Simutronics has shut down
+      # (LoginHelpers::RETIRED_GAME_CODES), usually from an old saved entry.
+      # Raised before anything is sent, and the message is safe to show.
+      class RetiredGameCodeError < FatalAuthError; end
+
       # Retry configuration for transient SSL/network errors
       # These errors are often temporary and resolve on retry:
       # - SSL_read: unexpected eof while reading (server closed connection)
@@ -96,8 +101,17 @@ module Lich
       # @param auth_provider [Symbol] :eaccess (default, with automatic web fallback) or :web to force
       #   the HTTPS WebLogin path directly, skipping EAccess entirely
       # @return [Hash, Array] Authentication data containing connection information
+      # @raise [RetiredGameCodeError] when game_code names a shut-down instance; nothing is sent
       # @raise [StandardError] Re-raises the last error after all retries (and fallback, if applicable) exhausted
       def self.authenticate(account:, password:, character: nil, game_code: nil, legacy: false, generator: false, auth_provider: :eaccess)
+        # A saved entry can outlive its instance. Refuse it here, before the
+        # password goes out, rather than retrying a code the server can no
+        # longer serve. LoginHelpers is loaded on every login path; the
+        # defined? check only keeps this file loadable on its own.
+        if defined?(LoginHelpers) && LoginHelpers.retired_game_code?(game_code)
+          raise RetiredGameCodeError, LoginHelpers.retired_entry_message(game_code, character)
+        end
+
         # Provider-neutral: EAccess.auth also sets this internally (before
         # its own protocol exchange even starts, so it's visible mid-attempt
         # for the eaccess path), but WebLogin.auth does not, and the forced

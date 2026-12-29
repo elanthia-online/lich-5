@@ -360,29 +360,31 @@ module Lich
           end
         end
 
+        # Sets the GemStone host, port and frontend for a launch without --login.
+        #
+        # @param processed_options [Hash] parsed options; gains :game_host and :game_port
+        # @return [void]
+        # @raise [SystemExit] status 1 for GemStone Platinum (--platinum without --test)
         def self.handle_gemstone_connection(processed_options)
-          if ARGV.include?('--platinum')
-            $platinum = true
-            if ARGV.any? { |a| a =~ /^-s$/i || a =~ /^--stormfront$/i }
-              processed_options[:game_host] = 'storm.gs4.game.play.net'
-              processed_options[:game_port] = 10124
-              $frontend = 'stormfront'
-            else
-              processed_options[:game_host] = 'storm.gs4.game.play.net'
-              processed_options[:game_port] = 10124
-              $frontend = ARGV.any? { |a| a =~ /^--avalon$/i } ? 'avalon' : ARGV.any? { |a| a =~ /^--frostbite$/i } ? 'frostbite' : ARGV.any? { |a| a =~ /^--saga$/i } ? 'saga' : 'wizard'
-            end
+          # GemStone Platinum (port 10124) is shut down. Stop with the same
+          # reason a --login launch gets instead of connecting to a dead port.
+          # --test wins over --platinum, as in LoginHelpers.resolve_instance.
+          if ARGV.include?('--platinum') && !ARGV.include?('--test')
+            message = Lich::Common::Authentication::LoginHelpers.invalid_instance_message(ARGV)
+            $stderr.puts "error: #{message}"
+            Lich.log "error: #{message}"
+            exit 1
+          end
+
+          $platinum = false
+          if ARGV.any? { |a| a =~ /^-s$/i || a =~ /^--stormfront$/i }
+            processed_options[:game_host] = 'storm.gs4.game.play.net'
+            processed_options[:game_port] = ARGV.include?('--test') ? 10624 : 10024
+            $frontend = 'stormfront'
           else
-            $platinum = false
-            if ARGV.any? { |a| a =~ /^-s$/i || a =~ /^--stormfront$/i }
-              processed_options[:game_host] = 'storm.gs4.game.play.net'
-              processed_options[:game_port] = ARGV.include?('--test') ? 10624 : 10024
-              $frontend = 'stormfront'
-            else
-              processed_options[:game_host] = 'storm.gs4.game.play.net'
-              processed_options[:game_port] = ARGV.include?('--test') ? 10624 : 10024
-              $frontend = ARGV.any? { |a| a =~ /^--avalon$/i } ? 'avalon' : ARGV.any? { |a| a =~ /^--frostbite$/i } ? 'frostbite' : ARGV.any? { |a| a =~ /^--saga$/i } ? 'saga' : 'wizard'
-            end
+            processed_options[:game_host] = 'storm.gs4.game.play.net'
+            processed_options[:game_port] = ARGV.include?('--test') ? 10624 : 10024
+            $frontend = ARGV.any? { |a| a =~ /^--avalon$/i } ? 'avalon' : ARGV.any? { |a| a =~ /^--frostbite$/i } ? 'frostbite' : ARGV.any? { |a| a =~ /^--saga$/i } ? 'saga' : 'wizard'
           end
         end
 

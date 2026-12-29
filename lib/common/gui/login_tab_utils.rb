@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../authentication/gui'
+require_relative '../authentication/login_helpers'
 require_relative '../frontend'
 require_relative '../frontend_launcher'
 require_relative '../frontend_locator'
@@ -102,7 +103,15 @@ module Lich
 
               button.tooltip_text = nil
 
-              if SagaLaunchPolicy.custom_launch_conflict?(
+              # A saved entry on a shut-down instance is refused here, ahead of
+              # the Saga branch, which never reaches Authentication.authenticate.
+              if Authentication::LoginHelpers.retired_game_code?(login_info[:game_code])
+                Lich.msgbox(
+                  message: Authentication::LoginHelpers.retired_entry_message(login_info[:game_code], login_info[:char_name]),
+                  icon: :error
+                )
+                next true
+              elsif SagaLaunchPolicy.custom_launch_conflict?(
                 frontend: login_info[:frontend],
                 custom_launch: login_info[:custom_launch]
               )

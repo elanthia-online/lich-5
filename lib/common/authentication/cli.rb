@@ -24,6 +24,8 @@ module Lich
         # @param auth_provider [Symbol] :eaccess (default, with automatic web fallback) or :web to force
         #   the HTTPS WebLogin path directly -- see Authenticator.authenticate
         # @return [Array<String>, nil] Launch data strings if successful, nil if login fails
+        # @raise [RetiredGameCodeError] when the selected saved entry is on a shut-down
+        #   instance; raised before its password is unlocked, so the caller can print the reason
         #
         # @example
         #   launch_data = CLI.execute('MyCharacter', game_code: 'GS3', frontend: 'stormfront', data_dir: '/path/to/data')
@@ -47,6 +49,13 @@ module Lich
             custom_launch: custom_launch
           )
           return nil unless char_entry
+
+          # A saved entry on a shut-down instance: refuse it without unlocking
+          # its password or contacting the login server. The caller prints the
+          # reason; returning nil would only produce "failed to authenticate".
+          if LoginHelpers.retired_game_code?(char_entry[:game_code])
+            raise RetiredGameCodeError, LoginHelpers.retired_entry_message(char_entry[:game_code], char_entry[:char_name])
+          end
 
           # Decrypt password and authenticate
           decrypt_and_authenticate(char_entry, entry_data, auth_provider: auth_provider)

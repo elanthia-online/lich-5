@@ -1,6 +1,19 @@
 # frozen_string_literal: true
 
 require 'rspec'
+
+# login_tab_utils.rb loads LoginHelpers, which installs gem requirements at
+# load time; the runtime defines that method, this spec runs without it.
+module Lich
+  module Util
+    unless respond_to?(:install_gem_requirements)
+      def self.install_gem_requirements(*)
+        true
+      end
+    end
+  end
+end
+
 require_relative '../../../../lib/common/front-end'
 require_relative '../../../../lib/common/frontend_locator'
 require_relative '../../../../lib/common/gui/login_tab_utils'
@@ -198,6 +211,29 @@ RSpec.describe Lich::Common::GUI::LoginTabUtils do
       expect(Lich::Common::Authentication::GUI).not_to have_received(:authenticate_and_launch)
       expect(Lich::Common::Authentication::GUI).not_to have_received(:schedule_button_reenable)
       expect(button.sensitive).to be true
+    end
+
+    # A saved entry on a shut-down instance (GSX) is refused with the reason on
+    # both branches: the Saga one never reaches Authentication.authenticate.
+    %w[saga stormfront].each do |saved_frontend|
+      it "refuses a saved #{saved_frontend} entry on a retired instance before launching or authenticating" do
+        login_info.merge!(frontend: saved_frontend, game_code: 'GSX')
+        allow(described_class).to receive(:launchable_frontend?).and_return(true)
+        allow(Lich::Common::SagaManagedLauncher).to receive(:launch)
+        allow(Lich::Common::Authentication::GUI).to receive(:authenticate_and_launch)
+        allow(Lich).to receive(:msgbox)
+
+        described_class.setup_play_button_handler(button, login_info, proc {})
+        expect(button.handler.call(button, event)).to be(true)
+
+        expect(Lich::Common::SagaManagedLauncher).not_to have_received(:launch)
+        expect(Lich::Common::Authentication::GUI).not_to have_received(:authenticate_and_launch)
+        expect(Lich).to have_received(:msgbox).with(
+          message: 'GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. ' \
+                   'Remove Tsetem from your saved entries.',
+          icon: :error
+        )
+      end
     end
 
     it 'rejects an explicit Saga Custom Launch before authentication' do

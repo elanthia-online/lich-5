@@ -83,6 +83,40 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
     end
   end
 
+  describe 'retired game codes' do
+    it 'names GemStone Platinum as the one retired code, outside the accepted set' do
+      expect(described_class::RETIRED_GAME_CODES).to eq('GSX' => 'GemStone IV Platinum')
+      expect(described_class::RETIRED_GAME_CODES).to be_frozen
+      expect(described_class::VALID_GAME_CODES & described_class::RETIRED_GAME_CODES.keys).to be_empty
+    end
+
+    # Saved-entry lookup matches game codes case-insensitively, so this does too.
+    it 'matches a retired code in any case' do
+      ['GSX', 'gsx', :GSX].each do |game_code|
+        expect(described_class.retired_game_code?(game_code)).to be(true), game_code.inspect
+      end
+      ['GS3', 'DRX', 'GS4', '', nil].each do |game_code|
+        expect(described_class.retired_game_code?(game_code)).to be(false), game_code.inspect
+      end
+    end
+
+    it 'explains the refusal by instance name and upcased code' do
+      ['GSX', 'gsx'].each do |game_code|
+        expect(described_class.retired_game_code_message(game_code))
+          .to eq('GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it.')
+      end
+      expect { described_class.retired_game_code_message('GS3') }.to raise_error(KeyError)
+    end
+
+    it 'tells the owner of a saved entry to remove it' do
+      expect(described_class.retired_entry_message('GSX', 'Platchar'))
+        .to eq('GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. ' \
+               'Remove Platchar from your saved entries.')
+      expect(described_class.retired_entry_message('GSX', nil)).to end_with('Remove this character from your saved entries.')
+      expect(described_class.retired_entry_message('GSX', ' ')).to end_with('Remove this character from your saved entries.')
+    end
+  end
+
   # realm_from_game_code and game_name_from_game_code had no callers in Lich,
   # gs-scripts or dr-scripts, and raised NameError on every call: their fetch
   # default named a GameConfig constant that only this spec ever defined.
@@ -393,6 +427,76 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
       )
       expect(result).to be_nil
     end
+
+    context 'with a saved entry on a retired instance' do
+      let(:platinum_entry) { { char_name: 'Testchar', game_code: 'GSX', frontend: 'wizard' } }
+      let(:prime_entry) { { char_name: 'Testchar', game_code: 'GS3', frontend: 'stormfront' } }
+
+      it 'picks a live entry over a retired one that comes first and matches the frontend' do
+        result = described_class.select_best_fit(
+          char_data_sets: [platinum_entry, prime_entry],
+          requested_character: 'Testchar',
+          requested_fe: 'wizard'
+        )
+        expect(result).to eq(prime_entry)
+      end
+
+      it 'treats a lowercase retired code the same way' do
+        result = described_class.select_best_fit(
+          char_data_sets: [platinum_entry.merge(game_code: 'gsx'), prime_entry],
+          requested_character: 'Testchar'
+        )
+        expect(result).to eq(prime_entry)
+      end
+
+      it 'still returns the retired entry when it is the only match, so the login can refuse it' do
+        result = described_class.select_best_fit(char_data_sets: [platinum_entry], requested_character: 'Testchar')
+        expect(result).to eq(platinum_entry)
+      end
+
+      it 'refuses an explicit request for the retired instance' do
+        result = described_class.select_best_fit(
+          char_data_sets: [platinum_entry, prime_entry],
+          requested_character: 'Testchar',
+          requested_instance: 'GSX'
+        )
+        expect(result).to be_nil
+      end
+    end
+  end
+
+  describe '.invalid_instance_message' do
+    let(:valid_codes) { 'Valid game codes: GS3, GST, GSF, DR, DRX, DRT, DRF' }
+
+    it 'says GemStone Platinum is shut down and points --platinum at DragonRealms' do
+      [%w[--login Tsetem --gemstone --platinum], %w[--gs --platinum --shattered]].each do |argv|
+        expect(described_class.invalid_instance_message(argv)).to eq(
+          'GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. ' \
+          "--platinum selects DragonRealms Platinum (--dragonrealms --platinum). #{valid_codes}"
+        )
+      end
+    end
+
+    it 'tells a user who passed both game flags to drop --gemstone' do
+      expect(described_class.resolve_instance(%w[--dragonrealms --gemstone --platinum])).to be_nil
+      expect(described_class.invalid_instance_message(%w[--dragonrealms --gemstone --platinum])).to eq(
+        'GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. ' \
+        "Drop --gemstone to select DragonRealms Platinum. #{valid_codes}"
+      )
+    end
+
+    it 'says so for a direct retired code too, without the --platinum hint' do
+      expect(described_class.invalid_instance_message(%w[--login Tsetem --GSX])).to eq(
+        "GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. #{valid_codes}"
+      )
+    end
+
+    it 'keeps the plain invalid-code message for any other refused request' do
+      [%w[--login Tsetem --GS4], %w[--login Tsetem --bogus], %w[--platinum]].each do |argv|
+        expect(described_class.resolve_instance(argv)).to be_nil
+        expect(described_class.invalid_instance_message(argv)).to eq("Invalid game code. #{valid_codes}")
+      end
+    end
   end
 
   describe '.resolve_instance' do
@@ -410,6 +514,17 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
 
     it 'rejects the retired GemStone Platinum selector' do
       expect(described_class.resolve_instance(['--gemstone', '--platinum'])).to be_nil
+      expect(described_class.resolve_instance(['--gs', '--platinum'])).to be_nil
+    end
+
+    it 'does not let --gemstone --platinum fall through to Shattered or Prime' do
+      expect(described_class.resolve_instance(['--gemstone', '--platinum', '--shattered'])).to be_nil
+      expect(described_class.resolve_login_args(['--login', 'Tsetem', '--gemstone', '--platinum']).first).to be_nil
+    end
+
+    it 'keeps --test ahead of --platinum for GemStone, and --platinum for DragonRealms' do
+      expect(described_class.resolve_instance(['--gemstone', '--test', '--platinum'])).to eq('GST')
+      expect(described_class.resolve_instance(['--dragonrealms', '--platinum'])).to eq('DRX')
     end
 
     it 'returns DR for --dragonrealms' do
@@ -430,7 +545,13 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
 
     it 'rejects retired and nonexistent direct GemStone game codes' do
       expect(described_class.resolve_instance(['--GSX'])).to be_nil
+      expect(described_class.resolve_instance(['--gsx'])).to be_nil
       expect(described_class.resolve_instance(['--GS4'])).to be_nil
+    end
+
+    it 'lets a valid direct code after a retired one win, as after any unknown flag' do
+      expect(described_class.resolve_instance(['--GSX', '--GS3'])).to eq('GS3')
+      expect(described_class.resolve_instance(['--bogus', '--GS3'])).to eq('GS3')
     end
 
     it 'returns :__unset when no instance flags present' do

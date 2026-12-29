@@ -63,6 +63,23 @@ RSpec.describe Lich::Common::SagaManagedLogin do
     expect(decision.action).to eq(:passthrough)
   end
 
+  # A saved entry on a shut-down instance (GSX) is refused with the reason,
+  # whether it would have gone to Saga or to Lich's own login.
+  ['saga', 'stormfront'].each do |saved_frontend|
+    it "refuses a saved #{saved_frontend} entry on a retired instance with the reason" do
+      allow(target_resolver).to receive(:resolve_saved_target)
+        .and_return(target.merge(game_code: 'GSX', frontend: saved_frontend))
+
+      decision = decision_for(game_code: :__unset, frontend: :__unset)
+
+      expect(decision.action).to eq(:error)
+      expect(decision.error).to eq(
+        'GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. ' \
+        'Remove Tsetem from your saved entries.'
+      )
+    end
+  end
+
   it 'does not read saved metadata for an explicitly non-Saga frontend' do
     expect(target_resolver).not_to receive(:resolve_saved_target)
 

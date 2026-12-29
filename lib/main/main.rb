@@ -126,7 +126,7 @@ reconnect_if_wanted = proc {
     modifiers = ARGV.dup
     requested_instance, requested_fe, requested_custom_launch = Lich::Common::Authentication::LoginHelpers.resolve_login_args(modifiers)
     if requested_instance.nil?
-      message = "Invalid game code. Valid game codes: #{Lich::Common::Authentication::LoginHelpers::VALID_GAME_CODES.join(', ')}"
+      message = Lich::Common::Authentication::LoginHelpers.invalid_instance_message(modifiers)
       STDERR.puts "error: #{message}"
       Lich.log "error: #{message}"
       STDERR.flush
@@ -175,14 +175,21 @@ reconnect_if_wanted = proc {
                             auth_provider: @argv_options[:auth_provider] || :eaccess
                           )
                         else
-                          Lich::Common::Authentication::CLI.execute(
-                            requested_character,
-                            game_code: requested_instance,
-                            frontend: lookup_frontend,
-                            custom_launch: requested_custom_launch,
-                            data_dir: DATA_DIR,
-                            auth_provider: @argv_options[:auth_provider] || :eaccess
-                          )
+                          begin
+                            Lich::Common::Authentication::CLI.execute(
+                              requested_character,
+                              game_code: requested_instance,
+                              frontend: lookup_frontend,
+                              custom_launch: requested_custom_launch,
+                              data_dir: DATA_DIR,
+                              auth_provider: @argv_options[:auth_provider] || :eaccess
+                            )
+                          rescue Lich::Common::Authentication::RetiredGameCodeError => e
+                            $stderr.puts "error: #{e.message}"
+                            Lich.log "error: #{e.message}"
+                            $stderr.flush
+                            raise SystemExit.new(1)
+                          end
                         end
 
     if launch_data_array

@@ -24,6 +24,45 @@ module Lich
           VALID_GAME_CODES.include?(game_code)
         end
 
+        # Instances Simutronics has shut down, by game code. VALID_GAME_CODES
+        # leaves them out, so Lich never logs in to one. Saved entries and old
+        # command lines can still name one, and this table lets Lich say why it
+        # refuses instead of sending the code to the login server.
+        RETIRED_GAME_CODES = { 'GSX' => 'GemStone IV Platinum' }.freeze
+
+        # Returns whether a game code names a shut-down instance. Unlike
+        # {valid_game_code?} it ignores case, because saved-entry lookup
+        # (find_character_by_attributes) matches game codes case-insensitively.
+        #
+        # @param game_code [String, Symbol, nil] game instance code
+        # @return [Boolean]
+        def self.retired_game_code?(game_code)
+          RETIRED_GAME_CODES.key?(game_code.to_s.upcase)
+        end
+
+        # Explains why Lich refuses a retired game code.
+        #
+        # @param game_code [String] a code for which {retired_game_code?} is true
+        # @return [String] e.g. "GemStone IV Platinum (GSX) has been shut down,
+        #   so Lich can no longer log in to it."
+        # @raise [KeyError] when game_code is not retired
+        def self.retired_game_code_message(game_code)
+          code = game_code.to_s.upcase
+          "#{RETIRED_GAME_CODES.fetch(code)} (#{code}) has been shut down, so Lich can no longer log in to it."
+        end
+
+        # Explains why Lich refuses a saved entry on a retired instance, and
+        # what to do about it.
+        #
+        # @param game_code [String] a code for which {retired_game_code?} is true
+        # @param character [String, nil] the saved character's name
+        # @return [String]
+        # @raise [KeyError] when game_code is not retired
+        def self.retired_entry_message(game_code, character)
+          who = character.to_s.strip.empty? ? 'this character' : character
+          "#{retired_game_code_message(game_code)} Remove #{who} from your saved entries."
+        end
+
         # CLI login name that requests the character generator instead of
         # selecting an existing character (e.g. `--login NEW`). This is a
         # user-facing CLI convention; the generator decision is carried to the
@@ -346,6 +385,10 @@ module Lich
         #
         # Rules:
         # - A match on `:char_name` is required for any record to be considered.
+        # - If `requested_instance` is not provided, a record on a retired instance
+        #   (RETIRED_GAME_CODES) is dropped when a live record remains; this only
+        #   chooses among the records the caller passed in (already filtered by
+        #   frontend, if one was requested).
         # - If `requested_instance` is provided, a match on `:game_code` is also required.
         # - Among valid matches, `:frontend` improves the match but is not required.
         #
@@ -369,6 +412,14 @@ module Lich
           # Filter by required character match
           matching_chars = char_data_sets.select { |char| char[:char_name].casecmp?(requested_character) }
           return nil if matching_chars.empty?
+
+          # Without an instance filter, a saved entry on a shut-down instance
+          # loses to any live entry for the same name. When it is the only
+          # match it is still returned, so the login refuses it with the reason.
+          if requested_instance == :__unset
+            live_chars = matching_chars.reject { |char| retired_game_code?(char[:game_code]) }
+            matching_chars = live_chars unless live_chars.empty?
+          end
 
           # Filter by game instance if explicitly provided and valid, includes fallback GST -> GS3
           if requested_instance != :__unset
@@ -415,6 +466,41 @@ module Lich
         #   --gs  -> equivalent to --gemstone
         #   --dr  -> equivalent to --dragonrealms
         def self.resolve_instance(argv)
+          requested, instance_flags_seen = requested_instance(argv)
+
+          return requested if valid_game_code?(requested)
+          return :__unset unless instance_flags_seen
+          nil
+        end
+
+        # Builds the error the CLI prints when {resolve_instance} returns nil.
+        # A request for a shut-down instance (`--gemstone --platinum`, or a
+        # direct `--GSX`) is told so; anything else gets the list of codes.
+        #
+        # @param argv [Array<String>] command line arguments
+        # @return [String] error message, without the "error: " prefix
+        def self.invalid_instance_message(argv)
+          valid_codes = "Valid game codes: #{VALID_GAME_CODES.join(', ')}"
+          requested, = requested_instance(argv)
+          return "Invalid game code. #{valid_codes}" unless retired_game_code?(requested)
+
+          platinum_hint = if !(gemstone_flag?(argv) && argv.include?('--platinum'))
+                            ''
+                          elsif dragonrealms_flag?(argv)
+                            ' Drop --gemstone to select DragonRealms Platinum.'
+                          else
+                            ' --platinum selects DragonRealms Platinum (--dragonrealms --platinum).'
+                          end
+          "#{retired_game_code_message(requested)}#{platinum_hint} #{valid_codes}"
+        end
+
+        # Reads the instance argv asks for, before validation.
+        #
+        # @param argv [Array<String>] command line arguments
+        # @return [Array(String, Boolean)] the requested code (nil when none,
+        #   possibly a retired code) and whether any instance selector was present
+        # @api private
+        def self.requested_instance(argv)
           instance_flags_seen = false
           resolved_instance = nil
 
@@ -422,6 +508,9 @@ module Lich
           if gemstone_flag?(argv)
             instance_flags_seen = true
             resolved_instance ||= 'GST' if argv.include?('--test')
+            # GemStone Platinum is retired. Resolving it to GSX, which
+            # VALID_GAME_CODES leaves out, refuses the request instead of
+            # letting it fall through to Shattered or Prime.
             resolved_instance ||= 'GSX' if argv.include?('--platinum')
             resolved_instance ||= 'GSF' if argv.include?('--shattered')
             resolved_instance ||= 'GS3' # default gemstone
@@ -449,7 +538,10 @@ module Lich
           # Check for direct instance codes (GS3, GST, GSF, DR, etc.).
           # Non-instance flags are ignored so CLI modifiers do not force invalid-instance
           # handling when the user did not request an explicit instance.
+          # A retired code (--GSX) is remembered for the error message only; a
+          # valid code later in argv still wins, as for any unknown flag.
           if resolved_instance.nil?
+            retired_instance = nil
             argv.each do |arg|
               next unless arg.start_with?('--')
               flag = arg.sub('--', '').downcase
@@ -461,13 +553,13 @@ module Lich
                 next
               else
                 instance_flags_seen = true # set to true so that we fall through to returning nil
+                retired_instance ||= flag.upcase if retired_game_code?(flag.upcase)
               end
             end
+            resolved_instance ||= retired_instance
           end
 
-          return resolved_instance if valid_game_code?(resolved_instance)
-          return :__unset unless instance_flags_seen
-          nil
+          [resolved_instance, instance_flags_seen]
         end
 
         # Determines whether a CLI flag should be ignored by instance resolution.

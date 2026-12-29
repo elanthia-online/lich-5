@@ -86,6 +86,10 @@ module Lich
         entry = @mutex.synchronize { @entries.find { |candidate| candidate.key == entry_key } }
         raise KeyError, 'saved entry no longer exists' unless entry
 
+        if Authentication::LoginHelpers.retired_game_code?(entry.game_code)
+          failure_notice = Authentication::LoginHelpers.retired_entry_message(entry.game_code, entry.char_name)
+          raise ArgumentError, 'saved entry names a retired game code'
+        end
         if SagaLaunchPolicy.custom_launch_conflict?(frontend: entry.frontend, custom_launch: entry.custom_launch)
           raise ArgumentError, SagaLaunchPolicy::CUSTOM_LAUNCH_CONFLICT
         end
@@ -117,7 +121,8 @@ module Lich
       rescue Catalog::MasterPasswordRequired
         complete(operation) { @modal = { kind: :unlock, entry_key: entry_key, error: nil } }
       rescue StandardError => error
-        notice = if entry && SagaLaunchPolicy.custom_launch_conflict?(frontend: entry.frontend, custom_launch: entry.custom_launch)
+        notice = if entry && !Authentication::LoginHelpers.retired_game_code?(entry.game_code) &&
+                    SagaLaunchPolicy.custom_launch_conflict?(frontend: entry.frontend, custom_launch: entry.custom_launch)
                    SagaLaunchPolicy::CUSTOM_LAUNCH_CONFLICT
                  else
                    failure_notice
