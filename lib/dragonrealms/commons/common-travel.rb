@@ -440,6 +440,15 @@ module Lich
       #   restart it, and does not count the paused time toward
       #   WALK_TO_STALL_SECONDS, so walk_to waits for as long as the player
       #   keeps go2 paused.
+      # @note A go2 killed from outside walk_to on purpose (the player's
+      #   +;kill go2+, or Script.kill('go2')) ends the walk: walk_to returns
+      #   false and does not start go2 again, unless the character is already
+      #   in +target_room+. go2 ending by itself short of the room, or stopped
+      #   by another script's stop_script, is still retried (see
+      #   #go2_killed_externally?). While walk_to is between two go2s
+      #   (retreating, opening a door) there is no go2 for +;kill go2+ to
+      #   find, so a kill typed then is answered "does not appear to be
+      #   running" and the walk goes on; +;kill+ the calling script to end it.
       def walk_to(target_room, restart_on_fail = true, retry_depth: 0)
         target_room = tag_to_id(target_room) if map_tag?(target_room)
 
@@ -484,6 +493,7 @@ module Lich
               if Flags[closed_shop]
                 Flags.reset(closed_shop)
                 stop_go2(script_handle)
+                break if go2_killed_externally?(script_handle)
                 if /You open/ !~ DRC.bput('open door', 'It is locked', 'You .+', 'What were')
                   restart_on_fail = false
                   break
@@ -494,13 +504,15 @@ module Lich
               if Flags[engaged]
                 Flags.reset(engaged)
                 stop_go2(script_handle)
+                break if go2_killed_externally?(script_handle)
+
                 DRC.retreat
                 stalled_for = 0.0
                 script_handle = start_go2(room_num, force: true)
               end
               if stalled_for > WALK_TO_STALL_SECONDS
                 stop_go2(script_handle)
-                break unless restart_on_fail
+                break if !restart_on_fail || go2_killed_externally?(script_handle)
 
                 stalled_for = 0.0
                 script_handle = start_go2(room_num, force: true)
@@ -520,6 +532,7 @@ module Lich
         current_id = walk_to_current_room_id
         arrived = current_id == room_num
         if !arrived && restart_on_fail
+          return walk_to_killed_failure(room_num) if go2_killed_externally?(script_handle)
           return walk_to_unresolved_failure(room_num) if current_id.nil?
 
           if retry_depth >= MAX_WALK_TO_RETRIES
@@ -571,6 +584,27 @@ module Lich
         script_handle&.paused? == true
       end
 
+      # Whether +script_handle+ (a go2 from #start_go2) was stopped from
+      # outside walk_to on purpose: by the player's +;kill go2+ (or a bare
+      # +;kill+ while go2 is the newest script), or by Script.kill('go2'),
+      # which another script may call and which die_with propagation uses.
+      # Each sets the script's +killed_externally+ mark (see
+      # ClientCommands.kill_from_client and Script.kill). walk_to does not
+      # start go2 again after such a stop (#2657).
+      #
+      # Unmarked stops read false, so walk_to still retries after them: go2
+      # ending by itself short of the room, walk_to's own #stop_go2, and
+      # another script's stop_script/kill_script, which calls Script#kill
+      # directly. afk relies on that last one: it clears the character's
+      # hands or feet and stops go2 so that walk_to starts it again.
+      #
+      # @param script_handle [Script, nil]
+      # @return [Boolean]
+      # @api private
+      def go2_killed_externally?(script_handle)
+        script_handle&.killed_externally == true
+      end
+
       # Stops +script_handle+ (a go2 from #start_go2) and waits until it has
       # left the script registry, so a go2 started next is not refused as a
       # duplicate. Stops that script object itself, never another go2 the
@@ -610,6 +644,17 @@ module Lich
         walk_to_current_room&.id
       end
 
+      # Reports that go2 was killed short of +room_num+ (see
+      # #go2_killed_externally?) and that walk_to is not starting it again.
+      #
+      # @param room_num [Integer] the room walk_to was walking to
+      # @return [false]
+      # @api private
+      def walk_to_killed_failure(room_num)
+        Lich::Messaging.msg('bold', "DRCT: go2 was killed before reaching room #{room_num}, not trying again.")
+        false
+      end
+
       def walk_to_unresolved_failure(room_num)
         walk_to_unresolved_message("cannot walk to room #{room_num}")
         false
@@ -621,9 +666,11 @@ module Lich
         Lich::Messaging.msg('bold', "DRCT: Unable to resolve the current room, #{consequence}.")
       end
 
-      private_class_method :start_go2, :go2_active?, :go2_paused?, :stop_go2, :walk_to_clock
+      private_class_method :start_go2, :go2_active?, :go2_paused?, :go2_killed_externally?,
+                           :stop_go2, :walk_to_clock
       private_class_method :walk_to_current_room, :walk_to_current_room_id,
-                           :walk_to_unresolved_failure, :walk_to_unresolved_message
+                           :walk_to_killed_failure, :walk_to_unresolved_failure,
+                           :walk_to_unresolved_message
 
       # The id of the nearest room tagged +target+, measured from the room
       # Room.current resolves, or nil (with a message) when there is none or

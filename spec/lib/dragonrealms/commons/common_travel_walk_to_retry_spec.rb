@@ -8,6 +8,10 @@ require File.join(LIB_DIR, 'dragonrealms', 'commons', 'common-travel.rb')
 DRCT = Lich::DragonRealms::DRCT unless defined?(DRCT)
 
 RSpec.describe DRCT, '.walk_to retry depth limiting' do
+  # A go2 that has already exited by itself: never in the script registry,
+  # and not killed from outside walk_to (see DRCT.go2_killed_externally?).
+  let(:go2_handle) { double('go2', killed_externally: false) }
+
   before(:each) do
     Lich::Messaging.clear_messages!
     allow(DRC).to receive(:fix_standing)
@@ -33,7 +37,7 @@ RSpec.describe DRCT, '.walk_to retry depth limiting' do
     before(:each) do
       # go2 always "runs" and exits immediately, room never changes
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       allow(XMLData).to receive(:room_description).and_return('A room')
       allow(XMLData).to receive(:room_title).and_return('[Room]')
     end
@@ -75,7 +79,7 @@ RSpec.describe DRCT, '.walk_to retry depth limiting' do
   describe 'when go2 succeeds on a retry' do
     it 'returns true and stops retrying' do
       call_count = 0
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       allow(XMLData).to receive(:room_description).and_return('A room')
       allow(XMLData).to receive(:room_title).and_return('[Room]')
       allow(Room).to receive(:current) do
@@ -94,7 +98,7 @@ RSpec.describe DRCT, '.walk_to retry depth limiting' do
   describe 'when restart_on_fail is false' do
     before(:each) do
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       allow(XMLData).to receive(:room_description).and_return('A room')
       allow(XMLData).to receive(:room_title).and_return('[Room]')
     end
@@ -127,7 +131,7 @@ RSpec.describe DRCT, '.walk_to retry depth limiting' do
   describe 'stack safety under adversarial conditions' do
     before(:each) do
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       allow(XMLData).to receive(:room_description).and_return('A room')
       allow(XMLData).to receive(:room_title).and_return('[Room]')
     end
@@ -158,7 +162,7 @@ RSpec.describe DRCT, '.walk_to retry depth limiting' do
   describe 'backward compatibility' do
     before(:each) do
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       allow(XMLData).to receive(:room_description).and_return('A room')
       allow(XMLData).to receive(:room_title).and_return('[Room]')
     end
@@ -181,7 +185,7 @@ RSpec.describe DRCT, '.walk_to retry depth limiting' do
   describe 'flag cleanup' do
     before(:each) do
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       allow(XMLData).to receive(:room_description).and_return('A room')
       allow(XMLData).to receive(:room_title).and_return('[Room]')
     end

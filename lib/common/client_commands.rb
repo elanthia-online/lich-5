@@ -316,6 +316,37 @@ module Lich
           end
         end
 
+        # Stops +script+ because the player asked for it with +;kill+ (bare or
+        # named, and their +;k+/+;stop+ spellings).
+        #
+        # Marks the script the way {Script.kill} marks a stop by name, before
+        # stopping it, so that code waiting on the script can tell the player's
+        # stop from the script ending by itself. DRCT.walk_to reads the mark:
+        # it does not start go2 again after the player killed it (#2657).
+        #
+        # The mark also changes Lich's exit line from "<name> has exited." to
+        # "<name> was killed. (<source>)", where the source is the command as
+        # typed: "(;kill go2)", or "(;k)" for a bare kill. When the script was
+        # already being stopped (it was ending by itself, or another script
+        # had stopped it), the stop keeps the source it started with, so the
+        # line names that instead, as it does for {Script.kill}.
+        #
+        # +;ka+ and +;kd+ do not come through here. They stop every script
+        # they select, including the one that started go2, so there is no
+        # walk left to end; a caller exempt from +;ka+ (+no_kill_all+) keeps
+        # its walk, as it keeps the rest of its work.
+        #
+        # @param script [Script] the script to stop
+        # @param cmd [String] the command as typed, without the lich char;
+        #   recorded as the kill source shown in the exit message
+        # @return [void]
+        def kill_from_client(script, cmd)
+          script.killed_externally = true
+          script.kill_source = ["#{$clean_lich_char}#{cmd}"]
+          script.kill
+        end
+        private :kill_from_client
+
         # Compiles a pattern the user typed after a ;command, or tells them
         # it is not a valid regex.
         #

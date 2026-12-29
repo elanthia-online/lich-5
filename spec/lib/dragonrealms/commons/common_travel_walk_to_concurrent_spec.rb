@@ -23,6 +23,9 @@ module WalkToConcurrentSpec
 
     def paused? = false
 
+    # Never killed from outside walk_to (see DRCT.go2_killed_externally?).
+    def killed_externally = false
+
     def kill
       @lock.synchronize { @list.delete(self) }
     end
