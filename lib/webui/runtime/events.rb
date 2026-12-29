@@ -85,7 +85,7 @@ module Lich
         snapshot = build_submission(attachment, component, message)
         return dispatch_radio_change(attachment, component) if component.type == :radio_option && message[:event].to_sym == :change
         if component.type == :table && message[:event].to_sym == :selection_change && callback.respond_to?(:prepare_selection)
-          return dispatch_guarded_selection(attachment, component.cid, payload)
+          return dispatch_guarded_selection(attachment, component.cid, payload, message[:request])
         end
 
         attachment.page.observe_window_geometry(payload) if component.type == :page && message[:event].to_sym == :configure
@@ -105,7 +105,11 @@ module Lich
           if %i[widget_drop pointer_release].include?(context.event)
             run_bounded_gesture(attachment, admission, message, callback, context)
           else
-            callback.call(context)
+            begin
+              callback.call(context)
+            ensure
+              @viewers.acknowledge(attachment, component, message[:request]) if held_table_change?(component, context.event)
+            end
           end
         end
         dispatched = true
@@ -153,15 +157,28 @@ module Lich
         raise
       end
 
+      # Table changes the browser shows before the server has them and holds
+      # until a render acknowledges them (app.js captureRenderState).
+      # @param component [Component] validated target component
+      # @param event [Symbol] event name
+      # @return [Boolean]
+      # @api private
+      def held_table_change?(component, event)
+        component.type == :table && %i[selection_change cursor_change cell_edit].include?(event)
+      end
+
       # Evaluate guarded proposals in owner order against current live selection.
       # Rejection/failure never commits a proposed value. Refresh also restores
       # optimistic browser selection after a veto; no second draft store exists.
       # @param attachment [ViewerStore::Attachment] exact admitted viewer/page association
       # @param cid [String] page-local component identity
+      # The request is acknowledged however the proposal ends, so a veto's
+      # restoring render replaces the browser's held selection.
       # @param payload [Hash] validated event fields
+      # @param request [Integer, nil] the event's request ID
       # @return [Symbol]
       # @api private
-      def dispatch_guarded_selection(attachment, cid, payload)
+      def dispatch_guarded_selection(attachment, cid, payload, request)
         @dispatcher.enqueue(owner: attachment.page.owner, page_id: attachment.page.id,
                             viewer_id: attachment.viewer_id, cid: cid, event: :selection_change, coalescable: true) do
           live = begin
@@ -187,6 +204,7 @@ module Lich
             # Accepted browser state needs no restoration paint when it matches.
             restore = accepted[:rows] != payload[:rows]
           ensure
+            @viewers.acknowledge(attachment, component, request)
             schedule_refresh(attachment.page) if restore
           end
         end

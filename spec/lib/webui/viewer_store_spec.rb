@@ -169,6 +169,27 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(store.snapshot(viewer).input_requests).to eq(echo.cid => 4)
   end
 
+  it 'keeps a table acknowledgement through a redelivery, only raises it, and drops it with the table' do
+    store = described_class.new
+    shown = { table: true }
+    form = Lich::WebUI::Page.new(owner: owner, id: 'rows', title: 'Rows') do
+      table(key: 'rows', columns: [{ key: 'name', label: 'Name' }], rows: [{ key: 'a', cells: { name: 'A' } }], selection: :single) if shown[:table]
+    end
+    viewer = store.attach(connection_id: 'one', address: 'rows', page: form)
+    render = form.render
+    store.deliver(viewer, render)
+    table = render.tree.children.first
+    store.acknowledge(viewer, table, 6)
+    store.acknowledge(viewer, table, 4)
+    store.acknowledge(viewer, table, nil)
+    expect(store.snapshot(viewer).input_requests).to eq(table.cid => 6)
+    store.deliver(viewer, form.render)
+    expect(store.snapshot(viewer).input_requests).to eq(table.cid => 6)
+    shown[:table] = false
+    store.deliver(viewer, form.render)
+    expect(store.snapshot(viewer).input_requests).to be_empty
+  end
+
   it 'refuses radio selection before a render has been delivered without changing viewer state' do
     target = Lich::WebUI::Page.new(owner: owner, id: 'radio', title: 'Radio') do
       radio_option(group: 'choice', label: 'One', checked: true)

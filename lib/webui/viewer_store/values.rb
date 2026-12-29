@@ -68,6 +68,25 @@ module Lich
         end
       end
 
+      # Names a table change (selection, cursor or cell edit) as handled in the
+      # next render's input_requests, so the browser stops holding it over
+      # renders built before then. The runtime calls this from the owner queue
+      # after the change's callback, so the acknowledgement follows callback
+      # order: a guarded selection is committed only when its job runs, and a
+      # later cursor change must not acknowledge it first. Request IDs only grow.
+      # @param attachment [Attachment] viewer that sent the change
+      # @param component [Component] table the change was applied to
+      # @param request [Integer, nil] the change's request ID
+      # @return [void]
+      def acknowledge(attachment, component, request)
+        return unless request.is_a?(Integer)
+
+        @mutex.synchronize do
+          current = attachment.input_requests[component.cid]
+          attachment.input_requests[component.cid] = request if current.nil? || request > current
+        end
+      end
+
       # Applies a validated interaction to the corresponding viewer-local control state.
       # Sensitive values (password inputs and components marked sensitive) are
       # intentionally excluded from this persistent state map.
@@ -212,15 +231,16 @@ module Lich
       end
 
       # Inputs whose accepted change the next render acknowledges by request ID:
-      # live text (typing outruns redraws) and toggles (the client shows the new
-      # state before any render can carry it). Sensitive text is never retained.
+      # live text (typing outruns redraws), toggles (the client shows the new
+      # state before any render can carry it) and tables (selection, cursor and
+      # checkbox cells, acknowledged by #acknowledge). Sensitive text is never retained.
       # @param component [Component] delivered component
       # @return [Boolean]
       # @api private
       def acknowledged_input?(component)
         case component.type
         when :text_input then !component.props[:sensitive]
-        when :checkbox, :toggle then true
+        when :checkbox, :toggle, :table then true
         else false
         end
       end
