@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 # test-format-body-harvest.sh - Tests for the RP-bullet PR-number harvest logic
-# in .github/actions/format-body/action.yaml (the "Compose prerelease body" step).
+# in .github/actions/format-body/action.yaml (the "Compose and patch PR body" step).
 #
 # The logic under test lives inside a `script:` block in that action.yaml and
 # can't be required/sourced directly, so it is mirrored here for standalone

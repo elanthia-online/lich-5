@@ -2,7 +2,9 @@
 # Notes for review:
 # - Triggers include opened + labeled + synchronize + edited + reopened to handle RP's asynchronous label/body updates.
 # - Guard checks PR *author* (not event actor) to allow either release-please[bot] or github-actions[bot].
-# - Concurrency ensures only one formatter job per PR at a time.
+# - Concurrency ensures only one formatter job per PR at a time. The group includes the workflow name:
+#   this workflow starts a run (job skipped) for every PR event, including the stable release PR's, and a
+#   group shared with the stable formatter let those skipped runs cancel the stable run (#2129).
 # - Uses composite action ./.github/actions/format-body (pinned actions inside that file). No gh CLI, no sed.
 # - Supply-chain: actions/checkout pinned by commit SHA below.
 name: Format Release PR Body (Prerelease)
@@ -17,7 +19,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: format-body-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
