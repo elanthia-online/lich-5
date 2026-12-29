@@ -29,9 +29,15 @@ module Lich
       # launch_data entry holding the eaccess key.
       LAUNCH_DATA_SECRET = /\AKEY=/i
 
-      # argv entries of the form --flag=secret. Deliberately excludes
-      # --account=, which is an account identifier rather than a credential.
-      ARGV_SECRET = /\A(--(?:password|master-password)=)(.+)\z/i
+      # argv entries of the form --flag=secret (or +-mp=secret+, for the same
+      # flags {ARGV_SECRET_FLAG} covers). Deliberately excludes --account=,
+      # which is an account identifier rather than a credential.
+      #
+      # +/m+ lets the value span a line break: a launcher that reads the
+      # password from a file without trimming it passes +--password=VALUE\n+,
+      # which the argv parser's +/^--password=(.+)$/+ still accepts. The match
+      # is anchored to one argv entry, so it cannot reach a neighbour.
+      ARGV_SECRET = /\A((?:--(?:password|master-password)|-mp)=)(.+)\z/im
 
       # argv flags that take their secret as the next entry instead
       # (+--password VALUE+, +--master-password VALUE+, +-mp VALUE+, or a

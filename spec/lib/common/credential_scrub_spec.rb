@@ -201,6 +201,11 @@ RSpec.describe Lich::Common::CredentialScrub do
       expect(described_class.redact_argv(['-MP', 'vault'])).to eq(['-MP', '[scrubbed]'])
     end
 
+    it 'masks a value that carries a line break, and -mp=VALUE, keeping the flag prefix' do
+      expect(described_class.redact_argv(["--password=hunter2\r\n", "--password=a\nb", '-mp=vault', '--login', 'Char']))
+        .to eq(['--password=[scrubbed]', '--password=[scrubbed]', '-mp=[scrubbed]', '--login', 'Char'])
+    end
+
     it 'leaves a bare flag with no value, and the -- option after it, as they are' do
       expect(described_class.redact_argv(['--login', 'Char', '--password'])).to eq(['--login', 'Char', '--password'])
       expect(described_class.redact_argv(['--password', '--login', 'Char'])).to eq(['--password', '--login', 'Char'])
@@ -219,7 +224,16 @@ RSpec.describe Lich::Common::CredentialScrub do
     '--password -VALUE'       => [['--password', '-pw-dash-fixture'], '-pw-dash-fixture'],
     '--password --password=V' => [['--password', '--password=pw-nested-fixture'], 'pw-nested-fixture'],
     '--password= VALUE'       => [['--password=', 'pw-gap-fixture'], 'pw-gap-fixture'],
-    '-mp -mp VALUE'           => [['-mp', '-mp', 'mp-twice-fixture'], 'mp-twice-fixture']
+    '-mp -mp VALUE'           => [['-mp', '-mp', 'mp-twice-fixture'], 'mp-twice-fixture'],
+    '-mp=VALUE'               => [['-mp=mp-short-eq-fixture'], 'mp-short-eq-fixture'],
+    '-MP=VALUE'               => [['-MP=mp-upper-eq-fixture'], 'mp-upper-eq-fixture'],
+    # A launcher that reads the password from a file without trimming it
+    # (PowerShell's Get-Content -Raw) passes the line break through, and the
+    # argv parser's /^--password=(.+)$/ still takes the first line.
+    '--password=VALUE\n'      => [["--password=pw-lf-fixture\n"], 'pw-lf-fixture'],
+    '--password=VALUE\r\n'    => [["--password=pw-crlf-fixture\r\n"], 'pw-crlf-fixture'],
+    '--password=VAL\nUE'      => [["--password=pw-split-fixture\nsecond-line"], 'pw-split-fixture'],
+    '--master-password=V\n'   => [["--master-password=mp-lf-fixture\n"], 'mp-lf-fixture']
   }.freeze
 
   describe '.without_secrets' do
