@@ -169,6 +169,22 @@ RSpec.describe Lich::BundlerRecovery do
       expect(JSON.generate(payload)).not_to include('master-pw')
     end
 
+    it 'relaunches with the argument list it was given, not ARGV with its password (#2408)' do
+      stub_const('ARGV', ['--login', 'Char', '--password=pw-eq-fixture'])
+
+      payload = recovery(relaunch: ['--login', 'Char']) { |_| }.send(:promotion_payload, @lich_dir, packages)
+
+      expect(payload.fetch('restart')).to include('argv' => ['--login', 'Char'])
+      expect(JSON.generate(payload)).not_to include('pw-eq-fixture')
+    end
+
+    it 'relaunches a bare launch given an empty argument list' do
+      stub_const('ARGV', ['--password=pw-eq-fixture'])
+
+      expect(recovery(relaunch: []) { |_| }.send(:promotion_payload, @lich_dir, packages).fetch('restart'))
+        .to include('argv' => [])
+    end
+
     it 'follows the relaunch it was given, not its own reading of ARGV' do
       stub_const('ARGV', ['-aa', 'DOUG'])
 

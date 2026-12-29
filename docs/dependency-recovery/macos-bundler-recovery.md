@@ -30,7 +30,11 @@ runtime gems such as `ox`; it is not a macOS GTK installer.
    the backup if any install or validation step fails.
 6. The helper removes staging and backup data. `gem list` therefore reports
    every recovered gem normally.
-7. A session is relaunched with its original arguments. An account, data or
+7. A session is relaunched with its original arguments, less any password
+   (`--password=VALUE`, or `--password`, `--master-password` or `-mp`
+   followed by a value; `GemCheck.relaunch_arguments`), so neither the
+   helper's payload nor the relaunched command line holds one. The session
+   logs in from its saved entry, so nothing it needs is lost. An account, data or
    session-query command (`--add-account`, `--change-master-password`,
    `--active-sessions` and the rest of `Lich::Common::CLI::OneShotCommands`)
    is not: its arguments are left out of the helper's payload, Lich prints a

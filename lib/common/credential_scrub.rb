@@ -33,6 +33,14 @@ module Lich
       # --account=, which is an account identifier rather than a credential.
       ARGV_SECRET = /\A(--(?:password|master-password)=)(.+)\z/i
 
+      # argv flags that take their secret as the next entry instead
+      # (+--password VALUE+, +--master-password VALUE+, +-mp VALUE+, or a
+      # stray space after the equals sign, +--password= VALUE+). Lich parses
+      # none of them for a session, and --change-encryption-mode refuses
+      # +--master-password+ and +-mp+, but a user who types one has still put
+      # a password on the command line, so it is treated like {ARGV_SECRET}.
+      ARGV_SECRET_FLAG = /\A(?:--password|--master-password|-mp)=?\z/i
+
       # argv_options keys holding reusable credentials.
       OPTION_SECRET_KEYS = [:password].freeze
 
@@ -56,6 +64,8 @@ module Lich
 
         # Overwrites secret-bearing argv values in place, preserving the flag
         # prefix so later ARGV.include? and ARGV.find checks behave unchanged.
+        # A +--+ option is never taken for a bare flag's value (see
+        # {each_argv_secret}), so no option those checks look for is rewritten.
         #
         # @param argv [Array<String>, nil] argument vector, normally ARGV
         # @return [Integer] number of entries rewritten
@@ -63,13 +73,8 @@ module Lich
           return 0 unless argv.is_a?(Array)
 
           scrubbed = 0
-          argv.each_with_index do |arg, index|
-            next unless arg.is_a?(String)
-
-            match = ARGV_SECRET.match(arg)
-            next if match.nil?
-
-            scrubbed += 1 if overwrite(argv, index, "#{match[1]}#{REDACTED}")
+          each_argv_secret(argv) do |_flag_index, value_index, prefix|
+            scrubbed += 1 if overwrite(argv, value_index, "#{prefix}#{REDACTED}")
           end
           scrubbed
         end
@@ -85,18 +90,46 @@ module Lich
         # replacement that needs it.
         #
         # @param argv [Array<String>, nil] argument vector to redact
-        # @return [Array<String>] a new array; entries that don't match
-        #   {ARGV_SECRET} are unchanged. Returns an empty array for nil or
-        #   non-Array input.
+        # @return [Array<String>] a new array; entries that carry no secret
+        #   (see {each_argv_secret}) are unchanged. Returns an empty array for
+        #   nil or non-Array input.
         def redact_argv(argv)
           return [] unless argv.is_a?(Array)
 
-          argv.map do |arg|
-            next arg unless arg.is_a?(String)
-
-            match = ARGV_SECRET.match(arg)
-            match.nil? ? arg : "#{match[1]}#{REDACTED}"
+          redacted = argv.dup
+          each_argv_secret(argv) do |_flag_index, value_index, prefix|
+            redacted[value_index] = "#{prefix}#{REDACTED}"
           end
+          redacted
+        end
+
+        # Returns a copy of argv with every secret-bearing argument left out:
+        # a +--password=VALUE+ entry, or a bare secret flag together with the
+        # value that follows it. Use this where the arguments are handed on to
+        # something that must not hold the secret at all, not even masked,
+        # such as the relaunch a gem repair writes to disk and puts on a child
+        # process's command line (see Lich::GemCheck.relaunch_arguments).
+        #
+        # Nothing a session needs is lost: +--password=+ is parsed into the
+        # argv options but never read back (a session logs in from its saved
+        # entry), and the bare flags are not session options at all.
+        #
+        # @param argv [Array<String>, nil] argument vector to filter
+        # @return [Array<String>] a new array without the secret-bearing
+        #   entries; the others keep their order. Returns an empty array for
+        #   nil or non-Array input.
+        #
+        # @example
+        #   CredentialScrub.without_secrets(['--login', 'Char', '--password=x', '-mp', 'y', '--gemstone'])
+        #   # => ["--login", "Char", "--gemstone"]
+        def without_secrets(argv)
+          return [] unless argv.is_a?(Array)
+
+          dropped = []
+          each_argv_secret(argv, include_bare: true) do |flag_index, value_index, _prefix|
+            dropped.concat((flag_index..value_index).to_a)
+          end
+          argv.reject.with_index { |_arg, index| dropped.include?(index) }
         end
 
         # Overwrites secret values in an options hash in place.
@@ -144,6 +177,59 @@ module Lich
         end
 
         private
+
+        # The one definition of which argv entries carry a secret, shared by
+        # {scrub_argv!}, {redact_argv} and {without_secrets}. Yields once per
+        # secret:
+        # - +--password=VALUE+ (see {ARGV_SECRET}): the entry's own index as
+        #   both indices, and the +--password=+ prefix a mask keeps.
+        # - a bare flag (see {ARGV_SECRET_FLAG}): the flag's index, the index
+        #   of the value after it, and an empty prefix. The next entry is the
+        #   value unless it is a +--+ option or another bare secret flag: an
+        #   empty, unquoted +--password $PW+ must not swallow the option after
+        #   it (the post-login scrub would rewrite a flag later ARGV checks
+        #   read, and the relaunch would lose it), and in +-mp -mp VALUE+ the
+        #   value belongs to the second flag. A value with a single leading
+        #   "-" is still taken, so such a password is not left behind; the
+        #   cost is that an empty value followed by a single-dash option
+        #   takes that option for the password.
+        # A bare flag with no value carries no secret; it is yielded (flag
+        # index as both indices, nil prefix) only with +include_bare+, for
+        # {without_secrets}, which drops it as well.
+        #
+        # @param argv [Array] argument vector; non-String entries are skipped
+        # @param include_bare [Boolean] also yield a bare flag with no value
+        # @yieldparam flag_index [Integer] index of the flag, or of the
+        #   +--flag=VALUE+ entry
+        # @yieldparam value_index [Integer] index of the entry holding the value
+        # @yieldparam prefix [String, nil] text a mask keeps before the value
+        # @return [void]
+        def each_argv_secret(argv, include_bare: false)
+          index = 0
+          while index < argv.length
+            arg = argv[index]
+            if arg.is_a?(String) && (match = ARGV_SECRET.match(arg))
+              yield index, index, match[1]
+            elsif arg.is_a?(String) && ARGV_SECRET_FLAG.match?(arg)
+              if bare_flag_value?(argv[index + 1])
+                yield index, index + 1, ''
+                index += 1
+              elsif include_bare
+                yield index, index, nil
+              end
+            end
+            index += 1
+          end
+        end
+
+        # Whether the entry after a bare secret flag is that flag's value
+        # (see {each_argv_secret}).
+        #
+        # @param candidate [Object] the next argv entry, or nil at the end
+        # @return [Boolean]
+        def bare_flag_value?(candidate)
+          candidate.is_a?(String) && !candidate.start_with?('--') && !ARGV_SECRET_FLAG.match?(candidate)
+        end
 
         # Rewrites container[key], mutating the existing String when possible so
         # that other holders of that String also lose the secret. Works for both

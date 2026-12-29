@@ -690,7 +690,8 @@ reconnect_if_wanted = proc {
   # redact them before any script can run. @launch_data and @argv_options are
   # instance variables on the top-level object and ARGV is a global constant, all
   # three readable from a script binding for the rest of the session. Flags are
-  # preserved, only values are overwritten, so the ARGV checks below still work.
+  # preserved, only values are overwritten (a -- option is never taken for a
+  # password), so the ARGV checks below still work.
   Lich::Common::CredentialScrub.scrub_launch_data!(@launch_data)
   Lich::Common::CredentialScrub.scrub_argv!(ARGV)
   Lich::Common::CredentialScrub.scrub_options!(@argv_options)

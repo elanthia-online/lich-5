@@ -471,7 +471,12 @@ after the original process exits. It backs up replaced variants in the runtime
 gem directory, installs and verifies exact accepted packages, and probes
 sqlite3/GTK entry points in a fresh bounded process when present. For a session
 it then relaunches the original Lich command and arguments, and startup selects
-and verifies accepted versions in the new process. For an account, data or
+and verifies accepted versions in the new process. The relaunch arguments leave
+out any password (`--password=VALUE`, or `--password`, `--master-password` or
+`-mp` followed by a value; `GemCheck.relaunch_arguments`): a failed replacement
+keeps its work directory, payload included, for rollback and diagnosis, and
+another process can read the relaunched command line. The session logs in from
+its saved entry, so nothing it needs is lost. For an account, data or
 session-query command (`Lich::Common::CLI::OneShotCommands`) nothing is
 relaunched and its arguments are never written to the payload: Lich prints a
 message saying the command did not run and exits 1, and the user runs it again
