@@ -2621,6 +2621,9 @@ module Lich
 
           __announce_pause_change('paused')
           @paused = true
+          # A fresh identity for this pause, so a holder can later tell it
+          # apart from any pause made after this one ends (see #release_pause).
+          @pause_token = Object.new
           ScriptListFeed.changed!
           # Recorded one at a time, so a cascade cut short (its thread
           # killed) still lets unpause restore the children it reached.
@@ -2648,6 +2651,7 @@ module Lich
 
           __announce_pause_change('unpaused')
           @paused = false
+          @pause_token = nil
           ScriptListFeed.changed!
           held = Array(@paused_children)
           @paused_children = nil
@@ -3160,7 +3164,8 @@ module Lich
       # pauses are remembered, so {#unpause} restores those and no others.
       # Scripts started with {Script.start} or {Script.run} have no parent and
       # are never touched. Setting {#paused=} directly changes this script
-      # alone.
+      # alone. A caller that needs to undo only its own pause later uses
+      # {#acquire_pause} and {#release_pause} instead.
       #
       # @return [Boolean] true when this call paused the script, false when it
       #   was already paused
@@ -3180,11 +3185,79 @@ module Lich
       def unpause
         return false unless __unpause
 
-        # Not under this script's monitor: a parent's monitor is never taken
-        # while a child's is held.
-        __parent_script&.__send__(:__release_held_child, self)
+        __leave_parent_hold
         true
       end
+
+      # Pauses this script as {#pause} does and returns a token naming this
+      # particular pause, for a caller that must later undo only its own
+      # pause (DRC.safe_pause_list, for one).
+      #
+      # Every pause gets a fresh token, and it lapses when the script is
+      # unpaused, so a pause made after that (by the user's +;pause+, another
+      # script, or a parent's cascade) carries a different one. Hand the
+      # token to {#release_pause} to resume the script only while it is
+      # still in this pause. The pause and the token are taken together
+      # under {#pause_monitor}, so no other pause or unpause can slip in
+      # between them.
+      #
+      # @example Undo only the pause this caller made
+      #   token = script.acquire_pause
+      #   begin
+      #     do_protected_work
+      #   ensure
+      #     script.release_pause(token)
+      #   end
+      #
+      # @return [Object, nil] an opaque token for this pause, or nil when the
+      #   script was already paused (that pause belongs to someone else, so
+      #   there is nothing for this caller to release)
+      def acquire_pause
+        pause_monitor.synchronize do
+          __pause(Script.current_without_pause) ? @pause_token : nil
+        end
+      end
+
+      # Unpauses this script (and the children its pause holds, as {#unpause}
+      # does) only when it is still in the pause +token+ names.
+      #
+      # Returns false and leaves the script alone when the token is nil, the
+      # script is not paused (something else already unpaused it), or it is
+      # paused under a different token: it was unpaused and paused again
+      # since {#acquire_pause}, so the pause it is in now is not the caller's
+      # to undo. The check and the unpause run under {#pause_monitor}, so a
+      # concurrent pause or unpause cannot land between them. Nothing is
+      # announced when the script is left alone.
+      #
+      # Writing {#paused=} directly bypasses tokens (it neither issues nor
+      # clears one), so pair this with {#pause} and {#unpause}, which do.
+      #
+      # @param token [Object, nil] the token {#acquire_pause} returned
+      # @return [Boolean] true when this call unpaused the script
+      def release_pause(token)
+        return false if token.nil?
+
+        released = pause_monitor.synchronize do
+          # Compared from our side, so a caller's object cannot vouch for itself.
+          @paused == true && @pause_token.equal?(token) && __unpause
+        end
+        return false unless released
+
+        __leave_parent_hold
+        true
+      end
+
+      # Drops this script from the children its parent's pause is holding,
+      # after this script was unpaused on its own, so the parent's later
+      # {#unpause} cannot undo a fresh pause of this script. Not called under
+      # this script's {#pause_monitor}: a parent's monitor is never taken
+      # while a child's is held.
+      #
+      # @return [void]
+      def __leave_parent_hold
+        __parent_script&.__send__(:__release_held_child, self)
+      end
+      private :__leave_parent_hold
 
       # Reports whether this script is paused only because its parent's
       # {#pause} paused it and the parent is still paused.
