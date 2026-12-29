@@ -544,6 +544,49 @@ RSpec.describe Lich::Common::SetupFiles do
       expect(setup_files.profiles_generation).to eq(loaded)
     end
 
+    # dr-scripts moved base-empty.yaml from data/ to profiles/; an older
+    # install can still have both. A profile scan and the transformer's
+    # get_data('empty') must not keep replacing each other's copy.
+    context 'with base-empty.yaml in both profiles and data' do
+      before do
+        File.write(File.join(profiles_dir, 'base-empty.yaml'), { empty_values: { 'from' => 'profiles' } }.to_yaml)
+        File.write(File.join(data_dir, 'base-empty.yaml'), { empty_values: { 'from' => 'data' } }.to_yaml)
+      end
+
+      it 'keeps the generation stable across unchanged reads, then picks up a profile edit' do
+        setup_files.get_settings
+        setup_files.get_data('empty')
+        loaded = setup_files.profiles_generation
+
+        3.times do
+          setup_files.get_settings
+          setup_files.get_data('empty')
+        end
+        expect(setup_files.profiles_generation).to eq(loaded)
+
+        File.write(setup_file, { gear: [{ name: 'sling' }] }.to_yaml)
+        setup_files.get_settings
+        expect(setup_files.profiles_generation).not_to eq(loaded)
+      end
+
+      it 'gives get_settings the profiles copy and get_data the data copy' do
+        3.times do
+          expect(setup_files.get_settings.empty_values).to eq('from' => 'profiles')
+          expect(setup_files.get_data('empty').empty_values).to eq('from' => 'data')
+        end
+      end
+    end
+
+    # The standard layout: get_data('empty') has no data/ file and reads the
+    # profiles/ copy, which the settings transformer depends on.
+    it 'lets get_data read a profiles file when data has none' do
+      File.write(File.join(profiles_dir, 'base-empty.yaml'), { empty_values: { 'from' => 'profiles' } }.to_yaml)
+      setup_files.get_settings
+      expect(setup_files.get_data('empty').empty_values).to eq('from' => 'profiles')
+      expect(described_class.new.tap { |fresh| allow(fresh).to receive(:checkname).and_return('TestChar') }
+                            .get_data('empty')&.empty_values).to be_nil # nothing read yet
+    end
+
     it 'is never shared by two instances, so a replaced $setupfiles still reads as changed' do
       other = described_class.new
       allow(other).to receive(:checkname).and_return('TestChar')
@@ -910,6 +953,35 @@ RSpec.describe Lich::Common::SetupFiles do
         expect_finished(thread)
 
         expect(cached_entries['base.yaml'].peek(:version)).to eq(2) # cached before the kill
+        expect(setup_files.profiles_generation).not_to eq(loaded)
+      end
+    end
+
+    # The generation must move before the cache does: a kill that lands
+    # while the generation is being updated must leave the change for the
+    # next scan to report.
+    context 'with an interrupt during the generation update' do
+      before do
+        File.write(File.join(profiles_dir, 'base.yaml'), { version: 1 }.to_yaml)
+        File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { hometown: 'Crossing' }.to_yaml)
+        setup_files.reload
+        File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { hometown: 'Shard' }.to_yaml)
+      end
+
+      it 'leaves the change for the next scan to report' do
+        loaded = setup_files.profiles_generation
+        allow(described_class).to receive(:next_generation).and_wrap_original do |original|
+          entered << :generation
+          release.pop
+          original.call
+        end
+        thread = spawn_loader { setup_files.reload }
+        wait_until_entered
+        thread.kill
+        expect_finished(thread)
+        allow(described_class).to receive(:next_generation).and_call_original
+
+        expect(setup_files.get_settings.hometown).to eq('Shard')
         expect(setup_files.profiles_generation).not_to eq(loaded)
       end
     end

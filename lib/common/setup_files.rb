@@ -102,7 +102,12 @@ module Lich
 
       def initialize(debug = false)
         super()
+        # Profile files and data files are cached apart: both directories
+        # can hold a file of the same name (base-empty.yaml lived in data/
+        # before dr-scripts moved it to profiles/), and a shared slot made
+        # each scan replace the other's copy on every read.
         @files_cache = {}
+        @data_cache = {}
         @debug = debug
         @profiles_generation = self.class.next_generation
       end
@@ -111,7 +116,8 @@ module Lich
       # file, a character file) is added to, changed in or removed from this
       # instance's cache, which happens when {#get_settings} or {#reload}
       # finds the file different on disk. Data files ({#get_data}) do not
-      # change it.
+      # change it. It changes before the cache does, so a scan stopped
+      # partway can cost one extra rebuild but never hide a change.
       #
       # A module that memoizes something it built from the settings compares
       # this value with the one it built at, and rebuilds when they differ, so
@@ -185,14 +191,19 @@ module Lich
         transform_settings(settings)
       end
 
-      # Returns the config in a 'scripts/data/base-{type}.yaml' file.
+      # Returns the config in a 'scripts/data/base-{type}.yaml' file. When
+      # scripts/data has no such file, a profile file of that name already
+      # read by {#get_settings} is used instead: base-empty.yaml lives in
+      # scripts/profiles, and the settings transformer reads it through
+      # +get_data('empty')+.
       #
       # @param type [String] the data file type (e.g. 'spells', 'town')
       # @return [OpenStruct] data from base-{type}.yaml
       def get_data(type)
         filename = to_base_filename(type)
         reload_data([filename])
-        transform_data(cache_get_by_filename(filename)&.data)
+        info = cache_get_by_filename(filename, @data_cache) || cache_get_by_filename(filename)
+        transform_data(info&.data)
       end
 
       # Returns the config in the shipped 'scripts/data/base-{type}.yaml',
@@ -357,12 +368,13 @@ module Lich
       # (logging, YAML parsing, error messages) runs with interrupts as the
       # caller had them.
       #
-      # When +profiles+ is true and the scan evicted or (re)loaded any entry,
-      # {#profiles_generation} moves to a new value. It moves even when the
-      # thread is killed partway: a file cached before the kill would
-      # otherwise read as unchanged on every later scan. Each change is
-      # marked before the cache is touched, so a kill can cause one unneeded
-      # move but never a missed one.
+      # A profile scan uses the profile cache, any other scan the data cache.
+      # When a profile scan is about to evict or (re)load its first entry,
+      # {#profiles_generation} moves to a new value, once per scan. Moving it
+      # before the cache changes means a thread killed at any point either
+      # left the cache untouched (the next scan finds the change and moves
+      # it) or had already moved it: one unneeded rebuild at worst, never a
+      # change that later scans can no longer see.
       #
       # @param glob_patterns [Array<String>] glob patterns, highest precedence first
       # @param profiles [Boolean] whether this is a profile scan
@@ -370,7 +382,14 @@ module Lich
       # @api private
       def load_files(glob_patterns = [], profiles: false)
         synchronize do
-          changed = false
+          cache = profiles ? @files_cache : @data_cache
+          moved = !profiles # only profile scans move the generation
+          move_generation = lambda do
+            next if moved
+
+            @profiles_generation = self.class.next_generation
+            moved = true
+          end
           safe_log "#{self.class}::#{__callee__} glob_patterns=#{glob_patterns}" if @debug
           # Build a map of filename -> filepath for all files currently on disk
           current_files = {}
@@ -382,14 +401,14 @@ module Lich
 
           # Evict cache entries whose backing files no longer exist on disk.
           # Only remove entries whose path matches the directories being scanned
-          # AND whose name matches our glob patterns. This prevents a data-dir
-          # reload from evicting identically-named profile-dir entries.
+          # AND whose name matches our glob patterns, so a scan of some files
+          # never evicts the others.
           scan_dirs = glob_patterns.map { |p| File.dirname(p) }.uniq
-          @files_cache.delete_if do |name, info|
+          cache.delete_if do |name, info|
             evict = scan_dirs.include?(info.path) &&
                     !current_files.key?(name) &&
                     glob_patterns.any? { |p| File.fnmatch(File.basename(p), name) }
-            changed ||= evict
+            move_generation.call if evict
             evict
           end
 
@@ -402,18 +421,16 @@ module Lich
             # the same basename now resolves to scripts/data), which an
             # mtime-only check masks when the two files share an mtime.
             current_digest = file_digest(filepath)
-            cached_file = cache_get_by_filename(filename)
+            cached_file = cache_get_by_filename(filename, cache)
             safe_log "#{self.class}::#{__callee__} filepath=#{filepath}, current_digest=#{current_digest}, cached_file=#{cached_file.inspect}" if @debug
             if cached_file.nil? ||
                cached_file.path != File.dirname(filepath) ||
                cached_file.digest != current_digest
-              changed = true
-              cache_put_by_filepath(filepath, digest: current_digest)
+              move_generation.call
+              cache_put_by_filepath(filepath, cache, digest: current_digest)
             end
           end
           current_files
-        ensure
-          @profiles_generation = self.class.next_generation if profiles && changed
         end
       end
 
@@ -441,10 +458,15 @@ module Lich
         Thread.handle_interrupt(Object => :never, &block)
       end
 
-      def cache_put_by_filepath(filepath, digest: nil)
+      # @param filepath [String] the file to load
+      # @param cache [Hash] the profile or data cache to store it in
+      # @param digest [String, nil] its content hash, if already computed
+      # @return [FileInfo]
+      # @api private
+      def cache_put_by_filepath(filepath, cache = @files_cache, digest: nil)
         synchronize do
           safe_log "#{self.class}::#{__callee__} filepath=#{filepath}" if @debug
-          @files_cache[File.basename(filepath)] = FileInfo.new(
+          cache[File.basename(filepath)] = FileInfo.new(
             path: File.dirname(filepath),
             name: File.basename(filepath),
             mtime: File.mtime(filepath),
@@ -480,9 +502,13 @@ module Lich
         nil
       end
 
-      def cache_get_by_filename(filename)
+      # @param filename [String] basename
+      # @param cache [Hash] the profile cache (default) or the data cache
+      # @return [FileInfo, nil]
+      # @api private
+      def cache_get_by_filename(filename, cache = @files_cache)
         safe_log "#{self.class}::#{__callee__} filename=#{filename}" if @debug
-        @files_cache[filename]
+        cache[filename]
       end
 
       # Delegates to SettingsTransformer with game-specific config if available.
