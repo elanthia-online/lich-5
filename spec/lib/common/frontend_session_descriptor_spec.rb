@@ -74,8 +74,25 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
 
       expect(path).to eq(File.join(dir, 'Sparrow.session'))
       expect(frontend.session_file_location).to eq(path)
-      expect(read_json(path)).to eq('name' => 'sparrow', 'host' => '127.0.0.1', 'port' => 41_234, 'pid' => Process.pid,
-                                    'hostname' => hostname)
+      expect(read_json(path)).to include('name' => 'sparrow', 'host' => '127.0.0.1', 'port' => 41_234, 'pid' => Process.pid)
+      expect(read_json(path)).to include('hostname' => hostname)
+      expect(read_json(path).keys).to eq(%w[name host port pid hostname game_code])
+    end
+
+    it 'writes a null game_code when Account is not loaded' do
+      hide_const('Lich::Common::Account')
+
+      path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+
+      expect(read_json(path)).to include('game_code' => nil, 'port' => 1111)
+    end
+
+    it 'still writes the descriptor, with a null game_code, when the game code lookup raises' do
+      stub_const('Lich::Common::Account', Module.new { def self.login_game_code = raise(NameError, 'XMLData') })
+
+      path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+
+      expect(read_json(path)).to include('game_code' => nil, 'pid' => Process.pid)
     end
 
     it 'creates the session directory when it does not exist' do

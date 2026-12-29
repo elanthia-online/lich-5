@@ -14,6 +14,13 @@ module Lich
     module Account
       class << self
         attr_accessor :name, :game_code, :character, :subscription, :members
+
+        # The real one falls back to XMLData.game when game_code is unset;
+        # specs that need that load the real module in a child process.
+        # @return [String, nil]
+        def login_game_code
+          game_code.to_s.empty? ? nil : game_code
+        end
       end
     end
   end
