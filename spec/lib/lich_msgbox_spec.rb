@@ -113,19 +113,9 @@ RSpec.describe 'Lich.msgbox without a graphical toolkit' do
       setup = <<~'SETUP'
         require 'json'
         require File.expand_path('main/webui_startup', File.dirname(ARGV[0]))
-        module Win32
-          MB_OKCANCEL = 1
-          MB_YESNO = 2
-          MB_OK = 0
-          MB_ICONERROR = 16
-          MB_ICONQUESTION = 32
-          MB_ICONWARNING = 48
-          IDIOK = 1
-          IDICANCEL = 2
-          IDIYES = 6
-          IDINO = 7
-          def self.MessageBox(**) = ($dialogs += 1; IDIOK)
-        end
+        require File.expand_path('common/windows_native', File.dirname(ARGV[0]))
+        module Win32; end
+        Lich::Common::WindowsNative.define_singleton_method(:message_box) { |**| ($dialogs += 1; :ok) }
         module Lich; module GemCheck
           def self.show_notice(*) = ($helper_notices += 1)
         end; end
@@ -200,5 +190,59 @@ RSpec.describe 'Lich.msgbox without a graphical toolkit' do
       expect(stdout).to eq("result=nil\n")
       expect(stderr.strip).to eq('Startup failed')
     end
+  end
+end
+
+RSpec.describe 'Lich.msgbox on Windows' do
+  # The real lib/lich.rb in a child process, with Win32 defined as init.rb
+  # defines it on Windows and the user32 binding replaced by a recorder, so
+  # the spec sees exactly what Lich would pass to MessageBox.
+  let(:harness) do
+    <<~'RUBY'
+      require 'json'
+      LICH_VERSION = 'test'
+      module Win32; end
+      lib = ARGV[0]
+      require File.join(lib, 'lich.rb')
+      require File.join(lib, 'common', 'windows_native.rb')
+      CALLS = []
+      user32 = Module.new
+      user32.define_singleton_method(:MessageBoxW) do |*args|
+        CALLS << args.map { |arg| arg.is_a?(String) ? arg.encode('UTF-8').chomp("\0") : arg }
+        Integer(ARGV[2])
+      end
+      Lich::Common::WindowsNative.define_singleton_method(:user32) { user32 }
+      args = JSON.parse(ARGV[1], symbolize_names: true)
+      %i[buttons icon].each { |key| args[key] = args[key].to_sym if args[key] }
+      args = args[:message] if args[:bare]
+      result = Lich.msgbox(args)
+      puts JSON.generate(result: result, calls: CALLS)
+    RUBY
+  end
+
+  def msgbox(args, returns: 1)
+    stdout, stderr, status = Open3.capture3(
+      RbConfig.ruby, '-e', harness, File.expand_path('../../lib', __dir__), JSON.generate(args), returns.to_s
+    )
+    expect(status.success?).to be(true), stderr
+    JSON.parse(stdout.lines.last)
+  end
+
+  it 'shows the native message box with the default title' do
+    result = msgbox({ message: 'Lich needs sqlite3' })
+
+    expect(result).to eq('result' => 'ok', 'calls' => [[nil, 'Lich needs sqlite3', 'Lich vtest', 0x00]])
+  end
+
+  it 'passes the buttons, icon and title, and maps the button pressed' do
+    result = msgbox({ message: 'Install?', title: 'Setup', buttons: 'yes_no', icon: 'question' }, returns: 7)
+
+    expect(result).to eq('result' => 'no', 'calls' => [[nil, 'Install?', 'Setup', 0x24]])
+  end
+
+  it 'accepts a bare string as the message' do
+    result = msgbox({ bare: true, message: 'plain' }, returns: 2)
+
+    expect(result).to eq('result' => 'cancel', 'calls' => [[nil, 'plain', 'Lich vtest', 0x00]])
   end
 end
