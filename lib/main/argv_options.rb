@@ -319,7 +319,7 @@ module Lich
             end
             launcher_cmd.sub!('%1', argv_options[:sal])
             Lich.log "info: launcher_cmd: #{launcher_cmd}"
-            if defined?(Win32) && launcher_cmd =~ /^"(.*?)"\s*(.*)$/
+            if Lich.windows? && launcher_cmd =~ /^"(.*?)"\s*(.*)$/
               dir_file = $1
               param = $2
               dir = dir_file.slice(/^.*[\\\/]/)

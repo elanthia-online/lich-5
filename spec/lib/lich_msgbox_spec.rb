@@ -114,7 +114,8 @@ RSpec.describe 'Lich.msgbox without a graphical toolkit' do
         require 'json'
         require File.expand_path('main/webui_startup', File.dirname(ARGV[0]))
         require File.expand_path('common/windows_native', File.dirname(ARGV[0]))
-        module Win32; end
+        # Windows without the Lich 4 Win32 module, as once init.rb no longer defines it.
+        def Lich.windows?(*) = true
         Lich::Common::WindowsNative.define_singleton_method(:message_box) { |**| ($dialogs += 1; :ok) }
         module Lich; module GemCheck
           def self.show_notice(*) = ($helper_notices += 1)
@@ -147,6 +148,14 @@ RSpec.describe 'Lich.msgbox without a graphical toolkit' do
         'dialogs' => 1, 'helpers' => 0, 'exit' => 1,
         'logs' => ['error: host failed'], 'closed' => true
       )
+    end
+
+    it 'shows an error through the helper off Windows even when ::Win32 is defined' do
+      stdout, stderr, status = run_msgbox("module Win32; end\n#{recording_helper}",
+                                          "Lich.msgbox(message: 'Startup failed', icon: :error)")
+
+      expect(status.success?).to be(true), stderr
+      expect(stdout).to eq("notice title=Lich vtest body=Startup failed\nresult=nil\n")
     end
 
     it 'passes an explicit title to the helper' do
@@ -194,25 +203,29 @@ RSpec.describe 'Lich.msgbox without a graphical toolkit' do
 end
 
 RSpec.describe 'Lich.msgbox on Windows' do
-  # The real lib/lich.rb in a child process, with Win32 defined as init.rb
-  # defines it on Windows and the user32 binding replaced by a recorder, so
-  # the spec sees exactly what Lich would pass to MessageBox.
+  # The real lib/lich.rb in a child process, with Lich.windows? forced and the
+  # user32 binding replaced by a recorder, so the spec sees exactly what Lich
+  # would pass to MessageBox. No Win32 constant exists unless asked for: the
+  # Lich 4.4 configuration check in init.rb calls Lich.msgbox before init.rb
+  # defines Win32.
   let(:harness) do
     <<~'RUBY'
       require 'json'
       LICH_VERSION = 'test'
-      module Win32; end
-      lib = ARGV[0]
+      lib, args_json, returns, platform = ARGV
+      module Win32; end if platform == 'posix-win32'
       require File.join(lib, 'lich.rb')
       require File.join(lib, 'common', 'windows_native.rb')
+      WINDOWS = platform == 'windows'
+      def Lich.windows?(*) = WINDOWS
       CALLS = []
       user32 = Module.new
       user32.define_singleton_method(:MessageBoxW) do |*args|
         CALLS << args.map { |arg| arg.is_a?(String) ? arg.encode('UTF-8').chomp("\0") : arg }
-        Integer(ARGV[2])
+        Integer(returns)
       end
       Lich::Common::WindowsNative.define_singleton_method(:user32) { user32 }
-      args = JSON.parse(ARGV[1], symbolize_names: true)
+      args = JSON.parse(args_json, symbolize_names: true)
       %i[buttons icon].each { |key| args[key] = args[key].to_sym if args[key] }
       args = args[:message] if args[:bare]
       result = Lich.msgbox(args)
@@ -220,15 +233,15 @@ RSpec.describe 'Lich.msgbox on Windows' do
     RUBY
   end
 
-  def msgbox(args, returns: 1)
+  def msgbox(args, returns: 1, platform: 'windows')
     stdout, stderr, status = Open3.capture3(
-      RbConfig.ruby, '-e', harness, File.expand_path('../../lib', __dir__), JSON.generate(args), returns.to_s
+      RbConfig.ruby, '-e', harness, File.expand_path('../../lib', __dir__), JSON.generate(args), returns.to_s, platform
     )
     expect(status.success?).to be(true), stderr
     JSON.parse(stdout.lines.last)
   end
 
-  it 'shows the native message box with the default title' do
+  it 'shows the native message box with the default title before init.rb defines Win32' do
     result = msgbox({ message: 'Lich needs sqlite3' })
 
     expect(result).to eq('result' => 'ok', 'calls' => [[nil, 'Lich needs sqlite3', 'Lich vtest', 0x00]])
@@ -244,5 +257,11 @@ RSpec.describe 'Lich.msgbox on Windows' do
     result = msgbox({ bare: true, message: 'plain' }, returns: 2)
 
     expect(result).to eq('result' => 'cancel', 'calls' => [[nil, 'plain', 'Lich vtest', 0x00]])
+  end
+
+  it 'shows no native message box off Windows, even when ::Win32 is defined' do
+    result = msgbox({ message: 'hello' }, platform: 'posix-win32')
+
+    expect(result).to eq('result' => nil, 'calls' => [])
   end
 end

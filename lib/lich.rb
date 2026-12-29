@@ -231,6 +231,22 @@ module Lich
 
   def Lich.module_eval(*_a); nil; end
 
+  # Whether Lich runs on Windows Ruby. Code that needs Windows (the Lich 4
+  # Win32 bindings, the native message box, the registry) asks this rather
+  # than testing defined?(Win32): requiring win32/registry also defines
+  # ::Win32, so that constant says nothing about which Win32 methods exist.
+  #
+  # The match is the one init.rb has always used to decide whether to load
+  # its Win32 bindings: "mingw" or "win" in the platform (mingw, mswin,
+  # cygwin), but not darwin, whose name also contains "win".
+  #
+  # @param platform [String] the platform to classify; RUBY_PLATFORM unless
+  #   given
+  # @return [Boolean]
+  def Lich.windows?(platform = RUBY_PLATFORM)
+    platform.match?(/mingw|win/i) && !platform.match?(/darwin/i)
+  end
+
   def Lich.log(msg)
     $stderr.puts "#{Time.now.strftime("%Y-%m-%d %H:%M:%S")}: #{msg}"
   end
@@ -259,7 +275,7 @@ module Lich
   def Lich.msgbox(args)
     args = { message: args.to_s } unless args.is_a?(Hash)
     title = args[:title] || "Lich v#{LICH_VERSION}"
-    if defined?(Win32)
+    if Lich.windows?
       require_relative 'common/windows_native'
       return Lich::Common::WindowsNative.message_box(
         message: args[:message], title: title, buttons: args[:buttons], icon: args[:icon]
@@ -290,7 +306,7 @@ module Lich
   # @param args [Hash] message, optional title and icon, as given to Lich.msgbox
   # @return [Boolean] whether a helper was invoked
   def Lich.msgbox_alert(args)
-    return false if defined?(Win32)
+    return false if Lich.windows?
     return false unless args[:icon] == :error
     return false if STDOUT.isatty || STDERR.isatty
     return false unless defined?(Lich::GemCheck) && Lich::GemCheck.respond_to?(:show_notice)
@@ -302,7 +318,7 @@ module Lich
   end
 
   def Lich.get_simu_launcher
-    if defined?(Win32)
+    if Lich.windows?
       begin
         launcher_key = Win32.RegOpenKeyEx(:hKey => Win32::HKEY_LOCAL_MACHINE, :lpSubKey => 'Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command', :samDesired => (Win32::KEY_ALL_ACCESS | Win32::KEY_WOW64_32KEY))[:phkResult]
         launcher_cmd = Win32.RegQueryValueEx(:hKey => launcher_key, :lpValueName => 'RealCommand')[:lpData]
@@ -325,7 +341,7 @@ module Lich
   end
 
   def Lich.link_to_sge
-    if defined?(Win32)
+    if Lich.windows?
       if Win32.admin?
         begin
           launcher_key = Win32.RegOpenKeyEx(:hKey => Win32::HKEY_LOCAL_MACHINE, :lpSubKey => 'Software\\Simutronics\\Launcher', :samDesired => (Win32::KEY_ALL_ACCESS | Win32::KEY_WOW64_32KEY))[:phkResult]
@@ -393,7 +409,7 @@ module Lich
   end
 
   def Lich.unlink_from_sge
-    if defined?(Win32)
+    if Lich.windows?
       if Win32.admin?
         begin
           launcher_key = Win32.RegOpenKeyEx(:hKey => Win32::HKEY_LOCAL_MACHINE, :lpSubKey => 'Software\\Simutronics\\Launcher', :samDesired => (Win32::KEY_ALL_ACCESS | Win32::KEY_WOW64_32KEY))[:phkResult]
@@ -443,7 +459,7 @@ module Lich
   end
 
   def Lich.link_to_sal
-    if defined?(Win32)
+    if Lich.windows?
       if Win32.admin?
         begin
           # fixme: 64 bit browsers?
@@ -512,7 +528,7 @@ module Lich
   end
 
   def Lich.unlink_from_sal
-    if defined?(Win32)
+    if Lich.windows?
       if Win32.admin?
         begin
           launcher_key = Win32.RegOpenKeyEx(:hKey => Win32::HKEY_LOCAL_MACHINE, :lpSubKey => 'Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command', :samDesired => (Win32::KEY_ALL_ACCESS | Win32::KEY_WOW64_32KEY))[:phkResult]
@@ -578,7 +594,7 @@ module Lich
   end
 
   def Lich.find_hosts_file
-    if defined?(Win32)
+    if Lich.windows?
       begin
         key = Win32.RegOpenKeyEx(:hKey => Win32::HKEY_LOCAL_MACHINE, :lpSubKey => 'System\\CurrentControlSet\\Services\\Tcpip\\Parameters', :samDesired => Win32::KEY_READ)[:phkResult]
         hosts_path = Win32.RegQueryValueEx(:hKey => key, :lpValueName => 'DataBasePath')[:lpData]

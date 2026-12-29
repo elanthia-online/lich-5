@@ -13,15 +13,19 @@ RSpec.describe 'init.rb startup directory error handling' do
   let(:harness) do
     <<~'RUBY'
       require 'json'
-      init_path, kind, path, windows = ARGV
+      init_path, kind, path, platform = ARGV
       LICH_DIR = path
       TEMP_DIR = path
-      # The Windows checks no longer ask Win32 for the OS version (the XP
-      # branches are gone), so the stand-in has no methods: any call fails.
-      module Win32; end if windows == 'windows'
+      PLATFORM = platform
+      # 'windows' is Windows Ruby, where init.rb defines Win32. 'posix-win32'
+      # is any other platform where ::Win32 exists anyway, as requiring
+      # win32/registry defines it. The stand-in has no methods: the checks
+      # must not call Win32 (the XP branches are gone) or trust its presence.
+      module Win32; end unless platform == 'posix'
       module Lich
         MESSAGES = []
         def self.msgbox(args) = MESSAGES << args[:message]
+        def self.windows? = PLATFORM == 'windows'
       end
       error = ENV['MISSING_PARENT'] ? Errno::ENOENT : Errno::EACCES
       File.singleton_class.prepend(Module.new do
@@ -47,11 +51,11 @@ RSpec.describe 'init.rb startup directory error handling' do
     RUBY
   end
 
-  def run_block(kind, path, windows: true, missing_parent: false)
+  def run_block(kind, path, platform: 'windows', missing_parent: false)
     stdout, stderr, status = Open3.capture3(
       { 'MISSING_PARENT' => (missing_parent ? '1' : nil) },
       RbConfig.ruby, '-e', harness,
-      File.expand_path('../../lib/init.rb', __dir__), kind, path, windows ? 'windows' : 'posix'
+      File.expand_path('../../lib/init.rb', __dir__), kind, path, platform
     )
     expect(status.success?).to be(true), stderr
     JSON.parse(stdout.lines.last)
@@ -86,10 +90,18 @@ RSpec.describe 'init.rb startup directory error handling' do
       end
 
       it 'shows the underlying error when not on Windows' do
-        result = run_block(kind, '/home/me/lich5', windows: false)
+        result = run_block(kind, '/home/me/lich5', platform: 'posix')
         expect(result['exited']).to be(true)
         expect(result['messages'].size).to eq(1)
         expect(result['messages'].first).to include('Permission denied')
+      end
+
+      it 'shows the underlying error off Windows even when ::Win32 is defined' do
+        result = run_block(kind, '/opt/lich5', platform: 'posix-win32')
+        expect(result['exited']).to be(true)
+        expect(result['messages'].size).to eq(1)
+        expect(result['messages'].first).to include('Permission denied')
+        expect(result['messages'].first).not_to include(documents_hint)
       end
     end
   end

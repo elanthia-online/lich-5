@@ -563,11 +563,7 @@ reconnect_if_wanted = proc {
       Dir.chdir(LICH_DIR)
       unless $_CLIENT_
         Lich.log "error: timeout waiting for client to connect"
-        #        if defined?(Win32)
-        #          Lich.msgbox(:message => "error: launch method #{method_num + 1} timed out waiting for the client to connect\n\nTry again and another method will be used.", :icon => :error)
-        #        else
         Lich.msgbox(:message => "error: timeout waiting for client to connect", :icon => :error)
-        #        end
         Lich::Common::CredentialScrub.shred_file(sal_filename) if sal_filename
         listener.close # rescue() # rubocop complaint, but is it even necessary?
         $_CLIENT_.close # rescue() # rubocop complaint, but is it even necessary?
@@ -575,9 +571,6 @@ reconnect_if_wanted = proc {
         Lich.log "info: exiting..."
         exit
       end
-      #      if defined?(Win32)
-      #        Lich.win32_launch_method = "#{method_num}:success"
-      #      end
       Lich.log 'info: connected'
       listener.close rescue nil
       Lich::Common::CredentialScrub.shred_file(sal_filename) if sal_filename
