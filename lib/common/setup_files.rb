@@ -160,7 +160,7 @@ module Lich
         reload_profiles(character_filenames)
 
         initial_include_suffixes = character_filenames.reduce([]) do |result, filename|
-          result + (cache_get_by_filename(filename)&.peek('include') || [])
+          result + (settings_file(filename)&.peek('include') || [])
         end
         initial_include_filenames = initial_include_suffixes.map { |suffix| to_include_filename(suffix) }
         include_filenames = resolve_includes_recursively(initial_include_filenames)
@@ -172,13 +172,13 @@ module Lich
         # Keys listed in union_keys get array union instead of overwrite during merge,
         # allowing includes and character files to contribute to shared lists.
         union_keys = all_files.reduce([]) do |keys, filename|
-          file_keys = cache_get_by_filename(filename)&.peek('union_keys') || []
+          file_keys = settings_file(filename)&.peek('union_keys') || []
           (keys + file_keys).uniq
         end
 
         # Merge pass: union specified keys, overwrite everything else
         settings = all_files.reduce({}) do |result, filename|
-          file_info = cache_get_by_filename(filename)
+          file_info = settings_file(filename)
           result.merge(file_info ? file_info.data : {}) do |key, old_val, new_val|
             if union_keys.include?(key.to_s) && old_val.is_a?(Array) && new_val.is_a?(Array)
               (old_val + new_val).uniq
@@ -339,7 +339,7 @@ module Lich
 
           visited << filename
           reload_profiles([filename])
-          file_info = cache_get_by_filename(filename)
+          file_info = settings_file(filename)
           next unless file_info
 
           nested_suffixes = file_info.peek('include') || []
@@ -500,6 +500,20 @@ module Lich
       rescue => e
         safe_log "#{self.class}::#{__callee__} could not hash #{filepath}: #{e.message}" if @debug
         nil
+      end
+
+      # The cached copy of a settings file: the profile copy, or else a data
+      # copy of that name. The data scans load include*.yaml too, so an include
+      # kept in scripts/data or scripts/data/custom is applied once a data scan
+      # (the login reload, any get_data) has read it, as when both scans shared
+      # one cache. An edit to such a copy reaches get_settings at the next data
+      # scan, but does not move {#profiles_generation}.
+      #
+      # @param filename [String] basename
+      # @return [FileInfo, nil]
+      # @api private
+      def settings_file(filename)
+        cache_get_by_filename(filename) || cache_get_by_filename(filename, @data_cache)
       end
 
       # @param filename [String] basename

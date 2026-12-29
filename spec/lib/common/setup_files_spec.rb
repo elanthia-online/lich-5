@@ -620,6 +620,46 @@ RSpec.describe Lich::Common::SetupFiles do
     end
   end
 
+  # The data scans also load include*.yaml. An include kept in scripts/data
+  # or scripts/data/custom is applied once a data scan (the login reload, any
+  # get_data) has read it, as it was when both scans shared one cache.
+  describe 'include files kept in scripts/data' do
+    before do
+      File.write(File.join(profiles_dir, 'base.yaml'), {}.to_yaml)
+      File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { include: ['hunt'] }.to_yaml)
+      FileUtils.mkdir_p(custom_data_dir)
+    end
+
+    it 'applies an include found only in scripts/data' do
+      File.write(File.join(data_dir, 'include-hunt.yaml'), { hunting_zone: 'rats' }.to_yaml)
+      setup_files.reload
+      expect(setup_files.get_settings.hunting_zone).to eq('rats')
+    end
+
+    it 'applies an include found only in scripts/data/custom' do
+      File.write(File.join(custom_data_dir, 'include-hunt.yaml'), { hunting_zone: 'rats' }.to_yaml)
+      setup_files.reload
+      expect(setup_files.get_settings.hunting_zone).to eq('rats')
+    end
+
+    it 'prefers the profiles copy, then scripts/data/custom, and keeps the generation stable' do
+      File.write(File.join(data_dir, 'include-hunt.yaml'), { hunting_zone: 'data' }.to_yaml)
+      File.write(File.join(custom_data_dir, 'include-hunt.yaml'), { hunting_zone: 'custom' }.to_yaml)
+      setup_files.reload
+      expect(setup_files.get_settings.hunting_zone).to eq('custom')
+
+      File.write(File.join(profiles_dir, 'include-hunt.yaml'), { hunting_zone: 'profiles' }.to_yaml)
+      expect(setup_files.get_settings.hunting_zone).to eq('profiles')
+      loaded = setup_files.profiles_generation
+      3.times do
+        setup_files.get_settings
+        setup_files.reload
+      end
+      expect(setup_files.get_settings.hunting_zone).to eq('profiles')
+      expect(setup_files.profiles_generation).to eq(loaded)
+    end
+  end
+
   describe 'caching' do
     before do
       File.write(File.join(profiles_dir, 'base.yaml'), { cached: true }.to_yaml)
