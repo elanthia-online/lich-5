@@ -587,6 +587,28 @@ RSpec.describe Lich::Common::SetupFiles do
                             .get_data('empty')&.empty_values).to be_nil # nothing read yet
     end
 
+    # The settings transformer applies empty_values through get_data('empty')
+    # (settings_transformer.rb apply_defaults), as DR's TRANSFORM_CONFIG
+    # asks. dr-scripts ships base-empty.yaml only in profiles/.
+    context 'with the settings transformer applying empty_values' do
+      before do
+        stub_const('Lich::DragonRealms::SettingsConfig', Module.new.tap { |m| m.const_set(:TRANSFORM_CONFIG, { empty_data_type: 'empty' }) })
+        File.write(File.join(profiles_dir, 'base-empty.yaml'), { empty_values: { 'hometown' => 'Crossing' } }.to_yaml)
+      end
+
+      it 'applies the defaults from the profiles copy alone, on every read' do
+        3.times { expect(setup_files.get_settings.hometown).to eq('Crossing') }
+      end
+
+      it 'prefers a data copy when there is one, and keeps the generation stable' do
+        File.write(File.join(data_dir, 'base-empty.yaml'), { empty_values: { 'hometown' => 'Riverhaven' } }.to_yaml)
+        expect(setup_files.get_settings.hometown).to eq('Riverhaven')
+        loaded = setup_files.profiles_generation
+        3.times { expect(setup_files.get_settings.hometown).to eq('Riverhaven') }
+        expect(setup_files.profiles_generation).to eq(loaded)
+      end
+    end
+
     it 'is never shared by two instances, so a replaced $setupfiles still reads as changed' do
       other = described_class.new
       allow(other).to receive(:checkname).and_return('TestChar')
