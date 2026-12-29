@@ -59,9 +59,10 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
   end
 
   around do |example|
-    saved = %i[@tmp_session_dir @session_file].to_h { |ivar| [ivar, frontend.instance_variable_get(ivar)] }
+    saved = %i[@tmp_session_dir @session_file @session_hostname].to_h { |ivar| [ivar, frontend.instance_variable_get(ivar)] }
     frontend.instance_variable_set(:@tmp_session_dir, dir)
     frontend.instance_variable_set(:@session_file, nil)
+    frontend.instance_variable_set(:@session_hostname, nil)
     example.run
   ensure
     saved.each { |ivar, value| frontend.instance_variable_set(ivar, value) }
@@ -357,6 +358,56 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
 
       expect { frontend.cleanup_session_file }.not_to raise_error
       expect(frontend.cleanup_session_file).to be(false)
+    end
+  end
+
+  # Socket.gethostname returns a binary String, as it does on Linux and on
+  # Windows Ruby; JSON refuses to encode one with a non-ASCII byte. The names
+  # are "B<U+00DC>RO-PC" as raw bytes, and what the descriptor holds for them
+  # (an invalid byte becomes U+FFFD), packed from hex to keep this file ASCII.
+  describe 'host name' do
+    {
+      'UTF-8 bytes'        => %w[42c39c524f2d5043 42c39c524f2d5043],
+      'Windows-1252 bytes' => %w[42dc524f2d5043 42efbfbd524f2d5043]
+    }.each do |label, hex|
+      raw, written = hex.map { |bytes| [bytes].pack('H*') }
+      written = written.force_encoding(Encoding::UTF_8)
+
+      context "with a non-ASCII name given as #{label}" do
+        before { allow(Socket).to receive(:gethostname).and_return(raw) }
+
+        it 'still writes the descriptor, and removes it on cleanup' do
+          path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+
+          expect(read_json(path)).to include('hostname' => written, 'pid' => Process.pid)
+          expect(frontend.cleanup_session_file).to be(true)
+          expect(File.exist?(path)).to be(false)
+        end
+
+        it 'recognises a stale descriptor written on this machine' do
+          stale = write_descriptor('Crow.session', name: 'Crow', host: '127.0.0.1', port: 3333, pid: dead_pid,
+                                                   hostname: written)
+
+          expect(frontend.prune_stale_session_files).to eq([stale])
+        end
+      end
+    end
+
+    it 'still removes its own file when the host name changes after the write' do
+      allow(Socket).to receive(:gethostname).and_return('old-name'.b, 'new-name'.b)
+      path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+
+      expect(frontend.cleanup_session_file).to be(true)
+      expect(File.exist?(path)).to be(false)
+    end
+
+    it 'asks again after a failed read' do
+      allow(Socket).to receive(:gethostname).and_invoke(->(*) { raise SocketError }, ->(*) { 'host'.b })
+      path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+      expect(read_json(path)['hostname']).to be_nil
+
+      path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+      expect(read_json(path)['hostname']).to eq('host')
     end
   end
 

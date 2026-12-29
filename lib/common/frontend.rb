@@ -72,6 +72,7 @@ module Lich
     module Frontend
       @session_file = nil
       @session_file_mutex = Mutex.new
+      @session_hostname = nil
       @tmp_session_dir = File.join Dir.tmpdir, "simutronics", "sessions"
       @frontend_pid = nil
       @launched_pid = nil
@@ -759,19 +760,23 @@ module Lich
       #
       # A session descriptor is a small JSON file, +<Name>.session+ in
       # +Dir.tmpdir/simutronics/sessions+, that tells other programs (frontends
-      # and players' own tools) where they can attach to a running Lich. Only
-      # the detachable listener writes one, so +host+ and +port+ always name a
-      # listener that accepts detachable clients.
+      # and players' own tools) where they can attach to a running Lich. Two
+      # listeners write one: the detachable listener, for the whole session,
+      # and the primary frontend listener, only while Lich waits for the
+      # frontend it launched to connect, so a frontend that cannot take the
+      # port on its command line (Mudlet) can find it. The primary listener's
+      # file is removed as soon as that wait ends.
       #
       # Fields (readers must ignore keys they do not know; fields are only ever
       # added, never renamed):
-      # * +name+, +host+, +port+ -- the character and the detachable listener.
+      # * +name+, +host+, +port+ -- the character and the listener.
       # * +pid+ -- the Lich process that wrote the file. Missing in files from
       #   a Lich older than this field.
-      # * +hostname+ -- the machine the writer runs on (Socket.gethostname),
-      #   which is where +pid+ means something: a temp directory can be shared
-      #   with a container or another host whose pids are different. Written
-      #   together with +pid+.
+      # * +hostname+ -- the machine the writer runs on (Socket.gethostname,
+      #   read once per process, as UTF-8 with invalid bytes replaced by
+      #   U+FFFD), which is where +pid+ means something: a temp directory can
+      #   be shared with a container or another host whose pids are different.
+      #   Written together with +pid+.
       # * +game_code+ -- the game instance, as a login code (GS3, GST, GSF, DR,
       #   DRX, DRT, DRF; see Account.login_game_code), or null while it is not
       #   known. Missing in files from a Lich older than this field.
@@ -802,8 +807,8 @@ module Lich
       # descriptors left behind by Lich processes that are no longer running.
       #
       # @param name [String, nil] character name; nothing is written when nil
-      # @param host [String] address of the detachable listener
-      # @param port [Integer] port of the detachable listener
+      # @param host [String] address of the listener
+      # @param port [Integer] port of the listener
       # @param display_session [Boolean] log the path and contents when true
       # @return [String, nil] the descriptor path, or nil when +name+ is nil
       def self.create_session_file(name, host, port, display_session: true)
@@ -916,10 +921,17 @@ module Lich
       end
       private_class_method :session_process_alive?
 
-      # @return [String, nil] this machine's host name, or nil when the OS
-      #   will not say
+      # This machine's host name, read once per process so that a process
+      # still recognises its own descriptor after the name changes (macOS and
+      # some Linux setups rename the host when the network changes). The OS
+      # returns bytes (a binary String), which JSON refuses to encode when one
+      # is not ASCII, so the name is taken as UTF-8 and any invalid byte is
+      # replaced: the same machine always produces the same string. A failed
+      # read is not remembered, so the next call asks again.
+      #
+      # @return [String, nil] the host name, or nil when the OS will not say
       def self.session_hostname
-        Socket.gethostname
+        @session_hostname ||= Socket.gethostname.dup.force_encoding(Encoding::UTF_8).scrub.freeze
       rescue StandardError
         nil
       end
