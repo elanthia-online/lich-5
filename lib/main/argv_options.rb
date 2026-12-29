@@ -371,8 +371,10 @@ module Lich
           # --test wins over --platinum, as in LoginHelpers.resolve_instance.
           if ARGV.include?('--platinum') && !ARGV.include?('--test')
             message = Lich::Common::Authentication::LoginHelpers.invalid_instance_message(ARGV)
-            $stderr.puts "error: #{message}"
+            # STDERR, not $stderr: init.rb has pointed $stderr at the debug log.
+            STDERR.puts "error: #{message}"
             Lich.log "error: #{message}"
+            STDERR.flush
             exit 1
           end
 

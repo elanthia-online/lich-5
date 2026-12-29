@@ -158,9 +158,10 @@ reconnect_if_wanted = proc {
       $stderr.flush
       raise SystemExit.new(1)
     when :error
-      $stderr.puts "error: #{saga_decision.error}"
+      # STDERR, not $stderr: init.rb has pointed $stderr at the debug log.
+      STDERR.puts "error: #{saga_decision.error}"
       Lich.log "error: #{saga_decision.error}"
-      $stderr.flush
+      STDERR.flush
       raise SystemExit.new(1)
     end
 
@@ -185,9 +186,9 @@ reconnect_if_wanted = proc {
                               auth_provider: @argv_options[:auth_provider] || :eaccess
                             )
                           rescue Lich::Common::Authentication::RetiredGameCodeError => e
-                            $stderr.puts "error: #{e.message}"
+                            STDERR.puts "error: #{e.message}"
                             Lich.log "error: #{e.message}"
-                            $stderr.flush
+                            STDERR.flush
                             raise SystemExit.new(1)
                           end
                         end

@@ -41,14 +41,24 @@ RSpec.describe 'Lich::Main::ArgvOptions::GameConnection.handle_gemstone_connecti
   end
 
   # GemStone Platinum (storm.gs4.game.play.net:10124) is shut down.
-  it 'exits 1 with the shut-down reason instead of connecting to the Platinum port' do
+  # init.rb points $stderr at the debug log before this runs, so the reason
+  # must go to the STDERR constant to reach the terminal.
+  it 'exits 1 with the shut-down reason on the terminal instead of connecting to the Platinum port' do
     message = 'GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. ' \
               '--platinum selects DragonRealms Platinum (--dragonrealms --platinum). ' \
               'Valid game codes: GS3, GST, GSF, DR, DRX, DRT, DRF'
+    debug_log = StringIO.new
+    original_stderr = $stderr
 
     expect {
-      expect { connect('--gemstone', '--platinum') }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
-    }.to output("error: #{message}\n").to_stderr
+      $stderr = debug_log
+      begin
+        expect { connect('--gemstone', '--platinum') }.to raise_error(SystemExit) { |e| expect(e.status).to eq(1) }
+      ensure
+        $stderr = original_stderr
+      end
+    }.to output("error: #{message}\n").to_stderr_from_any_process
+    expect(debug_log.string).to be_empty
     expect(Lich).to have_received(:log).with("error: #{message}")
     expect(processed_options).to be_empty
   end
