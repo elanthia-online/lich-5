@@ -405,12 +405,24 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sal_launch' do
   harness_class = Class.new do
     const_set(:Lich, Module.new do
       class << self
-        attr_accessor :dialogs
+        attr_accessor :dialogs, :logs, :launcher, :windows
 
-        def log(*); end
+        def log(message)
+          logs&.push(message)
+        end
 
         def msgbox(args)
           dialogs << args
+        end
+
+        # The registered launcher command, fresh each call as the registry
+        # read returns it (handle_sal_launch edits it in place).
+        def get_simu_launcher
+          launcher&.dup
+        end
+
+        def windows?
+          windows
         end
       end
     end)
@@ -447,5 +459,79 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sal_launch' do
   it 'omits the hint when no detachable port was given' do
     dialog = launch(detachable_client_port: nil)
     expect(dialog).to eq(message: "error: launch file does not exist: #{missing_sal}", icon: :error)
+  end
+
+  context 'with an SGE.sal file for the Simutronics launcher' do
+    let(:launcher_cmd) { '"C:\\Program Files (x86)\\Simutronics\\Launcher.exe" /S %1' }
+    let(:logs) { harness_class::Lich.logs = [] }
+    let(:shell_calls) { [] }
+
+    around do |example|
+      Dir.mktmpdir do |dir|
+        @sal = File.join(dir, 'SGE.sal')
+        File.write(@sal, "GAMECODE=DR\n")
+        example.run
+      end
+    end
+
+    before do
+      logs
+      harness_class::Lich.launcher = launcher_cmd
+      hide_const('Wine')
+    end
+
+    after do
+      harness_class::Lich.launcher = nil
+      harness_class::Lich.windows = nil
+    end
+
+    # The Win32 binding handle_sal_launch calls. It has only ShellExecute and
+    # GetLastError, so asking it for anything else (an XP check) fails.
+    def stub_win32(result: 42)
+      calls = shell_calls
+      win32 = Module.new
+      win32.define_singleton_method(:ShellExecute) do |**args|
+        calls << args
+        result
+      end
+      win32.define_singleton_method(:GetLastError) { 5 }
+      stub_const('Win32', win32)
+    end
+
+    def hand_off(windows:)
+      harness.class::Lich.windows = windows
+      expect { harness.handle_sal_launch(sal: @sal) }.to raise_error(SystemExit)
+    end
+
+    it 'on Windows, hands the file to the launcher with runas, without an XP check' do
+      stub_win32
+
+      hand_off(windows: true)
+
+      expect(shell_calls).to eq(
+        [{
+          lpOperation: 'runas',
+          lpFile: 'Launcher.exe',
+          lpDirectory: 'C:\\Program Files (x86)\\Simutronics\\',
+          lpParameters: "/S #{@sal}"
+        }]
+      )
+    end
+
+    it 'on Windows, logs the ShellExecute failure code and the last error' do
+      stub_win32(result: 2)
+
+      hand_off(windows: true)
+
+      expect(logs).to include('error: Win32.ShellExecute returned 2; Win32.GetLastError: 5')
+    end
+
+    it 'off Windows, runs the launcher command itself' do
+      allow(harness).to receive(:system)
+
+      hand_off(windows: false)
+
+      expect(harness).to have_received(:system).with(launcher_cmd.sub('%1', @sal))
+    end
   end
 end

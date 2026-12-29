@@ -16,12 +16,9 @@ RSpec.describe 'init.rb startup directory error handling' do
       init_path, kind, path, windows = ARGV
       LICH_DIR = path
       TEMP_DIR = path
-      if windows == 'windows'
-        module Win32
-          def self.GetVersionEx = { dwMajorVersion: 10 }
-          def self.isXP? = false
-        end
-      end
+      # The Windows checks no longer ask Win32 for the OS version (the XP
+      # branches are gone), so the stand-in has no methods: any call fails.
+      module Win32; end if windows == 'windows'
       module Lich
         MESSAGES = []
         def self.msgbox(args) = MESSAGES << args[:message]
