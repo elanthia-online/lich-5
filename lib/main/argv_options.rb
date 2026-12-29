@@ -324,8 +324,9 @@ module Lich
               param = $2
               dir = dir_file.slice(/^.*[\\\/]/)
               file = dir_file.sub(/^.*[\\\/]/, '')
-              r = Win32.ShellExecute(lpOperation: 'runas', lpFile: file, lpDirectory: dir, lpParameters: param)
-              Lich.log "error: Win32.ShellExecute returned #{r}; Win32.GetLastError: #{Win32.GetLastError}" if r < 33
+              require File.join(LIB_DIR, 'common', 'windows_native.rb')
+              result = Lich::Common::WindowsNative.shell_execute(operation: 'runas', file: file, directory: dir, parameters: param)
+              Lich.log "error: ShellExecute returned #{result.code}; last error: #{result.last_error}" unless result.success?
             elsif defined?(Wine)
               system("#{Wine::BIN} #{launcher_cmd}")
             else

@@ -3,6 +3,8 @@
 require 'rspec'
 require 'tmpdir'
 require 'socket'
+require 'fiddle'
+require_relative '../../../lib/common/windows_native'
 
 # lib/main/argv_options.rb pulls a heavy require chain and auto-executes
 # ArgvOptions.process_argv at load time, so it cannot be required in isolation.
@@ -404,6 +406,9 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sal_launch' do
   # recording Lich below shadows the real one without touching global state.
   harness_class = Class.new do
     const_set(:Lich, Module.new do
+      # handle_sal_launch reaches Lich::Common::WindowsNative on Windows.
+      const_set(:Common, ::Lich::Common)
+
       class << self
         attr_accessor :dialogs, :logs, :launcher, :windows
 
@@ -485,17 +490,29 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sal_launch' do
       harness_class::Lich.windows = nil
     end
 
-    # The Win32 binding handle_sal_launch calls. It has only ShellExecute and
-    # GetLastError, so asking it for anything else (an XP check) fails.
-    def stub_win32(result: 42)
-      calls = shell_calls
-      win32 = Module.new
-      win32.define_singleton_method(:ShellExecute) do |**args|
-        calls << args
+    before do
+      stub_const('LIB_DIR', File.expand_path('../../../lib', __dir__))
+      stub_shell32
+    end
+
+    # The shell32 binding behind WindowsNative.shell_execute: records each
+    # ShellExecuteW call (text decoded back to UTF-8) and answers with
+    # +result+, leaving +last_error+ where Fiddle would.
+    def stub_shell32(result: 42, last_error: 1223)
+      calls = shell_calls.clear
+      shell32 = Module.new
+      shell32.define_singleton_method(:ShellExecuteW) do |*args|
+        calls << args.map { |arg| arg.is_a?(String) ? arg.encode(Encoding::UTF_8).chomp("\0") : arg }
         result
       end
-      win32.define_singleton_method(:GetLastError) { 5 }
-      stub_const('Win32', win32)
+      allow(Lich::Common::WindowsNative).to receive(:shell32).and_return(shell32)
+      allow(Fiddle).to receive(:win32_last_error).and_return(last_error)
+    end
+
+    # A ::Win32 like the one requiring win32/registry defines: none of the
+    # Lich 4 methods, so a call to any of them fails.
+    def stub_win32
+      stub_const('Win32', Module.new)
     end
 
     def hand_off(windows:)
@@ -503,27 +520,23 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sal_launch' do
       expect { harness.handle_sal_launch(sal: @sal) }.to raise_error(SystemExit)
     end
 
-    it 'on Windows, hands the file to the launcher with runas, without an XP check' do
+    it 'on Windows, hands the file to the launcher with runas through ShellExecuteW, not Win32' do
       stub_win32
 
       hand_off(windows: true)
 
       expect(shell_calls).to eq(
-        [{
-          lpOperation: 'runas',
-          lpFile: 'Launcher.exe',
-          lpDirectory: 'C:\\Program Files (x86)\\Simutronics\\',
-          lpParameters: "/S #{@sal}"
-        }]
+        [[nil, 'runas', 'Launcher.exe', "/S #{@sal}", 'C:\\Program Files (x86)\\Simutronics\\', 1]]
       )
+      expect(logs.grep(/^error:/)).to be_empty
     end
 
     it 'on Windows, logs the ShellExecute failure code and the last error' do
-      stub_win32(result: 2)
+      stub_shell32(result: 2, last_error: 2)
 
       hand_off(windows: true)
 
-      expect(logs).to include('error: Win32.ShellExecute returned 2; Win32.GetLastError: 5')
+      expect(logs).to include('error: ShellExecute returned 2; last error: 2')
     end
 
     it 'off Windows, runs the launcher command itself' do

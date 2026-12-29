@@ -4,6 +4,11 @@ require 'rspec'
 require_relative '../../../lib/common/windows_native'
 
 RSpec.describe Lich::Common::WindowsNative do
+  # Text as the W functions receive it: NUL-terminated UTF-16LE.
+  def wide(text)
+    "#{text}\0".encode(Encoding::UTF_16LE)
+  end
+
   describe '.message_box' do
     # Stands in for the user32 binding: records each MessageBoxW call and
     # answers with +result+, as the real function returns the button ID.
@@ -16,10 +21,6 @@ RSpec.describe Lich::Common::WindowsNative do
       end
       allow(described_class).to receive(:user32).and_return(user32)
       calls
-    end
-
-    def wide(text)
-      "#{text}\0".encode(Encoding::UTF_16LE)
     end
 
     it 'passes the text and caption as NUL-terminated UTF-16LE, with OK and no icon by default' do
@@ -73,6 +74,72 @@ RSpec.describe Lich::Common::WindowsNative do
     end
   end
 
+  describe '.shell_execute' do
+    # Stands in for the shell32 binding: records each ShellExecuteW call and
+    # answers with +result+, as the real function returns its status.
+    def stub_shell32(result)
+      calls = []
+      shell32 = Module.new
+      shell32.define_singleton_method(:ShellExecuteW) do |*args|
+        calls << args
+        result
+      end
+      allow(described_class).to receive(:shell32).and_return(shell32)
+      calls
+    end
+
+    it 'passes the verb, file, parameters and directory as UTF-16LE, with a normal window' do
+      calls = stub_shell32(42)
+
+      described_class.shell_execute(operation: 'runas', file: 'Launcher.exe', parameters: '/S C:\\SGE.sal',
+                                    directory: 'C:\\Simu\\')
+
+      expect(calls).to eq([[nil, wide('runas'), wide('Launcher.exe'), wide('/S C:\\SGE.sal'), wide('C:\\Simu\\'), 1]])
+    end
+
+    it 'passes nil (a NULL pointer) for parameters and directory not given' do
+      calls = stub_shell32(42)
+
+      described_class.shell_execute(operation: 'open', file: 'notes.txt')
+
+      expect(calls).to eq([[nil, wide('open'), wide('notes.txt'), nil, nil, 1]])
+    end
+
+    it 'keeps a launcher path outside the ANSI code page, as the registry returns it (UTF-8)' do
+      calls = stub_shell32(42)
+      directory = "C:\\Spiele\\Simutronics #{[0xFC].pack('U')}\\"
+
+      described_class.shell_execute(operation: 'runas', file: 'Launcher.exe', directory: directory)
+
+      expect(calls.first[4].encode(Encoding::UTF_8)).to eq("#{directory}\0")
+    end
+
+    { 42 => true, 33 => true, 32 => false, 2 => false, 0 => false }.each do |code, success|
+      it "reports #{success ? 'success' : 'failure'} for result #{code}" do
+        stub_shell32(code)
+
+        result = described_class.shell_execute(operation: 'open', file: 'x')
+
+        expect(result.code).to eq(code)
+        expect(result.success?).to be(success)
+      end
+    end
+
+    it 'carries the Win32 error Fiddle saved after the call' do
+      require 'fiddle'
+      stub_shell32(2)
+      allow(Fiddle).to receive(:win32_last_error).and_return(1223)
+
+      expect(described_class.shell_execute(operation: 'runas', file: 'x').last_error).to eq(1223)
+    end
+
+    it 'has no last error where Fiddle records none', unless: Gem.win_platform? do
+      stub_shell32(2)
+
+      expect(described_class.shell_execute(operation: 'open', file: 'x').last_error).to be_nil
+    end
+  end
+
   describe '.wide' do
     it 'is nil (a NULL pointer) for nil' do
       expect(described_class.wide(nil)).to be_nil
@@ -89,11 +156,16 @@ RSpec.describe Lich::Common::WindowsNative do
     end
   end
 
-  # The real binding on a Windows runner (Windows File Handoff workflow):
-  # user32 loads and MessageBox resolves. Calling it would wait for a click.
-  describe 'the user32 binding', if: Gem.win_platform? do
+  # The real bindings on a Windows runner (Windows File Handoff workflow):
+  # user32 and shell32 load and their functions resolve. Calling them would
+  # wait for a click or start a program.
+  describe 'the native bindings', if: Gem.win_platform? do
     it 'resolves MessageBoxW' do
       expect(described_class.send(:user32)).to respond_to(:MessageBoxW)
+    end
+
+    it 'resolves ShellExecuteW' do
+      expect(described_class.send(:shell32)).to respond_to(:ShellExecuteW)
     end
   end
 end

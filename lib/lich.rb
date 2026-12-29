@@ -317,18 +317,23 @@ module Lich
     false
   end
 
+  # The command that opens a Simutronics launch (.sal) file: the
+  # Simutronics.Autolaunch handler's command, read from the Windows registry
+  # (32-bit view) or from the Wine prefix. Its RealCommand value wins: it
+  # holds the launcher's own command once --link-to-sal has pointed the
+  # handler at Lich.
+  #
+  # @return [String, nil] the command, with %1 where the file goes; nil when
+  #   no launcher is registered or the platform has no registry
   def Lich.get_simu_launcher
     if Lich.windows?
-      begin
-        launcher_key = Win32.RegOpenKeyEx(:hKey => Win32::HKEY_LOCAL_MACHINE, :lpSubKey => 'Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command', :samDesired => (Win32::KEY_ALL_ACCESS | Win32::KEY_WOW64_32KEY))[:phkResult]
-        launcher_cmd = Win32.RegQueryValueEx(:hKey => launcher_key, :lpValueName => 'RealCommand')[:lpData]
-        if launcher_cmd.nil? or launcher_cmd.empty?
-          launcher_cmd = Win32.RegQueryValueEx(:hKey => launcher_key)[:lpData]
-        end
-        return launcher_cmd
-      ensure
-        Win32.RegCloseKey(:hKey => launcher_key) rescue nil
+      require_relative 'common/windows_registry'
+      key = 'Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command'
+      launcher_cmd = Lich::Common::WindowsRegistry.read_string(key, 'RealCommand', view: 32)
+      if launcher_cmd.nil? or launcher_cmd.empty?
+        launcher_cmd = Lich::Common::WindowsRegistry.read_string(key, '', view: 32)
       end
+      return launcher_cmd
     elsif defined?(Wine)
       launcher_cmd = Wine.registry_gets('HKEY_LOCAL_MACHINE\\Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command\\RealCommand')
       unless launcher_cmd and not launcher_cmd.empty?
@@ -593,14 +598,19 @@ module Lich
     @@hosts_file = path
   end
 
+  # Finds the system hosts file and remembers it as Lich.hosts_file. On
+  # Windows that is the directory the Tcpip DataBasePath registry value
+  # names (with %SystemRoot% expanded), then the default under windir, then
+  # any drive's Windows directory; elsewhere /etc/hosts or
+  # /private/etc/hosts.
+  #
+  # @return [String, false] the path, or false when none exists
   def Lich.find_hosts_file
     if Lich.windows?
-      begin
-        key = Win32.RegOpenKeyEx(:hKey => Win32::HKEY_LOCAL_MACHINE, :lpSubKey => 'System\\CurrentControlSet\\Services\\Tcpip\\Parameters', :samDesired => Win32::KEY_READ)[:phkResult]
-        hosts_path = Win32.RegQueryValueEx(:hKey => key, :lpValueName => 'DataBasePath')[:lpData]
-      ensure
-        Win32.RegCloseKey(:hKey => key) rescue nil
-      end
+      require_relative 'common/windows_registry'
+      hosts_path = Lich::Common::WindowsRegistry.read_string(
+        'System\\CurrentControlSet\\Services\\Tcpip\\Parameters', 'DataBasePath'
+      )
       if hosts_path
         windir = (ENV['windir'] || ENV['SYSTEMROOT'] || 'c:\windows')
         hosts_path = hosts_path.gsub(/%SystemRoot%/i, windir)
