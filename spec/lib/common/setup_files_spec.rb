@@ -473,6 +473,193 @@ RSpec.describe Lich::Common::SetupFiles do
     end
   end
 
+  # The signal UserDefs modules (GearMessages, CustomSubstitutions) rebuild
+  # their memo on, so a YAML edit reaches them without a re-login.
+  describe '#profiles_generation' do
+    let(:setup_file) { File.join(profiles_dir, 'TestChar-setup.yaml') }
+
+    before do
+      # Same mtime for every write: content alone must decide.
+      allow(File).to receive(:mtime).and_return(Time.at(0))
+      File.write(File.join(profiles_dir, 'base.yaml'), { version: 1 }.to_yaml)
+      File.write(setup_file, { gear: [] }.to_yaml)
+    end
+
+    it 'changes when get_settings first loads the profiles, then holds while nothing changes' do
+      before_load = setup_files.profiles_generation
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+      expect(loaded).not_to eq(before_load)
+
+      3.times { setup_files.get_settings }
+      setup_files.reload
+      expect(setup_files.profiles_generation).to eq(loaded)
+    end
+
+    it 'changes when the character file is rewritten, even at the same mtime' do
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+
+      File.write(setup_file, { gear: [{ name: 'shadowskin', remove_text: 'You claw at the shadowskin' }] }.to_yaml)
+      expect(setup_files.get_settings.gear.first[:remove_text]).to eq('You claw at the shadowskin')
+      expect(setup_files.profiles_generation).not_to eq(loaded)
+    end
+
+    it 'changes when an include file is edited or removed' do
+      File.write(setup_file, { include: ['gear'] }.to_yaml)
+      include_file = File.join(profiles_dir, 'include-gear.yaml')
+      File.write(include_file, { gear: [] }.to_yaml)
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+
+      File.write(include_file, { gear: [{ name: 'sling' }] }.to_yaml)
+      setup_files.get_settings
+      edited = setup_files.profiles_generation
+      expect(edited).not_to eq(loaded)
+
+      File.delete(include_file)
+      setup_files.get_settings
+      expect(setup_files.profiles_generation).not_to eq(edited)
+    end
+
+    it 'changes when reload finds a changed profile' do
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+
+      File.write(File.join(profiles_dir, 'base.yaml'), { version: 2 }.to_yaml)
+      setup_files.reload
+      expect(setup_files.profiles_generation).not_to eq(loaded)
+    end
+
+    it 'does not change when data files are loaded or change' do
+      setup_files.get_settings
+      loaded = setup_files.profiles_generation
+
+      data_file = File.join(data_dir, 'base-spells.yaml')
+      File.write(data_file, { spell_data: {} }.to_yaml)
+      setup_files.get_data('spells')
+      File.write(data_file, { spell_data: { 'Shield' => {} } }.to_yaml)
+      setup_files.get_data('spells')
+      setup_files.reload
+      expect(setup_files.profiles_generation).to eq(loaded)
+    end
+
+    # dr-scripts moved base-empty.yaml from data/ to profiles/; an older
+    # install can still have both. A profile scan and the transformer's
+    # get_data('empty') must not keep replacing each other's copy.
+    context 'with base-empty.yaml in both profiles and data' do
+      before do
+        File.write(File.join(profiles_dir, 'base-empty.yaml'), { empty_values: { 'from' => 'profiles' } }.to_yaml)
+        File.write(File.join(data_dir, 'base-empty.yaml'), { empty_values: { 'from' => 'data' } }.to_yaml)
+      end
+
+      it 'keeps the generation stable across unchanged reads, then picks up a profile edit' do
+        setup_files.get_settings
+        setup_files.get_data('empty')
+        loaded = setup_files.profiles_generation
+
+        3.times do
+          setup_files.get_settings
+          setup_files.get_data('empty')
+        end
+        expect(setup_files.profiles_generation).to eq(loaded)
+
+        File.write(setup_file, { gear: [{ name: 'sling' }] }.to_yaml)
+        setup_files.get_settings
+        expect(setup_files.profiles_generation).not_to eq(loaded)
+      end
+
+      it 'gives get_settings the profiles copy and get_data the data copy' do
+        3.times do
+          expect(setup_files.get_settings.empty_values).to eq('from' => 'profiles')
+          expect(setup_files.get_data('empty').empty_values).to eq('from' => 'data')
+        end
+      end
+    end
+
+    # The standard layout: get_data('empty') has no data/ file and reads the
+    # profiles/ copy, which the settings transformer depends on.
+    it 'lets get_data read a profiles file when data has none' do
+      File.write(File.join(profiles_dir, 'base-empty.yaml'), { empty_values: { 'from' => 'profiles' } }.to_yaml)
+      setup_files.get_settings
+      expect(setup_files.get_data('empty').empty_values).to eq('from' => 'profiles')
+      expect(described_class.new.tap { |fresh| allow(fresh).to receive(:checkname).and_return('TestChar') }
+                            .get_data('empty')&.empty_values).to be_nil # nothing read yet
+    end
+
+    # The settings transformer applies empty_values through get_data('empty')
+    # (settings_transformer.rb apply_defaults), as DR's TRANSFORM_CONFIG
+    # asks. dr-scripts ships base-empty.yaml only in profiles/.
+    context 'with the settings transformer applying empty_values' do
+      before do
+        stub_const('Lich::DragonRealms::SettingsConfig', Module.new.tap { |m| m.const_set(:TRANSFORM_CONFIG, { empty_data_type: 'empty' }) })
+        File.write(File.join(profiles_dir, 'base-empty.yaml'), { empty_values: { 'hometown' => 'Crossing' } }.to_yaml)
+      end
+
+      it 'applies the defaults from the profiles copy alone, on every read' do
+        3.times { expect(setup_files.get_settings.hometown).to eq('Crossing') }
+      end
+
+      it 'prefers a data copy when there is one, and keeps the generation stable' do
+        File.write(File.join(data_dir, 'base-empty.yaml'), { empty_values: { 'hometown' => 'Riverhaven' } }.to_yaml)
+        expect(setup_files.get_settings.hometown).to eq('Riverhaven')
+        loaded = setup_files.profiles_generation
+        3.times { expect(setup_files.get_settings.hometown).to eq('Riverhaven') }
+        expect(setup_files.profiles_generation).to eq(loaded)
+      end
+    end
+
+    it 'is never shared by two instances, so a replaced $setupfiles still reads as changed' do
+      other = described_class.new
+      allow(other).to receive(:checkname).and_return('TestChar')
+      expect(other.profiles_generation).not_to eq(setup_files.profiles_generation)
+
+      setup_files.get_settings
+      other.get_settings
+      expect(other.profiles_generation).not_to eq(setup_files.profiles_generation)
+    end
+  end
+
+  # The data scans also load include*.yaml. An include kept in scripts/data
+  # or scripts/data/custom is applied once a data scan (the login reload, any
+  # get_data) has read it, as it was when both scans shared one cache.
+  describe 'include files kept in scripts/data' do
+    before do
+      File.write(File.join(profiles_dir, 'base.yaml'), {}.to_yaml)
+      File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { include: ['hunt'] }.to_yaml)
+      FileUtils.mkdir_p(custom_data_dir)
+    end
+
+    it 'applies an include found only in scripts/data' do
+      File.write(File.join(data_dir, 'include-hunt.yaml'), { hunting_zone: 'rats' }.to_yaml)
+      setup_files.reload
+      expect(setup_files.get_settings.hunting_zone).to eq('rats')
+    end
+
+    it 'applies an include found only in scripts/data/custom' do
+      File.write(File.join(custom_data_dir, 'include-hunt.yaml'), { hunting_zone: 'rats' }.to_yaml)
+      setup_files.reload
+      expect(setup_files.get_settings.hunting_zone).to eq('rats')
+    end
+
+    it 'prefers the profiles copy, then scripts/data/custom, and keeps the generation stable' do
+      File.write(File.join(data_dir, 'include-hunt.yaml'), { hunting_zone: 'data' }.to_yaml)
+      File.write(File.join(custom_data_dir, 'include-hunt.yaml'), { hunting_zone: 'custom' }.to_yaml)
+      setup_files.reload
+      expect(setup_files.get_settings.hunting_zone).to eq('custom')
+
+      File.write(File.join(profiles_dir, 'include-hunt.yaml'), { hunting_zone: 'profiles' }.to_yaml)
+      expect(setup_files.get_settings.hunting_zone).to eq('profiles')
+      loaded = setup_files.profiles_generation
+      3.times do
+        setup_files.get_settings
+        setup_files.reload
+      end
+      expect(setup_files.get_settings.hunting_zone).to eq('profiles')
+      expect(setup_files.profiles_generation).to eq(loaded)
+    end
+  end
+
   describe 'caching' do
     before do
       File.write(File.join(profiles_dir, 'base.yaml'), { cached: true }.to_yaml)
@@ -803,6 +990,61 @@ RSpec.describe Lich::Common::SetupFiles do
         release << :go # the next reload reads TestChar-setup.yaml again
         expect(spawn_loader { setup_files.get_settings.hometown }.tap { |t| expect_finished(t) }.value)
           .to eq('Crossing')
+      end
+    end
+
+    # A changed file goes into the cache as the scan reaches it, so a kill
+    # later in the same scan must still move the generation: the next scan
+    # finds that file's digest matching and would never report it.
+    context 'with an interrupt after a changed profile is cached' do
+      before do
+        File.write(File.join(profiles_dir, 'base.yaml'), { version: 1 }.to_yaml)
+        File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { hometown: 'Crossing' }.to_yaml)
+        setup_files.reload
+        File.write(File.join(profiles_dir, 'base.yaml'), { version: 2 }.to_yaml)
+        File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { hometown: 'Shard' }.to_yaml)
+        block_file_read('TestChar-setup.yaml')
+      end
+
+      it 'still moves profiles_generation' do
+        loaded = setup_files.profiles_generation
+        thread = spawn_loader { setup_files.reload }
+        wait_until_entered
+        thread.kill
+        release << :go
+        expect_finished(thread)
+
+        expect(cached_entries['base.yaml'].peek(:version)).to eq(2) # cached before the kill
+        expect(setup_files.profiles_generation).not_to eq(loaded)
+      end
+    end
+
+    # The generation must move before the cache does: a kill that lands
+    # while the generation is being updated must leave the change for the
+    # next scan to report.
+    context 'with an interrupt during the generation update' do
+      before do
+        File.write(File.join(profiles_dir, 'base.yaml'), { version: 1 }.to_yaml)
+        File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { hometown: 'Crossing' }.to_yaml)
+        setup_files.reload
+        File.write(File.join(profiles_dir, 'TestChar-setup.yaml'), { hometown: 'Shard' }.to_yaml)
+      end
+
+      it 'leaves the change for the next scan to report' do
+        loaded = setup_files.profiles_generation
+        allow(described_class).to receive(:next_generation).and_wrap_original do |original|
+          entered << :generation
+          release.pop
+          original.call
+        end
+        thread = spawn_loader { setup_files.reload }
+        wait_until_entered
+        thread.kill
+        expect_finished(thread)
+        allow(described_class).to receive(:next_generation).and_call_original
+
+        expect(setup_files.get_settings.hometown).to eq('Shard')
+        expect(setup_files.profiles_generation).not_to eq(loaded)
       end
     end
 

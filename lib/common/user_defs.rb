@@ -45,18 +45,17 @@ module Lich
         base.instance_variable_set(:@lock, Mutex.new)
         base.instance_variable_set(:@cache, {})
         base.instance_variable_set(:@reported_timeouts, [])
+        base.instance_variable_set(:@cache_stamp, nil)
       end
 
       # Clears the memoized results and the per-pattern timeout-report dedup set
-      # so the next lookup re-reads and re-validates. Call this whenever the
-      # underlying source is reloaded.
+      # so the next lookup re-reads and re-validates. A module whose source
+      # can change in a way {#memo_stamp} does not see calls this when it
+      # reloads that source.
       #
       # @return [void]
       def reset!
-        @lock.synchronize do
-          @cache = {}
-          @reported_timeouts = []
-        end
+        @lock.synchronize { clear_memo }
       end
 
       # Folds +patterns+ over +text+ as successive +String#sub(pattern, '')+
@@ -95,16 +94,74 @@ module Lich
       # truthiness, decides whether the key is cached, so a value of +false+ or
       # +nil+ is memoized like any other.
       #
+      # Every key is dropped first when {#memo_stamp} has changed since the
+      # memo was filled, so a module whose source is the settings rebuilds
+      # after the player edits them.
+      #
+      # The warm path reads @cache once: an expiry in another thread replaces
+      # the Hash, and a second read could land on the new, empty one and
+      # return nil. A lookup that overlaps an expiry returns the value from
+      # just before it, once.
+      #
       # @param key [Object] memo key
       # @return [Object] the cached or freshly computed value
       def memoize(key)
-        return @cache[key] if @cache.key?(key)
+        expire_stale_memo
+        cache = @cache
+        return cache[key] if cache.key?(key)
 
         @lock.synchronize do
           return @cache[key] if @cache.key?(key)
 
           @cache[key] = yield
         end
+      end
+
+      # A value that changes when the source the memo is built from changes;
+      # {#memoize} drops every key when it differs from the value the memo was
+      # filled under. +nil+, the default, never expires the memo: the module
+      # calls {#reset!} itself. A module built from the player's settings
+      # returns {#settings_generation}.
+      #
+      # @return [Object, nil] compared with ==
+      def memo_stamp
+        nil
+      end
+
+      # {Lich::Common::SetupFiles#profiles_generation} of +$setupfiles+, the
+      # instance +get_settings+ reads through, or nil before it exists. It
+      # changes when a profile file changes on disk and something reads the
+      # settings, so a module that returns it from {#memo_stamp} sees an edit
+      # the next time any script reads its settings.
+      #
+      # @return [Integer, nil]
+      def settings_generation
+        $setupfiles.profiles_generation if $setupfiles.respond_to?(:profiles_generation)
+      end
+
+      # Drops the memo when {#memo_stamp} differs from the value it was filled
+      # under. Unlocked check, as on the warm path of {#memoize}; the lock
+      # only to clear.
+      #
+      # @return [void]
+      def expire_stale_memo
+        stamp = memo_stamp
+        return if stamp.nil? || stamp == @cache_stamp
+
+        @lock.synchronize do
+          next if stamp == @cache_stamp
+
+          clear_memo
+          @cache_stamp = stamp
+        end
+      end
+
+      # Empties the memo and the timeout-report dedup set. Caller holds @lock.
+      #
+      # @return [void]
+      def clear_memo
+        @cache = {}
+        @reported_timeouts = []
       end
 
       # Validates each entry of +raw+ with the block, keeping the non-nil

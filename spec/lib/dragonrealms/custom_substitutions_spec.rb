@@ -61,6 +61,30 @@ RSpec.describe Lich::DragonRealms::CustomSubstitutions do
       described_class.reset!
       expect(described_class.resolve(:custom_pairs, [], type: :pairs)).to eq([%w[c d]])
     end
+
+    context 'when the settings files change' do
+      around do |example|
+        saved = $setupfiles
+        example.run
+      ensure
+        $setupfiles = saved
+      end
+
+      let(:setupfiles) { Struct.new(:profiles_generation).new(1) }
+
+      before { $setupfiles = setupfiles }
+
+      it 'rebuilds every list once $setupfiles reports a new generation' do
+        stub_settings(:custom_names, %w[ghoul])
+        expect(described_class.resolve(:custom_names, [], type: :names)).to eq(%w[ghoul])
+
+        stub_settings(:custom_names, %w[wraith])
+        expect(described_class.resolve(:custom_names, [], type: :names)).to eq(%w[ghoul])
+
+        setupfiles.profiles_generation = 2
+        expect(described_class.resolve(:custom_names, [], type: :names)).to eq(%w[wraith])
+      end
+    end
   end
 
   describe 'whole-value validation' do
