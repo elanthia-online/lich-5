@@ -169,6 +169,8 @@ module Lich
           handle_detachable_client(argv_options)
           handle_sentinel(argv_options)
           handle_frontend_caps(argv_options)
+          # Before the launch: an SGE.sal start exits inside handle_sal_launch.
+          LegacyLinkFlags.notice_if_linked(argv_options)
           handle_sal_launch(argv_options)
           argv_options
         end

@@ -2,7 +2,11 @@
 
 require 'rspec'
 require 'stringio'
+require 'sqlite3'
 require_relative '../../../lib/main/legacy_link_flags'
+# Loaded now so the require in read_link_value is a no-op and the stand-in
+# below is what answers.
+require_relative '../../../lib/common/windows_registry'
 
 RSpec.describe Lich::Main::LegacyLinkFlags do
   let(:flags) { %w[--link-to-sge --unlink-from-sge --link-to-sal --unlink-from-sal --install --uninstall] }
@@ -73,6 +77,153 @@ RSpec.describe Lich::Main::LegacyLinkFlags do
 
       expect(logged).to be_empty
       expect(out.string).to be_empty
+    end
+  end
+
+  describe '.notice_if_linked' do
+    let(:sge_key) { 'Software\\Simutronics\\Launcher' }
+    let(:sal_key) { 'Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command' }
+    let(:registry_values) { {} }
+    let(:registry_reads) { [] }
+    let(:dialogs) { [] }
+    let(:db) do
+      SQLite3::Database.new(':memory:').tap do |d|
+        d.execute('CREATE TABLE lich_settings (name TEXT NOT NULL, value TEXT, PRIMARY KEY(name));')
+      end
+    end
+    let(:platform) { { windows: true } }
+    let(:sal) { { sal: 'C:\\Users\\me\\AppData\\Local\\Temp\\Gse.~xt' } }
+
+    before do
+      lich = Lich
+      values = registry_values
+      reads = registry_reads
+      registry = Module.new
+      registry.define_singleton_method(:read_string) do |key, value = '', view: nil|
+        reads << [key, value, view]
+        values[[key, value]]
+      end
+      common = Module.new
+      common.const_set(:WindowsRegistry, registry)
+      lich.const_set(:Common, common)
+      shown = dialogs
+      lich.define_singleton_method(:msgbox) { |args| shown << args }
+      database = db
+      lich.define_singleton_method(:db) { database }
+      on_windows = platform[:windows]
+      lich.define_singleton_method(:windows?) { on_windows }
+      stub_const('LICH_VERSION', '5.27.0')
+    end
+
+    it 'does nothing, and reads nothing, without a launch file' do
+      expect(described_class.notice_if_linked({})).to be(false)
+
+      expect(registry_reads).to be_empty
+      expect(logged).to be_empty
+      expect(dialogs).to be_empty
+    end
+
+    it 'does nothing when neither link is in place' do
+      expect(described_class.notice_if_linked(sal)).to be(false)
+
+      expect(registry_reads).to eq([[sge_key, 'RealDirectory', 32], [sal_key, 'RealCommand', 32]])
+      expect(logged).to be_empty
+      expect(dialogs).to be_empty
+    end
+
+    it 'treats an emptied value as unlinked, as Wine unlinking leaves it' do
+      registry_values[[sge_key, 'RealDirectory']] = ''
+      registry_values[[sal_key, 'RealCommand']] = ''
+
+      expect(described_class.notice_if_linked(sal)).to be(false)
+      expect(dialogs).to be_empty
+    end
+
+    it 'finds an SGE link, logs the notice and shows it in a warning dialog' do
+      registry_values[[sge_key, 'RealDirectory']] = 'C:\\Program Files (x86)\\Simutronics\\Launcher\\'
+
+      expect(described_class.notice_if_linked(sal)).to be(true)
+
+      expect(logged).to eq([described_class.linked_message])
+      expect(dialogs).to eq([{ message: described_class.linked_message, icon: :warning }])
+    end
+
+    it 'finds a .sal link' do
+      registry_values[[sal_key, 'RealCommand']] = '"C:\\Simu\\Launcher.exe" %1'
+
+      expect(described_class.notice_if_linked(sal)).to be(true)
+      expect(dialogs.size).to eq(1)
+    end
+
+    it 'shows the dialog once per Lich version and keeps logging on every start' do
+      registry_values[[sal_key, 'RealCommand']] = '"C:\\Simu\\Launcher.exe" %1'
+
+      3.times { described_class.notice_if_linked(sal) }
+
+      expect(dialogs.size).to eq(1)
+      expect(logged.size).to eq(3)
+      expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to eq('5.27.0')
+    end
+
+    it 'shows the dialog again after an update' do
+      registry_values[[sal_key, 'RealCommand']] = '"C:\\Simu\\Launcher.exe" %1'
+      described_class.notice_if_linked(sal)
+
+      stub_const('LICH_VERSION', '5.28.0')
+      described_class.notice_if_linked(sal)
+
+      expect(dialogs.size).to eq(2)
+    end
+
+    it 'tells the player to run --uninstall and what happens if they do not' do
+      expect(described_class.linked_message).to include('run Lich once with --uninstall', 'moved or deleted', 'https://github.com/elanthia-online/lich-5/issues/2388')
+    end
+
+    context 'under Wine' do
+      let(:platform) { { windows: false } }
+      let(:wine_reads) { [] }
+
+      before do
+        reads = wine_reads
+        wine = Module.new
+        wine.define_singleton_method(:registry_gets) do |key|
+          reads << key
+          key.end_with?('RealCommand') ? '"C:\\Simu\\Launcher.exe" %1' : false
+        end
+        stub_const('Wine', wine)
+      end
+
+      it 'reads both values from the prefix and finds the link' do
+        expect(described_class.notice_if_linked(sal)).to be(true)
+
+        expect(wine_reads).to eq(
+          [
+            "HKEY_LOCAL_MACHINE\\#{sge_key}\\RealDirectory",
+            "HKEY_LOCAL_MACHINE\\#{sal_key}\\RealCommand"
+          ]
+        )
+        expect(registry_reads).to be_empty
+      end
+    end
+
+    context 'on a platform with no registry' do
+      let(:platform) { { windows: false } }
+
+      it 'finds no link' do
+        hide_const('Wine')
+
+        expect(described_class.notice_if_linked(sal)).to be(false)
+        expect(dialogs).to be_empty
+      end
+    end
+
+    it 'logs and carries on when the check fails' do
+      registry_values[[sal_key, 'RealCommand']] = '"C:\\Simu\\Launcher.exe" %1'
+      db.execute('DROP TABLE lich_settings;')
+
+      expect { described_class.notice_if_linked(sal) }.not_to raise_error
+
+      expect(logged.last).to start_with('error: could not check for an SGE or .sal link: SQLite3::SQLException')
     end
   end
 end

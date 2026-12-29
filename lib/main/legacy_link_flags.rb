@@ -45,6 +45,95 @@ module Lich
         out.puts(message) if out.isatty
         true
       end
+
+      # The registry values a link writes, under HKEY_LOCAL_MACHINE (32-bit
+      # view): each holds the launcher's own entry that Lich replaced, and is
+      # empty or absent when that link is not in place. --link-to-sge writes
+      # the first, --link-to-sal the second.
+      LINK_VALUES = [
+        ['Software\\Simutronics\\Launcher', 'RealDirectory'],
+        ['Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command', 'RealCommand']
+      ].freeze
+      # The lich_settings row holding the Lich version that last showed the
+      # link notice in a dialog.
+      NOTICE_SETTING = 'legacy_link_notice_version'
+
+      # The notice for someone whose SGE or .sal files still start Lich.
+      #
+      # @return [String]
+      def self.linked_message
+        'warning: Lich is linked into the Simutronics launcher (SGE) or .sal files. ' \
+          'Lich no longer needs that link, and a future Lich release removes the flags that undo it. ' \
+          'To undo it, run Lich once with --uninstall before that release. ' \
+          'Until you do, the link keeps working, but if Lich is later moved or deleted, ' \
+          'SGE and .sal files will point at a Lich that is gone. ' \
+          "See #{ISSUE_URL}"
+      end
+
+      # Tells a player who linked Lich long ago, and never types one of the
+      # flags, to unlink while --uninstall still exists. Runs only when Lich
+      # was started from a launch file, the one way a link starts Lich.
+      #
+      # The notice goes to the Lich log on every such start, and to a dialog
+      # once per Lich version: a start from SGE or a .sal file has no
+      # terminal, and a dialog on every start would get in the way.
+      #
+      # @param argv_options [Hash] parsed options; reads +:sal+
+      # @return [Boolean] whether a link was found and the notice written
+      def self.notice_if_linked(argv_options)
+        return false unless argv_options[:sal]
+        return false unless linked?
+
+        message = linked_message
+        Lich.log(message)
+        unless notice_shown_for?(LICH_VERSION)
+          Lich.msgbox(message: message, icon: :warning)
+          remember_notice(LICH_VERSION)
+        end
+        true
+      rescue StandardError => e
+        Lich.log("error: could not check for an SGE or .sal link: #{e.class}: #{e.message}")
+        false
+      end
+
+      # @return [Boolean] whether either link is in place
+      def self.linked?
+        LINK_VALUES.any? do |key, value|
+          data = read_link_value(key, value)
+          data.is_a?(String) && !data.empty?
+        end
+      end
+
+      # @param key [String] the subkey of HKEY_LOCAL_MACHINE
+      # @param value [String] the value name
+      # @return [String, false, nil] the data; nil or false when it is absent
+      #   or this platform has no registry
+      # @api private
+      def self.read_link_value(key, value)
+        if Lich.windows?
+          require_relative '../common/windows_registry'
+          Lich::Common::WindowsRegistry.read_string(key, value, view: 32)
+        elsif defined?(::Wine)
+          ::Wine.registry_gets("HKEY_LOCAL_MACHINE\\#{key}\\#{value}")
+        end
+      end
+      private_class_method :read_link_value
+
+      # @param version [String] a Lich version
+      # @return [Boolean] whether that version already showed the dialog
+      # @api private
+      def self.notice_shown_for?(version)
+        Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='#{NOTICE_SETTING}';") == version
+      end
+      private_class_method :notice_shown_for?
+
+      # @param version [String] the Lich version that showed the dialog
+      # @return [void]
+      # @api private
+      def self.remember_notice(version)
+        Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('#{NOTICE_SETTING}',?);", [version.to_s.encode('UTF-8')])
+      end
+      private_class_method :remember_notice
     end
   end
 end

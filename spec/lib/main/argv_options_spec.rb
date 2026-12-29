@@ -625,3 +625,32 @@ RSpec.describe 'Lich::Main::ArgvOptions.process_argv with a deprecated SGE/SAL l
     expect(events).to eq(%i[normalize! cli execute])
   end
 end
+
+RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.execute and the SGE/SAL link notice' do
+  source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
+
+  # The real execute body, with every step it calls recording itself.
+  harness_class = Class.new do
+    const_set(:EVENTS, [])
+    events = const_get(:EVENTS)
+    const_set(:LegacyLinkFlags, Module.new { define_singleton_method(:notice_if_linked) { |options| events << [:notice_if_linked, options] } })
+    const_set(:StartupTheme, Module.new { define_singleton_method(:apply) { |*| events << :apply } })
+
+    body = File.read(source_path)[/module SideEffects\n(?<ind>[ \t]*)def self\.execute\(argv_options\)\n.*?^\k<ind>end$/m]
+    raise 'could not extract SideEffects.execute from argv_options.rb' unless body
+
+    module_eval(body.sub(/\Amodule SideEffects\n/, '').sub('def self.execute', 'def execute'))
+    body.scan(/^[ \t]*(handle_\w+)\(argv_options\)/).flatten.each do |name|
+      define_method(name) { |*| events << name.to_sym }
+    end
+  end
+
+  it 'checks for a link with the parsed options, just before the launch file is handled' do
+    events = harness_class::EVENTS.clear
+    options = { sal: 'C:\\Temp\\Gse.~xt' }
+
+    harness_class.new.execute(options)
+
+    expect(events.last(2)).to eq([[:notice_if_linked, options], :handle_sal_launch])
+  end
+end
