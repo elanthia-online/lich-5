@@ -21,6 +21,13 @@ module Lich
     # It is intentionally dependency-light and cross-platform: plain Ruby
     # threads, a condition variable for prompt disarm, and +Process.exit!+.
     module ShutdownWatchdog
+      # Longest the forced exit waits for the session descriptor to be removed.
+      # Deleting one small temp file is near-instant; the bound only keeps a
+      # wedged filesystem from defeating the force-exit guarantee.
+      #
+      # @return [Float]
+      SESSION_DESCRIPTOR_CLEANUP_SECONDS = 1.0
+
       # Default deadline, in seconds, before a stuck shutdown is forced.
       #
       # Chosen to comfortably exceed a healthy teardown (bounded script drain
@@ -61,12 +68,13 @@ module Lich
         #
         # @param timeout [Numeric] deadline in seconds; +<= 0+ disables (no-op)
         # @param on_expire [#call] action taken when the deadline elapses;
-        #   defaults to an immediate, un-trappable process exit. Must be a real,
-        #   resolvable call: +Process.exit!+ is used (not a bare +exit!+, which
-        #   resolves against this module and raises +NoMethodError+, silently
-        #   defeating the force-exit guarantee).
+        #   defaults to {force_exit}: an immediate, un-trappable process exit
+        #   after a bounded removal of this process's session descriptor. Must
+        #   be a real, resolvable call: +Process.exit!+ is used (not a bare
+        #   +exit!+, which resolves against this module and raises
+        #   +NoMethodError+, silently defeating the force-exit guarantee).
         # @return [Boolean] true when a watchdog thread was started
-        def arm(timeout: configured_timeout, on_expire: -> { Process.exit!(1) })
+        def arm(timeout: configured_timeout, on_expire: method(:force_exit))
           return false if timeout.to_f <= 0
 
           @mutex.synchronize do
@@ -151,6 +159,37 @@ module Lich
         end
 
         private
+
+        # The default expiry action. +Process.exit!+ skips +ensure+ blocks and
+        # +at_exit+ handlers, which is where this process's session descriptor
+        # is normally removed (Frontend.cleanup_session_file); left behind, it
+        # would advertise a session that is gone (#2552). So remove it first,
+        # waiting at most {SESSION_DESCRIPTOR_CLEANUP_SECONDS}, then exit.
+        #
+        # @return [void] never returns
+        def force_exit
+          remove_session_descriptor
+          Process.exit!(1)
+        end
+
+        # Removes this process's session descriptor, bounded in time and
+        # never raising, so nothing here can stop {force_exit} from exiting.
+        # A no-op when Frontend is not loaded.
+        #
+        # @return [void]
+        def remove_session_descriptor
+          return unless defined?(Lich::Common::Frontend) && Lich::Common::Frontend.respond_to?(:cleanup_session_file)
+
+          cleanup = Thread.new do
+            Lich::Common::Frontend.cleanup_session_file
+          rescue StandardError => e
+            log_line("failed to remove session descriptor before forced exit: #{e.class}: #{e.message}")
+          end
+          cleanup.report_on_exception = false
+          cleanup.join(SESSION_DESCRIPTOR_CLEANUP_SECONDS)
+        rescue StandardError
+          nil
+        end
 
         # Writes a full thread backtrace dump to the shutdown/debug logs so the
         # cause of a hung teardown is captured before the process is forced down.
