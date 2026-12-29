@@ -265,7 +265,7 @@ async function runShimEbounty({ page, expect, scenario, __dirname, settle }) {
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
 
-async function runShimEwaggle({ page, expect, settle }) {
+async function runShimEwaggle({ page, expect }) {
     await page.setViewportSize({ width: 730, height: 800 });
     await expect.poll(() => page.evaluate(() => {
       const fields = [...document.querySelectorAll('.field.inline')].map(field => {
@@ -295,15 +295,11 @@ async function runShimEwaggle({ page, expect, settle }) {
       }).toBeGreaterThan(200);
       return { x: box.width / 2, y: box.height - 20 };
     };
-    await settle(); // the type-ahead selection's renders, before the drag
     await row.dragTo(casting, { targetPosition: await blankArea(casting) });
     await expect(tables.nth(0).locator('tbody tr')).toHaveCount(2);
     const destination = tables.nth(0);
     const empty = tables.nth(1);
     await expect(empty.locator('tbody tr')).toHaveCount(0);
-    // One drop renders more than once; the first render already shows both
-    // counts, and a trailing one under the next drag's mousedown loses it.
-    await settle();
     await destination.locator('tbody tr').filter({ hasText: 'Spirit Barrier' }).dragTo(empty,
       { targetPosition: await blankArea(empty) });
     await expect(empty.locator('tbody tr')).toHaveCount(1);
@@ -335,14 +331,11 @@ async function runShimEwaggle({ page, expect, settle }) {
     await page.mouse.move(targetBox.x + targetBox.width / 2, targetBox.y + targetBox.height - 20, { steps: 5 });
     await page.mouse.up();
     await expect(destination.locator('tbody tr')).toHaveCount(2);
-    await settle();
     const barrier = destination.locator('tbody tr').filter({ hasText: 'Spirit Barrier' });
     await barrier.dragTo(destination);
     await expect(destination.locator('tbody tr')).toHaveCount(3);
-    await settle();
     await destination.locator('tbody tr').filter({ hasText: 'Spirit Barrier' }).first().dblclick();
     await expect(destination.locator('tbody tr')).toHaveCount(2);
-    await settle();
     await tables.nth(1).locator('tbody tr').filter({ hasText: 'Spirit Barrier' }).dblclick();
     await expect(destination.locator('tbody tr')).toHaveCount(3);
     await page.getByLabel('Choose option').selectOption({ label: 'Full Plate (20)' });
