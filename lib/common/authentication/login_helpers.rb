@@ -36,7 +36,7 @@ module Lich
         VALID_FRONTENDS = %w[avalon stormfront wizard genie frostbite wrayth saga].freeze
 
         # Valid realms for elogin support
-        VALID_REALMS = %w[prime platinum shattered test].freeze
+        VALID_REALMS = %w[prime shattered test].freeze
 
         # Gemstone game flag aliases for CLI shorthand (--gs is alias for --gemstone)
         GEMSTONE_FLAGS = %w[--gemstone --gs].freeze
@@ -69,19 +69,9 @@ module Lich
           detachable-client reconnect-delay game wine wine-prefix fe-version frontend-caps
         ].freeze
 
-        # Legacy realm and name mappings intentionally retain retired codes for
-        # persisted-entry normalization. VALID_GAME_CODES governs login validity.
-        # Game code to realm mappings
-        GAME_CODE_TO_REALM = {
-          'GSX' => 'platinum',
-          'GSF' => 'shattered',
-          'GST' => 'test'
-        }.freeze
-
-        # Realm to game code mappings
+        # elogin realm to game code mappings
         REALM_TO_GAME_CODE = {
           'prime'     => 'GS3',
-          'platinum'  => 'GSX',
           'shattered' => 'GSF',
           'test'      => 'GST'
         }.freeze
@@ -89,7 +79,6 @@ module Lich
         # Game code to human-readable name mappings
         GAME_CODE_TO_NAME = {
           'GS3' => 'GemStone IV',
-          'GSX' => 'GemStone IV Platinum',
           'GSF' => 'GemStone IV Shattered',
           'GST' => 'GemStone IV Test',
           'DR'  => 'DragonRealms',
@@ -99,23 +88,23 @@ module Lich
         }.freeze
 
         # CLI/WebUI labels use accepted codes and retain their Prime Test wording.
-        # Legacy lookup labels and retired codes remain in GAME_CODE_TO_NAME.
+        # GAME_CODE_TO_NAME keeps the shorter Test labels.
         GAME_NAMES = VALID_GAME_CODES.to_h { |code| [code, GAME_CODE_TO_NAME.fetch(code)] }.merge(
           'GST' => 'GemStone IV Prime Test', 'DRT' => 'DragonRealms Prime Test'
         ).freeze
 
-        def self.realm_from_game_code(code)
-          GAME_CODE_TO_REALM.fetch(code.to_s.upcase, GameConfig::DEFAULT_REALM)
-        end
-
+        # Returns the game code for an elogin realm.
+        #
+        # @param realm [String] realm name, e.g. 'prime'
+        # @return [String, nil] game code, or nil for a realm with no live instance
         def self.realm_to_game_code(realm)
           REALM_TO_GAME_CODE[realm]
         end
 
-        def self.game_name_from_game_code(game_code)
-          GAME_CODE_TO_NAME.fetch(game_code, GameConfig::DEFAULT_GAME_NAME)
-        end
-
+        # Returns whether a realm name is one elogin can log in to.
+        #
+        # @param realm [String] realm name
+        # @return [Boolean]
         def self.valid_realm?(realm)
           VALID_REALMS.include?(realm)
         end
