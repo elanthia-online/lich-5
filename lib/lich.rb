@@ -732,10 +732,7 @@ module Lich
   end
 
   def Lich.fix_game_host_port(gamehost, gameport)
-    if (gamehost == 'gs-plat.simutronics.net') and (gameport.to_i == 10121)
-      gamehost = 'storm.gs4.game.play.net'
-      gameport = 10124
-    elsif (gamehost == 'gs3.simutronics.net') and (gameport.to_i == 4900)
+    if (gamehost == 'gs3.simutronics.net') and (gameport.to_i == 4900)
       gamehost = 'storm.gs4.game.play.net'
       gameport = 10024
     elsif (gamehost == 'gs4.simutronics.net') and (gameport.to_i == 10321)
@@ -752,9 +749,6 @@ module Lich
     if (gamehost == 'storm.gs4.game.play.net') and (gameport.to_i == 10324)
       gamehost = 'gs4.simutronics.net'
       gameport = 10321
-    elsif (gamehost == 'storm.gs4.game.play.net') and (gameport.to_i == 10124)
-      gamehost = 'gs-plat.simutronics.net'
-      gameport = 10121
     elsif (gamehost == 'storm.gs4.game.play.net') and (gameport.to_i == 10024)
       gamehost = 'gs3.simutronics.net'
       gameport = 4900

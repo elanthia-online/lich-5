@@ -392,11 +392,9 @@ reconnect_if_wanted = proc {
     gamehost = gamehost.split('=').last
     game     = game.split('=').last
 
-    if (gameport == '10121') or (gameport == '10124')
-      $platinum = true
-    else
-      $platinum = false
-    end
+    # Only GemStone Platinum's ports (10121, 10124) ever set this here, and
+    # that instance is shut down.
+    $platinum = false
     Lich.log "info: gamehost: #{gamehost}"
     Lich.log "info: gameport: #{gameport}"
     Lich.log "info: game: #{game}"

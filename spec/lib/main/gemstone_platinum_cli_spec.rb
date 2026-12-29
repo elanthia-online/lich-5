@@ -125,3 +125,29 @@ RSpec.describe 'main.rb --login instance check' do
     }.to output("error: Invalid game code. Valid game codes: GS3, GST, GSF, DR, DRX, DRT, DRF\n").to_stderr_from_any_process
   end
 end
+
+# The launch-data path sets $platinum from the game port. Only GemStone
+# Platinum's ports (10121, 10124) ever set it, and that instance is shut down.
+RSpec.describe 'main.rb $platinum from launch data' do
+  source = File.read(File.expand_path('../../../lib/main/main.rb', __dir__))
+  block = source[/^[ \t]*game     = game\.split\('='\)\.last\n(?<block>.*?)^[ \t]*Lich\.log "info: gamehost/m, :block]
+  raise 'could not extract the $platinum assignment from main.rb' unless block
+
+  around do |example|
+    original_platinum = $platinum
+    begin
+      example.run
+    ensure
+      $platinum = original_platinum
+    end
+  end
+
+  %w[10121 10124 10024 11124].each do |port|
+    it "is false for game port #{port}" do
+      $platinum = true
+      gameport = port # in scope for the eval'd block, which read it while GemStone Platinum ran
+      eval(block, binding, 'main.rb')
+      expect($platinum).to be(false), "gameport=#{gameport}"
+    end
+  end
+end
