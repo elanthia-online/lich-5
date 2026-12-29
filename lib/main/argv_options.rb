@@ -13,6 +13,7 @@ require File.join(LIB_DIR, 'main', 'bind_address_option.rb')
 require File.join(LIB_DIR, 'main', 'arg_normalization.rb')
 require File.join(LIB_DIR, 'main', 'detachable_client_target.rb')
 require File.join(LIB_DIR, 'main', 'startup_theme.rb')
+require File.join(LIB_DIR, 'main', 'legacy_link_flags.rb')
 
 module Lich
   module Main
@@ -479,7 +480,7 @@ module Lich
         end
       end
 
-      # Main orchestrator: Step 1-4 of ARGV processing
+      # Main orchestrator: steps 1-6 of ARGV processing
       def self.process_argv
         # Step 1: Clean launcher.exe
         ARGV.delete_if { |arg| arg =~ /launcher\.exe/i }
@@ -497,13 +498,16 @@ module Lich
         # Step 2: Handle early-exit CLI operations (now in lib/common/cli/cli_orchestration.rb)
         Lich::Common::CLI::CLIOrchestration.execute
 
-        # Step 3: Parse normal options and build @argv_options
+        # Step 3: Warn about deprecated flags, before any of them acts
+        ARGV.each { |arg| LegacyLinkFlags.warn_if_deprecated(arg) }
+
+        # Step 4: Parse normal options and build @argv_options
         processed_options = ArgvOptions::OptionParser.execute
 
-        # Step 4: Apply side effects and handle special cases
+        # Step 5: Apply side effects and handle special cases
         processed_options = ArgvOptions::SideEffects.execute(processed_options)
 
-        # Step 5: Handle game connection configuration
+        # Step 6: Handle game connection configuration
         processed_options = ArgvOptions::GameConnection.execute(processed_options)
 
         processed_options
