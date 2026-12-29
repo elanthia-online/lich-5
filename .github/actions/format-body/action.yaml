@@ -28,7 +28,8 @@
 #   - Release Please writes the PR body; this action rewrites it. It PATCHes only
 #     if the body (and, for notes_source=changelog, the PR branch head) is the
 #     same right before the PATCH as when it was read; otherwise it composes
-#     again (3 attempts, then fails without writing).
+#     again (3 attempts, then fails without writing). A bullet's PR lookup
+#     that fails with anything but 404 also fails the run without writing.
 #   - With notes_source=changelog the notes are read at a commit SHA, so a body
 #     can only ever be formatted from a commit the branch was on. A run that
 #     finds the branch on a newer commit than the sentinel names reformats.
@@ -93,7 +94,8 @@ runs:
         PR_NUMBER: ${{ inputs.pr_number }}
       with:
         # No other run retries a failed one, so ride out transient API errors
-        # (5xx, rate limits) here. 404 and 422 still fail at once.
+        # here: 5xx and 429 get 3 retries. github-script exempts 400, 401, 403,
+        # 404 and 422 by default, so a 403 (including a rate limit) fails at once.
         retries: 3
         script: |
           const MODE = process.env.MODE; // 'beta' or 'stable'
@@ -222,7 +224,11 @@ runs:
                   buckets[type][scope].push({ number: num, text: rest });
                 }
               } catch (e) {
-                // skip unverifiable PRs
+                // A 404 is a "#NNN" that names an issue, not a PR: skip that bullet.
+                // Any other error (403 rate limit, 429 or 5xx after retries) fails
+                // the run, so it never writes a body missing a note under a current
+                // sentinel; Release Please's raw notes stay until the next run.
+                if (e.status !== 404) throw e;
               }
             }
 

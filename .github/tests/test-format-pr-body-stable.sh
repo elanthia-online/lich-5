@@ -127,7 +127,9 @@ const SHA_B = 'b'.repeat(40);
 // Each formatter run gets its own client so injected writes can be placed
 // before any one of that run's API calls.
 function makeServer({ body, refSha, commits, titles = TITLES, prState = 'open' }) {
-  const s = { body, refSha, prHeadSha: refSha, commits: { ...commits }, titles, prState, writes: 0 };
+  // lookupErrors: { <PR number>: <HTTP status> } makes that bullet's lookup
+  // fail as it would once github-script's own retries are spent.
+  const s = { body, refSha, prHeadSha: refSha, commits: { ...commits }, titles, prState, writes: 0, lookupErrors: {} };
   s.client = (hook = async () => {}) => {
     let calls = 0;
     const tick = async name => { await hook(calls++, name); };
@@ -142,6 +144,8 @@ function makeServer({ body, refSha, commits, titles = TITLES, prState = 'open' }
                 user: { login: APP }, labels: [{ name: 'autorelease: pending' }], base: { ref: 'main' },
                 head: { ref: BRANCH, sha: s.prHeadSha } } };
             }
+            const status = s.lookupErrors[pull_number];
+            if (status) throw Object.assign(new Error(`HTTP ${status}`), { status });
             if (!s.titles[pull_number]) throw notFound();
             return { data: { number: Number(pull_number), title: s.titles[pull_number] } };
           },
@@ -513,6 +517,30 @@ const formatted = body => /<!-- FORMATTER:v1 [^>]*mode=stable[^>]*-->\s*$/.test(
     }
     check(recomposed.length === 0, `beta mode recomposes when the body changes before its final re-read (${betaCalls - 1} points)`,
       `lost at call(s) ${recomposed.join(', ')}`);
+  }
+
+  // 9. A bullet's PR lookup that fails with anything but 404 (a 403 rate
+  //    limit is never retried; a 429 or 5xx can outlast the retries) fails the
+  //    run without writing, so the sentinel never marks a body missing a note
+  //    as current. The next healthy run writes the full notes. A 404 (a
+  //    "#NNN" naming an issue) still skips only that bullet.
+  for (const status of [403, 429, 500]) {
+    const server = makeServer({ body: rawBody(NOTES_B), refSha: SHA_B, commits: { [SHA_B]: changelog(NOTES_B) } });
+    server.lookupErrors[202] = status;
+    const res = await execute(server, stableRunFor('edited'));
+    check(Boolean(res.failed) && server.writes === 0,
+      `a ${status} on one bullet's PR lookup fails the run without writing`, res.failed || server.body);
+    server.lookupErrors = {};
+    const rerun = await execute(server, stableRunFor('labeled'));
+    check(!rerun.failed && server.writes === 1 && server.body.includes('/pull/101)') && server.body.includes('/pull/202)'),
+      `after a ${status} lookup failure, the next run writes both bullets`, rerun.failed || server.body);
+  }
+  {
+    const notes = entry('5.23.1', '2026-10-29', [101, 202, 303]);
+    const server = makeServer({ body: rawBody(notes), refSha: SHA_B, commits: { [SHA_B]: changelog(notes) } });
+    const res = await execute(server, stableRunFor('edited'));
+    check(!res.failed && server.writes === 1 && server.body.includes('/pull/202)') && !server.body.includes('303'),
+      'a 404 on one bullet\'s PR lookup skips only that bullet', res.failed || server.body);
   }
 
   console.log(`${checks - failed}/${checks} checks passed`);
