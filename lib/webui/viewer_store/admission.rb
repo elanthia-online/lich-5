@@ -75,14 +75,18 @@ module Lich
       # change. The event then goes through the same validation against the
       # current tree as the retry would. The same holds for a choice (an
       # editable one sends its text on every keystroke, in order) and for a
-      # table event that names its rows by key: row keys are stable IDs (see
-      # Contract::TABLE_PROPERTIES; ListSettingsForm derives them from the row's
-      # content), and the browser retries such an event unchanged too. Without
-      # this, a cell edit or selection sent against the old tree ran after a
-      # plain button pressed once the new one arrived, so a Save or Read callback
-      # saw the table without the user's change. A table event whose rows the
-      # current tree no longer has keeps the strict check. Text inputs, drops
-      # and submissions keep it as well.
+      # table event that names its rows by key: the contract asks for stable
+      # row IDs (Contract::TABLE_PROPERTIES; ListSettingsForm derives them from
+      # the row's content), and the browser retries such an event unchanged too.
+      # A table that keys rows by position instead gets the row now at that
+      # position, as the browser's retry would. The launcher's Manual Entry
+      # list does (character-<index>); it changes only at sign-in and Disconnect,
+      # and must switch to content keys if it is ever refreshed in place.
+      # Without this admission, a cell edit or selection sent against the old
+      # tree ran after a plain button pressed once the new one arrived, so a
+      # Save or Read callback saw the table without the user's change. A table
+      # event whose rows the current tree no longer has keeps the strict check.
+      # Text inputs, drops and submissions keep it as well.
       # Caller holds the store monitor.
       # @param attachment [Attachment] live viewer
       # @param message [Hash] validated event envelope
