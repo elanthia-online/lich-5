@@ -80,9 +80,25 @@ RSpec.describe Lich::Common::WebUILauncher do
     realms = described_class::GAME_REALMS
 
     expect(realms).to eq(
-      'GS3' => 'GS Prime', 'GSF' => 'GS Shattered', 'GSX' => 'GS Platinum', 'DRX' => 'DR Platinum', 'GST' => 'GS Test',
+      'GS3' => 'GS Prime', 'GSF' => 'GS Shattered', 'DRX' => 'DR Platinum', 'GST' => 'GS Test',
       'DR' => 'DR Prime', 'DRF' => 'DR Fallen', 'DRT' => 'DR Test'
     )
+  end
+
+  it 'labels every saved game instance as the GTK launcher does' do
+    require 'common/gui/utilities'
+
+    described_class::GAME_REALMS.each do |code, label|
+      expect(Lich::Common::GUI::Utilities.game_code_to_realm(code)).to eq(label), code
+    end
+  end
+
+  it 'labels a saved entry on a shut-down instance by its game code' do
+    entry = Lich::Common::WebUILauncher::Catalog::Entry.new(
+      'entry-0', 'DOUG', 'Platchar', 'GSX', 'GemStone IV Platinum', 'stormfront', nil, nil, false, nil
+    )
+
+    expect(launcher.send(:display_realm, entry)).to eq('GSX')
   end
 
   it 'authors saved geometry and persists bounded browser geometry proposals' do

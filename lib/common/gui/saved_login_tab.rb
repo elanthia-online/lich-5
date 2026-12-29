@@ -707,7 +707,6 @@ module Lich
           add_instance_pane = Gtk::Paned.new(:horizontal)
           add_inst_select = Gtk::ComboBoxText.new(entry: true)
           add_inst_select.append_text("GemStone IV")
-          add_inst_select.append_text("GemStone IV Platinum")
           add_inst_select.append_text("GemStone IV Shattered")
           add_inst_select.append_text("GemStone IV Prime Test")
           add_inst_select.append_text("DragonRealms")
