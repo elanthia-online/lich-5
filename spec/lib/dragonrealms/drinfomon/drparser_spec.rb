@@ -1447,6 +1447,81 @@ RSpec.describe Lich::DragonRealms::DRParser do
     end
   end
 
+  # Apprentices (circle 10 and below) remember the four apprenticeship spells.
+  # Lines below are verbatim SPELLS output from game logs.
+  describe 'SPELLS output for an apprentice' do
+    let(:apprentice_line) do
+      'From your apprenticeship you remember practicing with the Burden, Ease Burden [ease], ' \
+        'Manifest Force [maf], and Strange Arrow [stra] spells.'
+    end
+    let(:apprentice_spells) do
+      { 'Burden' => true, 'Ease Burden' => true, 'Manifest Force' => true, 'Strange Arrow' => true }
+    end
+    let(:stance_lines) do
+      [
+        'You are NOT currently set to recognize known spells when prepared by someone else in the area.  (Use SPELL RECOGNIZE ON to change this.)',
+        'You are currently set to display full cast messaging.  (Use SPELL BRIEFMSG ON to change this.)',
+        'You are NOT currently attempting to hide your spell preparing.  (Use PREPARE /HIDE to change this.)',
+        'You can use SPELL STANCE [HELP] to view or modify your spellcasting preferences.'
+      ]
+    end
+
+    before do
+      drspells_class.reset!
+      # The shared DRParser stubs pin the flag to false; these specs drive the
+      # real start -> parse -> end sequence, so let the accessors through.
+      allow(drspells_class).to receive(:grabbing_known_spells).and_call_original
+      allow(drspells_class).to receive(:grabbing_known_spells=).and_call_original
+    end
+
+    def feed(lines)
+      lines.each { |line| described_class.parse(line) }
+    end
+
+    # No "You recall the spells" header: the apprenticeship line opens the output.
+    it 'records the apprenticeship spells when no spells have been learned' do
+      feed([apprentice_line, 'You do not know any magic feats.', 'You have 3 spell slots available.', *stance_lines])
+
+      expect(drspells_class.known_spells).to eq(apprentice_spells)
+      expect(drspells_class.known_feats).to be_empty
+      expect(drspells_class.grabbing_known_spells).to be(false)
+    end
+
+    it 'replaces spells left over from an earlier listing' do
+      drspells_class.known_spells['Gauge Flow'] = true
+      feed([apprentice_line, *stance_lines])
+
+      expect(drspells_class.known_spells).to eq(apprentice_spells)
+    end
+
+    # With learned spells the header comes first and the apprenticeship line
+    # follows it; the chapter lines after it must not be lost.
+    it 'records apprenticeship and learned spells when the header is present' do
+      feed([
+             'You recall the spells you have learned from your training.',
+             apprentice_line,
+             'In the chapter entitled "Inspiration", you have notes on the Heroic Strength [hes] spell.',
+             'In the chapter entitled "Justice", you have notes on the Stun Foe [sf] spell.',
+             'You recall proficiency with the magic feats of Injured Casting.',
+             *stance_lines
+           ])
+
+      expect(drspells_class.known_spells).to eq(apprentice_spells.merge('Heroic Strength' => true, 'Stun Foe' => true))
+      expect(drspells_class.known_feats).to eq('Injured Casting' => true)
+    end
+
+    it 'does not restart the scrape on an apprenticeship line mid-listing' do
+      feed([
+             'You recall the spells you have learned from your training.',
+             'In the chapter entitled "Justice", you have notes on the Stun Foe [sf] spell.',
+             apprentice_line,
+             *stance_lines
+           ])
+
+      expect(drspells_class.known_spells).to eq(apprentice_spells.merge('Stun Foe' => true))
+    end
+  end
+
   describe '.check_known_barbarian_abilities' do
     before do
       drspells_class.reset!

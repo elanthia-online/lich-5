@@ -512,6 +512,11 @@ module Lich
         #     You are currently attempting to hide your spell preparing.  (Use PREPARE /HIDE to change this.)
         #     You can use SPELL STANCE [HELP] to view or modify your spellcasting preferences.
         #
+        # Apprentices (circle 10 and below) also get this line, right after the
+        # header. One who has learned no spells gets no header at all and the
+        # output opens with it, so parse() starts the scrape on it too:
+        #     From your apprenticeship you remember practicing with the Burden, Ease Burden [ease], Manifest Force [maf], and Strange Arrow [stra] spells.
+        #
         # Examples of column-formatted output:
         #     You recall the spells you have learned from your training.
         #     <output class="mono"/>
@@ -969,7 +974,12 @@ module Lich
           elsif (match = line.match(Pattern::SpellBookFormat))
             # Parse `toggle spellbook` command
             DRSpells.spellbook_format = match[:format]
-          elsif Pattern::KnownSpellsStart.match?(line)
+          elsif Pattern::KnownSpellsStart.match?(line) ||
+                (!DRSpells.grabbing_known_spells && Pattern::ApprenticeshipPractice.match?(line))
+            # An apprentice who has learned no spells of their own gets no
+            # "You recall the spells" header: the apprenticeship line opens the
+            # output. When the header was sent, the apprenticeship line follows
+            # it and is parsed by check_known_spells without restarting the scrape.
             DRSpells.grabbing_known_spells = true
             DRSpells.known_spells.clear
             DRSpells.known_feats.clear
