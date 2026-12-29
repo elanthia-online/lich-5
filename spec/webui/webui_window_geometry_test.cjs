@@ -22,6 +22,7 @@ function fixture(content = true) {
   const source = fs.readFileSync(path.join(__dirname, '../../lib/webui/assets/app.js'), 'utf8');
   const handlers = new Map();
   const intervals = new Set();
+  const waits = [];
   const sent = [];
   const resized = [];
   const window = { innerWidth: 196, innerHeight: 220, outerWidth: 196, outerHeight: 254,
@@ -30,7 +31,8 @@ function fixture(content = true) {
     addEventListener: (name, callback) => handlers.set(name, callback),
     removeEventListener: (name, callback) => { if (handlers.get(name) === callback) handlers.delete(name); },
     setInterval: callback => { intervals.add(callback); return callback; },
-    clearInterval: callback => intervals.delete(callback) };
+    clearInterval: callback => intervals.delete(callback),
+    setTimeout: callback => waits.push(callback) };
   const context = vm.createContext({ window, nextRequest: 0,
     emit: (page, component, event, payload) => sent.push(JSON.parse(payload.value)) });
   vm.runInContext(helperSource(source, '  function windowGeometry(', '  function node('), context);
@@ -38,7 +40,7 @@ function fixture(content = true) {
   const component = { props: { value: JSON.stringify({ width: 196, height: 254 }) } };
   const render = () => context.trackWindowGeometry(page, component, content);
   render();
-  return { window, page, context, render, handlers, intervals, sent, resized };
+  return { window, page, context, render, handlers, intervals, waits, sent, resized };
 }
 
 test('restores content size plus measured decorations only once', () => {
@@ -75,7 +77,8 @@ test('launcher geometry retains outer-size semantics without resizing the window
 });
 
 // The whole renderer with a launcher-shaped page: one hidden geometry field
-// bound to change. The poll is captured so a test decides when it fires.
+// bound to change, and the configure binding every page root is rendered with.
+// Timers are captured so a test decides when they fire.
 function launcher(...controls) {
   const f = rendererFixture(null);
   const polls = [];
@@ -85,13 +88,14 @@ function launcher(...controls) {
   f.receive({ type: 'hello', pages: [{ address: 'launcher' }] });
   const cid = 'root/text_input:window-geometry';
   const frame = generation => f.receive({ type: 'render', page: 'launcher', generation,
-    bindings: { [cid]: ['change'] }, submissions: {},
+    bindings: { root: ['configure'], [cid]: ['change'] }, submissions: {},
     tree: { type: 'page', cid: 'root', props: { title: 'Launcher' }, children: [
       { type: 'text_input', cid, props: { value: '{}', hidden: true } }, ...controls] } });
   const reports = () => f.sent.filter(message => message.cid === cid && message.event === 'change');
   const refuse = (report, generation, reason = 'stale_generation') => f.receive({ type: 'refusal', reason, generation,
     page: 'launcher', cid, event: 'change', request: report.request });
   return { f, frame, reports, refuse, poll: () => polls.at(-1)(), move: x => { f.window.screenX = x; },
+    wait: () => timers.splice(0).forEach(callback => callback()),
     root: () => f.elements.pages.children[0],
     // A pointer press holds the next render; a window blur plus timers ends it.
     hold: () => f.elements.pages.children[0].listeners.pointerdown({}),
@@ -219,13 +223,14 @@ for (const [name, { control, start }] of Object.entries(closingHolds)) {
 function placed(position, { size = [840, 680], screen = {}, content = false, ignored = 0, native } = {}) {
   const f = fixture(content);
   f.context.stopWindowGeometry(f.page);
-  delete f.page.titleFits;
+  delete f.page.titleChecked;
+  f.waits.length = 0;
   const moves = [];
   Object.assign(f.window, { lichNativeWindow: native, screenX: position[0], screenY: position[1], outerWidth: size[0], outerHeight: size[1],
     screen: { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1040, ...screen },
     moveTo: (x, y) => { moves.push([x, y]); if (moves.length > ignored) Object.assign(f.window, { screenX: x, screenY: y }); } });
   f.render();
-  return { f, moves, poll: () => [...f.intervals][0]() };
+  return { f, moves, poll: () => [...f.intervals][0](), wait: () => f.waits.splice(0).forEach(callback => callback()) };
 }
 
 test('a launcher whose title bar no display shows is moved back onto one', () => {
@@ -235,7 +240,8 @@ test('a launcher whose title bar no display shows is moved back onto one', () =>
   ]) {
     const p = placed(position);
     assert.deepEqual(p.moves, [expected], `from ${position}`);
-    p.poll();
+    p.wait();
+    p.wait();
     p.poll();
     assert.equal(p.moves.length, 1, 'one move is enough');
     assert.deepEqual(p.f.sent.at(-1).position, expected, 'the corrected position is the one saved');
@@ -247,7 +253,7 @@ test('a launcher with a reachable title bar keeps its saved position', () => {
     [[-1500, 200], { screen: { availLeft: -1920 } }], [[200, -900], { screen: { availTop: -1080 } }]];
   for (const [position, settings] of options) {
     const p = placed(position, settings);
-    p.poll();
+    p.wait();
     assert.deepEqual(p.moves, [], `at ${position}`);
   }
 });
@@ -258,28 +264,28 @@ test('a window larger than the display keeps its title bar on it', () => {
 
 test('a dropped move is tried again a bounded number of times', () => {
   const late = placed([5000, 4000], { ignored: 1 });
-  late.poll();
-  late.poll();
+  late.wait();
+  late.wait();
   assert.equal(late.moves.length, 2);
   assert.equal(late.f.window.screenX, 1080);
   const never = placed([5000, 4000], { ignored: 99 });
-  for (let i = 0; i < 20; i += 1) never.poll();
-  assert.equal(never.moves.length, 6, 'the first render and five polls');
+  for (let i = 0; i < 20; i += 1) never.wait();
+  assert.equal(never.moves.length, 6, 'the first render and five checks');
 });
 
 test('a launcher the user moves away after opening is left alone', () => {
   const p = placed([200, 150]);
-  p.poll();
+  p.wait();
   p.f.window.screenX = 5000;
-  p.poll();
+  p.wait();
   p.f.render();
-  p.poll();
+  p.wait();
   assert.deepEqual(p.moves, []);
 });
 
 test('a script window is never moved by the launcher check', () => {
   const p = placed([5000, 4000], { content: true });
-  p.poll();
+  p.wait();
   assert.deepEqual(p.moves, []);
 });
 
@@ -291,7 +297,7 @@ test('a launcher in the native macOS window is never moved by the page', () => {
     [[2000, -300], { availLeft: 1512, availTop: 30, availWidth: 2560, availHeight: 1410 }],
   ]) {
     const p = placed(position, { screen, native: { monitors: [] } });
-    p.poll();
+    p.wait();
     p.poll();
     assert.deepEqual(p.moves, [], `at ${position}`);
     assert.deepEqual(p.f.sent.at(-1).position, position, 'the restored position is the one saved');
@@ -355,6 +361,34 @@ for (const parked of [-32000, -25600]) {
     l.poll();
     l.f.windowEvents.pagehide({ type: 'pagehide' });
     assert.deepEqual(JSON.parse(l.reports().at(-1).payload.value).position, [300, 0]);
+  });
+}
+
+// Rendered as the launcher is in production, where trackPageGeometry replaces the
+// launcher's own geometry poll in the same render.
+for (const [name, first, ignored] of [
+  ['whose first move is dropped', [5000, 4000], 1],
+  ['that is placed only after its first render', [300, 200], 0]
+]) {
+  test(`a launcher ${name} is brought back`, () => {
+    const l = launcher(), moves = [];
+    const at = (x, y) => Object.assign(l.f.window, { screenX: x, screenY: y });
+    l.f.window.screen = { ...DISPLAY };
+    l.f.window.moveTo = (x, y) => { moves.push([x, y]); if (moves.length > ignored) at(x, y); };
+    at(...first);
+    l.frame(1);
+    at(5000, 4000);
+    l.frame(2);
+    l.poll();
+    l.wait();
+    assert.deepEqual([l.f.window.screenX, l.f.window.screenY], [1120, 410]);
+    l.wait(); // The next check finds the title bar and ends the retries.
+    const made = moves.length;
+    at(5000, 4000);
+    l.wait();
+    l.frame(3);
+    l.wait();
+    assert.equal(moves.length, made, 'a launcher moved after opening is left alone');
   });
 }
 
