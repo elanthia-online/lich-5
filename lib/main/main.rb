@@ -502,10 +502,17 @@ reconnect_if_wanted = proc {
         accepted_socket, = listener.accept
         $_CLIENT_ = SynchronizedSocket.new(accepted_socket)
       }
-      # No session descriptor for this listener: it only waits for the
-      # frontend launched below and closes once that frontend connects, so its
-      # port can never be attached to. Descriptors come only from the
-      # detachable listener, which stays open for the whole session (#2555).
+      # A frontend that cannot take the port on its command line (Mudlet, or a
+      # custom launch command without %port%) finds it through this descriptor
+      # (#733). The descriptor is removed as soon as the wait below ends,
+      # whether the frontend connected or the wait timed out, so it never
+      # outlives the listener it names (#2555). A failed write is logged and
+      # the launch goes on: the frontend may not need the file.
+      begin
+        Frontend.create_session_file(Lich::Common::Account.character, listener.local_address.ip_address, localport, display_session: false)
+      rescue => e
+        Lich.log "warning: failed to create session file: #{e}\n\t#{e.backtrace.join("\n\t")}"
+      end
       begin
         unless custom_launch_dir.nil? || custom_launch_dir.empty?
           Dir.chdir(custom_launch_dir)
@@ -526,6 +533,13 @@ reconnect_if_wanted = proc {
       Lich.log 'info: waiting for client to connect...'
       300.times { sleep 0.1; break unless accept_thread.status }
       accept_thread.kill if accept_thread.status
+      # The launched frontend has connected or never will: stop advertising
+      # this listener before either path below closes it.
+      begin
+        Frontend.cleanup_session_file
+      rescue => e
+        Lich.log "warning: failed to cleanup session file: #{e}\n\t#{e.backtrace.join("\n\t")}"
+      end
       Dir.chdir(LICH_DIR)
       unless $_CLIENT_
         Lich.log "error: timeout waiting for client to connect"
