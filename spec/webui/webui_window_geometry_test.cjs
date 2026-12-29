@@ -297,3 +297,118 @@ test('a launcher in the native macOS window is never moved by the page', () => {
     assert.deepEqual(p.f.sent.at(-1).position, position, 'the restored position is the one saved');
   }
 });
+
+const DISPLAY = { availLeft: 0, availTop: 0, availWidth: 1920, availHeight: 1040, width: 1920, height: 1080 };
+
+// The whole renderer with a script-shaped page on one display. Timers are captured
+// by delay so a test decides when they fire. The first `ignored` moves are dropped,
+// as a window that is still opening can do.
+function scriptWindow({ launch = [300, 200], position = launch, screen = {}, ignored = 0, native } = {}) {
+  const f = rendererFixture(null), moves = [], waits = [];
+  let poll;
+  Object.assign(f.window, { lichNativeWindow: native, screen: { ...DISPLAY, ...screen },
+    moveTo: (x, y) => { moves.push([x, y]); if (moves.length > ignored) Object.assign(f.window, { screenX: x, screenY: y }); },
+    setInterval: callback => { poll = callback; return 1; },
+    setTimeout: (callback, delay) => { if (delay === 500) waits.push(callback); return 1; } });
+  const at = (x, y) => Object.assign(f.window, { screenX: x, screenY: y });
+  at(...launch);
+  f.receive({ type: 'hello', pages: [{ address: 'map' }] });
+  const render = generation => {
+    f.receive({ type: 'render', page: 'map', generation, bindings: { root: ['configure'] }, submissions: {},
+      tree: { type: 'page', cid: 'root', props: { title: 'Map', ...(position ? { position } : {}) }, children: [] } });
+    f.frame();
+  };
+  render(1);
+  return { f, at, moves, render, poll: () => poll(), wait: () => waits.splice(0).forEach(callback => callback()),
+    waiting: () => waits.length, saved: () => f.sent.filter(message => message.event === 'configure').at(-1)?.payload.position };
+}
+
+// Where Windows parks a minimized window, at 100% and at 125% scaling.
+for (const parked of [-32000, -25600]) {
+  // The move can be seen before the page is told it is hidden.
+  for (const hidden of [true, false]) {
+    test(`a script window minimized to ${parked} keeps its last position (page hidden: ${hidden})`, () => {
+      const w = scriptWindow();
+      w.poll();
+      w.at(640, 360);
+      w.poll();
+      w.at(parked, parked);
+      w.f.document.hidden = hidden;
+      w.poll();
+      w.f.windowEvents.resize({ type: 'resize' });
+      w.render(2);
+      w.f.windowEvents.pagehide({ type: 'pagehide' });
+      assert.deepEqual(w.saved(), [640, 360]);
+      w.at(700, 400);
+      w.poll();
+      assert.deepEqual(w.saved(), [700, 400], 'reports resume when the window is restored');
+    });
+  }
+
+  test(`the launcher minimized to ${parked} keeps its last position`, () => {
+    const l = launcher();
+    l.f.window.screen = { ...DISPLAY };
+    l.frame(1);
+    l.move(300);
+    l.poll();
+    Object.assign(l.f.window, { screenX: parked, screenY: parked });
+    l.poll();
+    l.f.windowEvents.pagehide({ type: 'pagehide' });
+    assert.deepEqual(JSON.parse(l.reports().at(-1).payload.value).position, [300, 0]);
+  });
+}
+
+test('a window that is covered, partly off, over a taskbar or on another display is still reported', () => {
+  for (const [name, position, screen] of [
+    ['partly off the left', [-790, 200]], ['partly off the bottom', [300, 1030]], ['over a bottom taskbar', [300, 1045]],
+    ['over a left taskbar', [-760, 200], { availLeft: 60, availWidth: 1860, availHeight: 1080 }],
+    ['on a left-hand display', [-1500, 200], { availLeft: -1920 }], ['on a display above', [200, -900], { availTop: -1080 }]
+  ]) {
+    const w = scriptWindow({ screen });
+    w.f.document.hidden = true; // Browsers hide a page that another window covers.
+    w.at(...position);
+    w.poll();
+    assert.deepEqual(w.saved(), position, name);
+  }
+});
+
+test('a script window opened where no display shows it is brought back', () => {
+  for (const [launch, expected] of [[[-32000, -32000], [0, 0]], [[2500, 300], [1120, 300]], [[200, -700], [200, 0]]]) {
+    // The render moves it to its position again; that move is dropped or changes nothing.
+    const w = scriptWindow({ launch, ignored: 1 });
+    w.poll();
+    assert.equal(w.saved(), undefined, 'the unreachable position is not reported');
+    for (let generation = 2; generation < 6; generation += 1) w.render(generation);
+    assert.equal(w.waiting(), 1, 'renders neither restart nor repeat the check');
+    w.wait();
+    assert.deepEqual(w.moves, [launch, expected]);
+    w.poll();
+    assert.deepEqual(w.saved(), expected, 'the corrected position is the one saved');
+    w.wait();
+    w.at(5000, 4000);
+    w.wait();
+    assert.equal(w.moves.length, 2, 'a window moved after opening is left alone');
+  }
+});
+
+test('a script window is moved a bounded number of times', () => {
+  const w = scriptWindow({ launch: [5000, 4000], ignored: 99 });
+  for (let i = 0; i < 20; i += 1) w.wait();
+  assert.equal(w.moves.length, 6, 'the first render and five checks');
+});
+
+test('a script window is not checked without a position, or when its title bar can be reached', () => {
+  const reachable = scriptWindow({ launch: [-700, 100] });
+  reachable.wait();
+  assert.deepEqual(reachable.moves, [[-700, 100]], 'only the move the script asked for');
+  assert.equal(reachable.waiting(), 0);
+  assert.equal(scriptWindow({ position: null }).waiting(), 0);
+});
+
+test('a script window in the native macOS window is neither checked nor silenced', () => {
+  const w = scriptWindow({ launch: [2000, -1300], screen: { availLeft: 1512, availTop: 30, availHeight: 1050 },
+    native: { monitors: [], present() {} } });
+  assert.equal(w.waiting(), 0);
+  w.poll();
+  assert.deepEqual(w.saved(), [2000, -1300]);
+});
