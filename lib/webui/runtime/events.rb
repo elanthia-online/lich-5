@@ -85,7 +85,7 @@ module Lich
         snapshot = build_submission(attachment, component, message)
         return dispatch_radio_change(attachment, component) if component.type == :radio_option && message[:event].to_sym == :change
         if component.type == :table && message[:event].to_sym == :selection_change && callback.respond_to?(:prepare_selection)
-          return dispatch_guarded_selection(attachment, component.cid, payload, message[:request])
+          return dispatch_guarded_selection(attachment, component, payload, message[:request])
         end
 
         attachment.page.observe_window_geometry(payload) if component.type == :page && message[:event].to_sym == :configure
@@ -96,16 +96,20 @@ module Lich
         context = EventContext.new(
           attachment.viewer_id, attachment.page, component, message[:event].to_sym, payload, snapshot, admission.render
         )
+        hold = @viewers.hold_table_change(attachment, component) if held_table_change?(component, context.event)
         @dispatcher.enqueue(
           owner: attachment.page.owner, page_id: attachment.page.id,
           viewer_id: attachment.viewer_id, cid: component.cid, event: context.event,
           coalescable: !event_schema[:terminal] && !event_schema[:lifecycle] && !event_schema[:ordered],
-          cleanup: -> { snapshot&.discard_sensitive! }
+          cleanup: lambda {
+            snapshot&.discard_sensitive!
+            @viewers.release_table_change(attachment, hold) if hold
+          }
         ) do
           if %i[widget_drop pointer_release].include?(context.event)
             run_bounded_gesture(attachment, admission, message, callback, context)
-          elsif held_table_change?(component, context.event)
-            run_held_table_change(attachment, component, message[:request], callback, context)
+          elsif hold
+            run_held_table_change(attachment, hold, message[:request], callback, context)
           else
             callback.call(context)
           end
@@ -166,23 +170,24 @@ module Lich
       end
 
       # Runs a held table change's callback and acknowledges the change once the
-      # server holds its value, in owner order. A selection or cursor is held
-      # since admission (ViewerStore#update), so it is acknowledged before the
+      # server holds its value, in owner order, at the ID the table has then
+      # (ViewerStore#hold_table_change). A selection or cursor is held since
+      # admission (ViewerStore#update), so it is acknowledged before the
       # callback and any render the callback sends names it. A cell edit's value
       # exists only once the callback has applied it, so it is acknowledged
       # after; a render that went out while the callback ran (the callback's own
       # Lich::WebUI.refresh, or another thread's) did not name it, so one more
       # render follows the acknowledgement.
       # @param attachment [ViewerStore::Attachment] viewer that sent the change
-      # @param component [Component] table the change was applied to
+      # @param hold [Object] the change's ViewerStore#hold_table_change
       # @param request [Integer, nil] the change's request ID
       # @param callback [#call] captured server binding
       # @param context [EventContext] validated change
       # @return [void]
       # @api private
-      def run_held_table_change(attachment, component, request, callback, context)
+      def run_held_table_change(attachment, hold, request, callback, context)
         unless context.event == :cell_edit
-          @viewers.acknowledge(attachment, component, request)
+          @viewers.acknowledge(attachment, hold, request)
           return callback.call(context)
         end
 
@@ -190,32 +195,48 @@ module Lich
         begin
           callback.call(context)
         ensure
-          @viewers.acknowledge(attachment, component, request)
-          schedule_refresh(attachment.page) if request.is_a?(Integer) && @viewers.delivered_generation(attachment) != before
+          @viewers.acknowledge(attachment, hold, request)
+          schedule_follow_up(attachment.page) if request.is_a?(Integer) && @viewers.delivered_generation(attachment) != before
         end
+      end
+
+      # Schedules a render that follows a callback, unless the callback closed
+      # its page or terminated its owner, which leaves nothing to render.
+      # @param page [Page] page the callback belongs to
+      # @return [void]
+      # @raise [Error] when scheduling fails for a page that is still registered
+      # @api private
+      def schedule_follow_up(page)
+        schedule_refresh(page)
+      rescue Error
+        raise if @registry.pages_for(page.owner).any? { |registered| registered.equal?(page) }
       end
 
       # Evaluate guarded proposals in owner order against current live selection.
       # Rejection/failure never commits a proposed value. Refresh also restores
       # optimistic browser selection after a veto; no second draft store exists.
+      # The job finds the table where it is when the job runs, and the request
+      # is acknowledged there however the proposal ends, so a veto's restoring
+      # render replaces the browser's held selection.
       # @param attachment [ViewerStore::Attachment] exact admitted viewer/page association
-      # @param cid [String] page-local component identity
-      # The request is acknowledged however the proposal ends, so a veto's
-      # restoring render replaces the browser's held selection.
+      # @param admitted [Component] table the selection was admitted against
       # @param payload [Hash] validated event fields
       # @param request [Integer, nil] the event's request ID
       # @return [Symbol]
       # @api private
-      def dispatch_guarded_selection(attachment, cid, payload, request)
+      def dispatch_guarded_selection(attachment, admitted, payload, request)
+        hold = @viewers.hold_table_change(attachment, admitted)
         @dispatcher.enqueue(owner: attachment.page.owner, page_id: attachment.page.id,
-                            viewer_id: attachment.viewer_id, cid: cid, event: :selection_change, coalescable: true) do
+                            viewer_id: attachment.viewer_id, cid: admitted.cid, event: :selection_change, coalescable: true,
+                            cleanup: -> { @viewers.release_table_change(attachment, hold) }) do
           live = begin
             @viewers.attachment_for_viewer(attachment.page, attachment.viewer_id)
           rescue Error
             nil
           end
           next unless live.equal?(attachment)
-          component = attachment.render.tree.find(cid)
+          cid = @viewers.held_table(attachment, hold)
+          component = cid && attachment.render.tree.find(cid)
           callback = attachment.render.bindings[[cid, :selection_change]]
           next unless component && callback.respond_to?(:prepare_selection)
 
@@ -232,8 +253,8 @@ module Lich
             # Accepted browser state needs no restoration paint when it matches.
             restore = accepted[:rows] != payload[:rows]
           ensure
-            @viewers.acknowledge(attachment, component, request)
-            schedule_refresh(attachment.page) if restore
+            @viewers.acknowledge(attachment, hold, request)
+            schedule_follow_up(attachment.page) if restore
           end
         end
         :queued

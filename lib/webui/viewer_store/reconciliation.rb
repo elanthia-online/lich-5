@@ -75,7 +75,7 @@ module Lich
         identities.delete(identities.keys.min) while identities.size > REPLAY_IDENTITY_GENERATIONS
       end
 
-      # Moves this viewer's values and input acknowledgements to the ID their
+      # Moves this viewer's values, input acknowledgements and held table changes to the ID their
       # control has in the new render. Values are keyed by component ID, and an
       # unkeyed sibling inserted or removed before a control moves its ID, so
       # left in place they would show on, and submit as, the control that took
@@ -139,6 +139,10 @@ module Lich
           target = locate.call(cid)
           [target, request] if target
         end.to_h)
+        # A held table change follows its table too, so its acknowledgement
+        # names the table where it is when the change's job runs.
+        attachment.held_tables.transform_values! { |cid| locate.call(cid) }
+        attachment.held_tables.compact!
         restored
       end
 

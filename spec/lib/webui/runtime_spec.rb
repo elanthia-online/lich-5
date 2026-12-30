@@ -1975,6 +1975,79 @@ RSpec.describe Lich::WebUI::Runtime do
       expect(cell.call(renders.last)).to eq('TYPED')
     end
 
+    # An unkeyed table whose ID changes when a line is added above it: the
+    # acknowledgement must follow the table to its new ID (#2790 review).
+    def moving_table_page(id, on, line)
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: id, title: id) do
+        text(content: 'Status') if line.call
+        table(columns: [{ key: 'name', label: 'Name' }, { key: 'on', label: 'On', editor: { type: 'checkbox' } }],
+              rows: [{ key: 'a', cells: { name: 'A', on: false } }, { key: 'b', cells: { name: 'B', on: false } }],
+              selection: :single, on: on)
+      end)
+    end
+
+    def table_cid(message)
+      message['tree']['children'].find { |child| child['type'] == 'table' }['cid']
+    end
+
+    it 'acknowledges a cell_edit at the ID its table has after the callback moved it' do
+      line = false
+      move_and_refresh = proc do |context|
+        line = true
+        runtime.refresh(context.page)
+      end
+      page = moving_table_page('ack-cell-move', { cell_edit: move_and_refresh }, -> { line })
+      address, render = attach(first_connection, page)
+      before = first_connection.sent.count { |message| message['type'] == 'render' }
+      expect(runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'],
+                                              cid: table_cid(render), event: 'cell_edit',
+                                              payload: { row: 'b', column: 'on', value: true }, request: 5)).to eq(:queued)
+      drain
+      renders = renders_after(before) { |sent| sent.length >= 2 }
+      moved = table_cid(renders.last)
+      expect(moved).not_to eq(table_cid(render))
+      expect(renders.last['input_requests']).to include(moved => 5)
+    end
+
+    it 'acknowledges a cursor_change at the ID its table has when its job runs' do
+      line = false
+      page = moving_table_page('ack-cursor-move', { cursor_change: proc {} }, -> { line })
+      address, render = attach(first_connection, page)
+      gate = Queue.new
+      block_owner(gate)
+      expect(runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'],
+                                              cid: table_cid(render), event: 'cursor_change',
+                                              payload: { row: 'b' }, request: 5)).to eq(:queued)
+      line = true
+      runtime.refresh(page)
+      gate << true
+      drain
+      runtime.refresh(page)
+      latest = first_connection.sent.reverse.find { |message| message['type'] == 'render' }
+      expect(table_cid(latest)).not_to eq(table_cid(render))
+      expect(latest['input_requests']).to include(table_cid(latest) => 5)
+    end
+
+    context 'when a cell_edit callback refreshes and then terminates its own owner' do
+      let(:logged) { Queue.new }
+      let(:dispatcher) { Lich::WebUI::Dispatcher.new(logger: proc { |level, message| logged << [level, message] }) }
+
+      it 'logs no callback failure for the follow-up render it no longer needs' do
+        refresh_and_quit = proc do |context|
+          runtime.refresh(context.page)
+          runtime.terminate_owner(owner)
+        end
+        page = table_page('ack-cell-quit', { cell_edit: refresh_and_quit })
+        address, render = attach(first_connection, page)
+        expect(send_event(address, render, 'cell_edit', { row: 'b', column: 'on', value: true }, 5)).to eq(:queued)
+        Timeout.timeout(2) { sleep 0.005 until first_connection.sent.any? { |message| message['type'] == 'page_closed' } }
+        sleep 0.1
+        messages = []
+        messages << logged.pop until logged.empty?
+        expect(messages.select { |level, _message| level == :error }).to be_empty
+      end
+    end
+
     it 'sends no extra render after a cell_edit whose callback rendered nothing' do
       page = table_page('ack-cell-quiet', { cell_edit: proc {} })
       address, render = attach(first_connection, page)

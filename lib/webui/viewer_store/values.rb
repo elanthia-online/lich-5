@@ -68,23 +68,58 @@ module Lich
         end
       end
 
+      # Records the table a selection, cursor or cell edit applies to, so its
+      # acknowledgement can name the table wherever it is when the change's job
+      # runs: an unkeyed sibling added or removed before the table moves its ID
+      # (#follow_values! moves the hold with it). The runtime takes a hold
+      # while it admits the change and releases it when the job ends, runs or
+      # not (#release_table_change).
+      # @param attachment [Attachment] viewer that sent the change
+      # @param component [Component] table the change applies to
+      # @return [Object] hold to pass to #acknowledge and #release_table_change
+      def hold_table_change(attachment, component)
+        hold = Object.new
+        @mutex.synchronize { attachment.held_tables[hold] = component.cid }
+        hold
+      end
+
+      # The ID a held table change's table has in the delivered render.
+      # @param attachment [Attachment] viewer that sent the change
+      # @param hold [Object] value returned by #hold_table_change
+      # @return [String, nil] nil once the table is gone or the hold released
+      def held_table(attachment, hold)
+        @mutex.synchronize { attachment.held_tables[hold] }
+      end
+
+      # Forgets a held table change, whether or not it was acknowledged.
+      # @param attachment [Attachment] viewer that sent the change
+      # @param hold [Object] value returned by #hold_table_change
+      # @return [void]
+      def release_table_change(attachment, hold)
+        @mutex.synchronize { attachment.held_tables.delete(hold) }
+      end
+
       # Names a table change (selection, cursor or cell edit) as handled in the
       # next render's input_requests, so the browser stops holding it over
-      # renders built before then. The runtime calls this from the change's own
-      # owner job (Runtime#run_held_table_change, #dispatch_guarded_selection),
-      # so the acknowledgement follows callback order: a guarded selection is
-      # committed only when its job runs, and a later cursor change must not
-      # acknowledge it first. Request IDs only grow.
+      # renders built before then. It is named at the table's current ID
+      # (#hold_table_change); a table that is gone gets nothing. The runtime
+      # calls this from the change's own owner job (Runtime#run_held_table_change,
+      # #dispatch_guarded_selection), so the acknowledgement follows callback
+      # order: a guarded selection is committed only when its job runs, and a
+      # later cursor change must not acknowledge it first. Request IDs only grow.
       # @param attachment [Attachment] viewer that sent the change
-      # @param component [Component] table the change was applied to
+      # @param hold [Object] value returned by #hold_table_change
       # @param request [Integer, nil] the change's request ID
       # @return [void]
-      def acknowledge(attachment, component, request)
+      def acknowledge(attachment, hold, request)
         return unless request.is_a?(Integer)
 
         @mutex.synchronize do
-          current = attachment.input_requests[component.cid]
-          attachment.input_requests[component.cid] = request if current.nil? || request > current
+          cid = attachment.held_tables[hold]
+          next unless cid
+
+          current = attachment.input_requests[cid]
+          attachment.input_requests[cid] = request if current.nil? || request > current
         end
       end
 
