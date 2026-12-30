@@ -11,6 +11,10 @@ require File.join(LIB_DIR, 'dragonrealms', 'commons', 'common-items.rb')
 DRCT = Lich::DragonRealms::DRCT unless defined?(DRCT)
 
 RSpec.describe DRCT do
+  # A go2 that has already exited by itself: never in the script registry,
+  # and not killed from outside walk_to (see DRCT.go2_killed_externally?).
+  let(:go2_handle) { double('go2', killed_externally: false) }
+
   before(:each) do
     Lich::Messaging.clear_messages!
     # Room.room_double defines real methods, so dijkstra accepts the
@@ -377,7 +381,7 @@ RSpec.describe DRCT do
           before(:each) do
             allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
             allow(DRC).to receive(:fix_standing)
-            allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+            allow(DRCT).to receive(:start_go2).and_return(go2_handle)
             allow(Script).to receive(:running).and_return([])
             allow(Script).to receive(:running?).and_return(false)
             allow(XMLData).to receive(:room_description).and_return('A room')
@@ -397,7 +401,7 @@ RSpec.describe DRCT do
           before(:each) do
             allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
             allow(DRC).to receive(:fix_standing)
-            go2 = double('go2', paused?: false)
+            go2 = double('go2', paused?: false, killed_externally: false)
             running = [go2]
             allow(go2).to receive(:kill) { running.delete(go2) }
             allow(DRCT).to receive(:start_go2).and_return(go2)
@@ -436,7 +440,7 @@ RSpec.describe DRCT do
         allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
         allow(DRCT).to receive(:tag_to_id)
         allow(DRC).to receive(:fix_standing)
-        allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+        allow(DRCT).to receive(:start_go2).and_return(go2_handle)
         allow(Script).to receive(:running).and_return([])
         allow(Script).to receive(:running?).and_return(false)
         allow(XMLData).to receive(:room_description).and_return('A room')
@@ -617,7 +621,7 @@ RSpec.describe DRCT do
     end
 
     it 'calls DRC.fix_standing before navigating' do
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
       allow(DRC).to receive(:fix_standing)
       allow(Script).to receive(:running).and_return([])
@@ -626,7 +630,7 @@ RSpec.describe DRCT do
     end
 
     it 'ensures flags are deleted even if an error occurs' do
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       allow(Room).to receive(:current).and_return(OpenStruct.new(id: 100))
       allow(DRC).to receive(:fix_standing)
       allow(Script).to receive(:running).and_raise(RuntimeError, 'test error')
@@ -638,7 +642,7 @@ RSpec.describe DRCT do
     end
 
     it 'uses Lich::Messaging.msg instead of echo for failure' do
-      allow(DRCT).to receive(:start_go2).and_return(:go2_handle)
+      allow(DRCT).to receive(:start_go2).and_return(go2_handle)
       call_count = 0
       allow(Room).to receive(:current) do
         call_count += 1
@@ -664,7 +668,7 @@ RSpec.describe DRCT do
       end
 
       it 'starts go2 with Script.start_child, forced, toward the target room' do
-        allow(Script).to receive(:start_child).and_return(:go2_handle)
+        allow(Script).to receive(:start_child).and_return(go2_handle)
         allow(Script).to receive(:running).and_return([])
 
         DRCT.walk_to(200, false)
@@ -673,8 +677,8 @@ RSpec.describe DRCT do
       end
 
       it 'stops its own go2, retreats and starts go2 again, forced, when engaged' do
-        first = double('first go2', paused?: false)
-        second = double('second go2', paused?: false)
+        first = double('first go2', paused?: false, killed_externally: false)
+        second = double('second go2', paused?: false, killed_externally: false)
         running = []
         handles = [first, second]
         allow(Script).to receive(:start_child) { handles.shift.tap { |h| running << h } }
@@ -695,7 +699,7 @@ RSpec.describe DRCT do
       end
 
       it 'waits while go2 is hidden (the child of a hidden caller), not only while it is listed as running' do
-        go2 = double('go2', paused?: false)
+        go2 = double('go2', paused?: false, killed_externally: false)
         allow(Script).to receive(:start_child).and_return(go2)
         allow(Script).to receive(:running).and_return([])
         hidden_checks = 0
@@ -728,7 +732,7 @@ RSpec.describe DRCT do
     end
 
     it 'keeps its unresolved-room helpers private' do
-      %i[walk_to_current_room walk_to_current_room_id walk_to_unresolved_failure walk_to_unresolved_message start_go2 go2_active? go2_paused? stop_go2 walk_to_clock].each do |helper|
+      %i[walk_to_current_room walk_to_current_room_id walk_to_killed_failure walk_to_unresolved_failure walk_to_unresolved_message start_go2 go2_active? go2_paused? go2_killed_externally? stop_go2 walk_to_clock].each do |helper|
         expect(DRCT.respond_to?(helper)).to eq(false), "DRCT.#{helper} is public"
         expect(DRCT.respond_to?(helper, true)).to eq(true), "DRCT.#{helper} is missing"
       end

@@ -79,8 +79,8 @@ RSpec.describe Lich::Common::ClientCommands do
 
         original = File.read(BUILTINS)
         edited = original.sub(
-          "        command(/^k$|^kill$|^stop$/) do\\n",
-          "        command(/^k$|^kill$|^stop$/) do\\n          respond 'EDITED HANDLER'\\n"
+          "        command(/^k$|^kill$|^stop$/) do |_m, cmd|\\n",
+          "        command(/^k$|^kill$|^stop$/) do |_m, cmd|\\n          respond 'EDITED HANDLER'\\n"
         )
         raise 'fixture edit did not apply' if edited == original
 

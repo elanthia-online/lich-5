@@ -161,6 +161,9 @@ RSpec.describe 'do_client command dispatch' do
         s.define_singleton_method(:paused_by_parent?) { paused_by_parent }
         s.define_singleton_method(:no_pause_all) { no_pause_all }
         s.define_singleton_method(:kill) { puts "KILL \#{name}" }
+        # What a player's ;kill marks on the script before killing it (#2657).
+        s.define_singleton_method(:killed_externally=) { |value| puts "MARK \#{name} \#{value.inspect}" }
+        s.define_singleton_method(:kill_source=) { |value| puts "SOURCE \#{name} \#{value.inspect}" }
         s.define_singleton_method(:pause) do
           puts "PAUSE \#{name}"
           state[:paused] = true
@@ -187,6 +190,24 @@ RSpec.describe 'do_client command dispatch' do
         %w[k kill stop].each { |c| do_client(";\#{c}") }
       RUBY
       expect(out.scan(/KILL last/).length).to eq(3)
+    end
+
+    # walk_to reads the mark to tell the player's ;kill go2 from go2 ending by
+    # itself (#2657); the source names the command in the exit message.
+    it 'marks the script killed by the player, before killing it, for ;k, ;kill and ;stop' do
+      out = probe(<<~RUBY)
+        #{fake_script_helper}
+        $clean_lich_char = ';'
+        Script.define_singleton_method(:running) { [fake_script('first'), fake_script('last')] }
+        %w[k kill stop].each { |c| do_client(";\#{c}") }
+      RUBY
+      lines = out.lines.map(&:chomp).grep(/\A(MARK|SOURCE|KILL) /)
+      expected = [
+        'MARK last true', 'SOURCE last [";k"]', 'KILL last',
+        'MARK last true', 'SOURCE last [";kill"]', 'KILL last',
+        'MARK last true', 'SOURCE last [";stop"]', 'KILL last'
+      ]
+      expect(lines).to eq(expected)
     end
 
     it 'reports when there is nothing to kill' do
@@ -292,6 +313,25 @@ RSpec.describe 'do_client command dispatch' do
       expect(out).to include('KILL alpha')
       expect(out).to include('PAUSE alpha')
       expect(out).to include('UNPAUSE alpha')
+    end
+
+    it 'marks a named script killed by the player, before killing it, and only for ;kill' do
+      out = probe(<<~RUBY)
+        #{fake_script_helper}
+        $clean_lich_char = ';'
+        Script.define_singleton_method(:running) { [fake_script('alpha')] }
+        Script.define_singleton_method(:hidden) { [fake_script('ghost')] }
+        do_client(';pause alpha')
+        do_client(';unpause alpha')
+        do_client(';kill alpha')
+        do_client(';stop ghost')
+      RUBY
+      lines = out.lines.map(&:chomp).grep(/\A(MARK|SOURCE|KILL) /)
+      expected = [
+        'MARK alpha true', 'SOURCE alpha [";kill alpha"]', 'KILL alpha',
+        'MARK ghost true', 'SOURCE ghost [";stop ghost"]', 'KILL ghost'
+      ]
+      expect(lines).to eq(expected)
     end
 
     it 'matches a named script by prefix when there is no exact match' do

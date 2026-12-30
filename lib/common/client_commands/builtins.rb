@@ -20,11 +20,11 @@ module Lich
       define do
         # ---- script control ---------------------------------------------
 
-        command(/^k$|^kill$|^stop$/) do
+        command(/^k$|^kill$|^stop$/) do |_m, cmd|
           if Script.running.empty?
             respond '--- Lich: no scripts to kill'
           else
-            Script.running.last.kill
+            kill_from_client(Script.running.last, cmd)
           end
         end
 
@@ -73,7 +73,7 @@ module Lich
         # ;kill/;pause/;unpause <name>. Resolution order is exact-then-prefix,
         # each across running before hidden, which is what lets ";kill alpha"
         # find a running "alphabet".
-        command(/^(k|kill|stop|p|pause|u|unpause)\s(.+)/) do |m|
+        command(/^(k|kill|stop|p|pause|u|unpause)\s(.+)/) do |m, cmd|
           action = m[1]
           target = m[2]
           script = Script.running.find { |s| s.name == target } ||
@@ -87,7 +87,7 @@ module Lich
             respond "--- Lich: #{target} does not appear to be running! " \
                     "Use '#{$clean_lich_char}list' or '#{$clean_lich_char}listall' to see what's active."
           elsif action =~ /^(?:k|kill|stop)$/
-            script.kill
+            kill_from_client(script, cmd)
           elsif action =~ /^(?:p|pause)$/
             script.pause
           elsif action =~ /^(?:u|unpause)$/

@@ -17,6 +17,10 @@ DRCT = Lich::DragonRealms::DRCT unless defined?(DRCT)
 # resolver. From a room the map cannot resolve, even after a one-second wait,
 # walk_to fails without moving, for numeric and tag targets alike.
 RSpec.describe DRCT, '.walk_to with the map resolver' do
+  # A go2 that has already exited by itself: never in the script registry,
+  # and not killed from outside walk_to (see DRCT.go2_killed_externally?).
+  let(:go2_handle) { double('go2', killed_externally: false) }
+
   let(:real_map) { Lich::Common::Map }
 
   before { MapLoader.use(:dr) }
@@ -93,7 +97,7 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
     # go2: walks straight to its target and exits at once.
     allow(DRCT).to receive(:start_go2) do |room, **_opts|
       place(room.to_i)
-      :go2_handle
+      go2_handle
     end
   end
 
@@ -436,7 +440,7 @@ RSpec.describe DRCT, '.walk_to with the map resolver' do
       allow(DRCT).to receive(:start_go2) do |room, **_opts|
         go2_targets << room.to_s
         place(room.to_i)
-        :go2_handle
+        go2_handle
       end
     end
 
