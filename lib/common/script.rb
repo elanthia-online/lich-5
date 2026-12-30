@@ -253,6 +253,13 @@ module Lich
             script_obj.__send__(:__publish, true)
             setup_complete = true
           ensure
+            # Holds off Thread#raise, not Thread#kill. If a kill of the
+            # launcher stops this block early, the worker finds the launcher
+            # dead at its gate and exits; its own ensure kills the script if it
+            # was published, and the outer ensure releases the reservation. A
+            # child left adopted but unpublished costs the dying parent one
+            # CHILD_JOIN_TIMEOUT wait. Exception, not Object: nothing here
+            # needs protecting from a kill.
             Thread.handle_interrupt(Exception => :never) do
               begin
                 start_gate << setup_complete
@@ -863,6 +870,13 @@ module Lich
           end
 
           waiter_token = [Object.new, Thread.current]
+          # Holds off Thread#raise, not Thread#kill. A waiter token left behind
+          # by a kill names a dead thread, and
+          # __completed_start_waiter_expected_locked? drops it on the next
+          # lookup. The reservation is reaped once its owner is dead. Exception,
+          # not Object: the condition wait below must stay killable, and an
+          # Object mask here would hold Thread#kill off through it unless that
+          # :immediate block changed with it.
           Thread.handle_interrupt(Exception => :never) do
             begin
               waiters = @@completed_start_waiters[normalized_name]
@@ -1384,6 +1398,12 @@ module Lich
       def Script.__join_library(library_name, script, timeout = nil)
         caller_script = Script.current
         dependency_token = [Object.new, Thread.current]
+        # Holds off Thread#raise, not Thread#kill. A dependency token left
+        # behind by a kill names a dead thread, and __prune_library_waits_locked
+        # drops it before the next cycle check reads the graph. Exception, not
+        # Object: the join below must stay killable, and an Object mask here
+        # would hold Thread#kill off through it unless that :immediate block
+        # changed with it.
         Thread.handle_interrupt(Exception => :never) do
           begin
             @@library_mutex.synchronize do
@@ -1639,6 +1659,11 @@ module Lich
                   }
                   worker_registered = script.__send__(:__register_worker, new_thread)
                 ensure
+                  # Holds off Thread#raise, not Thread#kill. If a kill of this
+                  # thread stops the block early, the action thread finds its
+                  # launcher dead at the gate and exits without running, and a
+                  # dead thread drops out of the script's worker group. Exception,
+                  # not Object: nothing here needs protecting from a kill.
                   Thread.handle_interrupt(Exception => :never) do
                     begin
                       start_gate << worker_registered
@@ -2038,6 +2063,17 @@ module Lich
         start_gate = Queue.new if async
         launch_owner = Thread.current
         source = @kill_source || caller[0..2]
+        # Holds off Thread#raise, not Thread#kill. If a kill of the caller
+        # stops this block after the claim, the ensure below releases the
+        # cleanup thread or runs the cleanup inline, a cleanup thread whose
+        # launcher died stops waiting at its gate and runs anyway, and an
+        # inline cleanup cut short restarts itself on a new thread. The one gap
+        # is a kill between the @kill_requested and @cleanup_started
+        # assignments. Nothing between them checks for interrupts as long as
+        # the first assignment adds no instance variable, so every script class
+        # sets both in initialize. Exception, not Object: an Object mask here
+        # would also hold Thread#kill off through the inline cleanup unless
+        # __run_kill_cleanup_interruptibly changed with it.
         Thread.handle_interrupt(Exception => :never) do
           begin
             start_cleanup = Script.__send__(:__registry_synchronize) do
@@ -2059,9 +2095,20 @@ module Lich
             return @name unless start_cleanup
 
             if async
+              # A new thread inherits the interrupt mask of the thread that
+              # creates it: this block's Exception => :never plus any mask the
+              # caller holds. Reset it so Timeout works in before_dying, a
+              # fallback kill can stop this thread at its gate, and scripts
+              # started by before_dying stay killable. Object, not Exception:
+              # Thread#kill is not an Exception, so only Object lifts a
+              # caller's Object => :never. Inline cleanup runs on the caller's
+              # own thread and keeps the caller's kill mask (see
+              # __run_kill_cleanup_interruptibly).
               cleanup_thread = Thread.new {
-                Script.__send__(:__await_thread_gate, start_gate, launch_owner, true)
-                __run_kill_cleanup(source: source, context: context, record_metrics: true)
+                Thread.handle_interrupt(Object => :immediate) do
+                  Script.__send__(:__await_thread_gate, start_gate, launch_owner, true)
+                  __run_kill_cleanup(source: source, context: context, record_metrics: true)
+                end
               }
               ThreadGroup::Default.add(cleanup_thread)
               __attach_cleanup_worker(cleanup_thread)
@@ -2234,6 +2281,11 @@ module Lich
       # Inline fallback cleanup does not record runtime metrics. Thread
       # allocation failure is usually exit pressure or resource exhaustion, not
       # ordinary script churn, and should not pollute the runtime stop bucket.
+      #
+      # Exception, not Object: this runs on the caller's own thread, so a
+      # caller that holds off Thread#kill keeps that guarantee here. Timeout
+      # still works in before_dying. The async cleanup thread resets its own
+      # mask to Object => :immediate instead (see {#kill}).
       #
       # @param source [Array<String>] caller lines used for external-kill logging
       # @param context [Symbol] kill context, such as :runtime or :shutdown
@@ -2416,6 +2468,11 @@ module Lich
       end
       private :__run_cleanup_queue
 
+      # Holds off Thread#raise, not Thread#kill. Every step checks the queue
+      # before it writes, so the restore can run again safely. A kill that
+      # stops it partway unwinds through __run_cleanup_queue's ensure, which
+      # runs it again, and the next cleanup run starts with it too. Exception,
+      # not Object: a repeat run already finishes the work.
       def __restore_cleanup_queue_claim
         Thread.handle_interrupt(Exception => :never) do
           claim = @cleanup_queue_claim
@@ -2457,6 +2514,12 @@ module Lich
 
       def __launch_child
         launch_token = Object.new
+        # Holds off Thread#raise, not Thread#kill. A token left behind by a
+        # kill names a dead thread, and __wait_for_child_launches drops those.
+        # Exception, not Object: the child's threads start inside the
+        # :immediate block below and inherit this mask, so an Object mask
+        # here, unless that block changed with it, would make every child
+        # script unkillable.
         Thread.handle_interrupt(Exception => :never) do
           begin
             child_scripts_mutex.synchronize do
@@ -3583,6 +3646,12 @@ module Lich
               new_script.__send__(:__publish, true)
               setup_complete = true
             ensure
+              # Holds off Thread#raise, not Thread#kill. Recovery from a kill
+              # of the launcher is the same as in Script.start: the worker
+              # exits at its gate and kills a published script. A child left
+              # adopted but unpublished costs the dying parent one
+              # CHILD_JOIN_TIMEOUT wait. Exception, not Object: nothing here
+              # needs protecting from a kill.
               Thread.handle_interrupt(Exception => :never) do
                 begin
                   start_gate << setup_complete
@@ -3701,6 +3770,11 @@ module Lich
             new_script.__send__(:__publish, true)
             setup_complete = true
           ensure
+            # Holds off Thread#raise, not Thread#kill. If a kill of the
+            # launcher stops this block early, the worker finds the launcher
+            # dead at its gate and exits; its own ensure kills the script if it
+            # was published, and the outer ensure releases the reservation.
+            # Exception, not Object: nothing here needs protecting from a kill.
             Thread.handle_interrupt(Exception => :never) do
               begin
                 start_gate << setup_complete
@@ -3827,6 +3901,11 @@ module Lich
         @match_stack_strings = Array.new
         @label_order = Array.new
         @labels = Hash.new
+        # Defined up front, as in the other script classes, so Script#kill
+        # only reassigns them and never adds an instance variable between
+        # its two lifecycle assignments.
+        @kill_requested = false
+        @cleanup_started = false
         data = []
         begin
           Zlib::GzipReader.open(file_name) { |f| data = f.readlines.collect { |line| line.chomp } }
