@@ -532,6 +532,30 @@ RSpec.describe Lich::DependencyRecovery do
     expect(payloads.fetch(0).fetch('restart').fetch('argv')).to eq(['--login', 'Doug', '-aa'])
   end
 
+  it 'schedules a native replacement that relaunches with the argument list it was given, not ARGV with its password (#2408)' do
+    body = 'native gem payload'
+    unit = {
+      'id'            => 'ox',
+      'members'       => ['ox'],
+      'artifact'      => { 'url' => artifact_url, 'filename' => "ox-1.2.3-#{platform}.gem", 'sha256' => sha256(body), 'archive' => 'gem' },
+      'packages'      => [{ 'name' => 'ox', 'version' => '1.2.3', 'filename' => "ox-1.2.3-#{platform}.gem", 'sha256' => sha256(body) }],
+      'install_order' => ['ox']
+    }
+    allow(Gem).to receive(:win_platform?).and_return(true)
+    stub_const('ARGV', ['--login', 'Doug', '--password=pw-eq-fixture'])
+    written = []
+    subject = recovery(
+      artifacts: { manifest_url => manifest_for([unit], ruby_abi: ruby_abi, platform: platform), artifact_url => body },
+      helper_launcher: ->(payload_path) { written << File.read(payload_path) },
+      relaunch: ['--login', 'Doug']
+    )
+
+    subject.recover(['ox'])
+
+    expect(JSON.parse(written.fetch(0)).fetch('restart').fetch('argv')).to eq(['--login', 'Doug'])
+    expect(written.fetch(0)).not_to include('pw-eq-fixture')
+  end
+
   describe 'native replacement rollback' do
     let(:work_dir) { File.join(recovery_temp_dir, 'replacement work') }
     let(:rollback_dir) { Dir.glob(File.join(gem_home, '.lich-previous-runtime-*')).fetch(0) }

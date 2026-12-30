@@ -74,8 +74,11 @@ module Lich
     # @param gem_home [String] the RubyGems home the helper promotes into
     # @param helper_launcher [#call, nil] test seam that starts the helper
     # @param installer [#call, nil] test seam that installs one gem file
-    # @param relaunch [Boolean] whether the helper relaunches Lich with its
-    #   original arguments; GemCheck passes false for a one-shot command
+    # @param relaunch [Array<String>, Boolean] what the helper relaunches
+    #   Lich with: an Array is the exact argument list, which GemCheck passes
+    #   for a session with its secret arguments already removed
+    #   (GemCheck.relaunch_arguments); true is this process's ARGV as it is;
+    #   false relaunches nothing, which GemCheck passes for a one-shot command
     def initialize(lich_dir:, gem_home: Gem.dir, helper_launcher: nil, installer: nil, relaunch: true)
       @relaunch = relaunch
       @lich_dir = File.expand_path(lich_dir)
@@ -223,11 +226,14 @@ module Lich
     # What the helper relaunches once the repair is done, or nil when GemCheck
     # asked for no relaunch (a one-shot command: its relaunch would run with
     # output discarded, and its arguments can carry passwords that would
-    # otherwise be written into the payload).
+    # otherwise be written into the payload). GemCheck hands over an argument
+    # list without secret arguments, so neither the payload nor the relaunched
+    # command line holds a password (#2408); only a direct caller passing
+    # +relaunch: true+ gets this process's ARGV as it is.
     def restart_target
       return nil unless @relaunch
 
-      { 'program' => File.join(@lich_dir, 'lich.rbw'), 'argv' => ARGV, 'chdir' => @lich_dir }
+      { 'program' => File.join(@lich_dir, 'lich.rbw'), 'argv' => @relaunch == true ? ARGV : @relaunch, 'chdir' => @lich_dir }
     end
 
     def launch_macos_helper(payload_path)

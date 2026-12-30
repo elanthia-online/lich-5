@@ -190,9 +190,13 @@ module Lich
     # @param extract_zip [#call, nil] test seam for zip extraction
     # @param windows_process_api [#open, #wait, #close] test seam for the
     #   kernel32 calls that wait for Lich to exit
-    # @param relaunch [Boolean] whether a deferred replacement relaunches Lich
-    #   with its original arguments; GemCheck passes false for a one-shot
-    #   command (see GemCheck.relaunch_after_repair?)
+    # @param relaunch [Array<String>, Boolean] what a deferred replacement
+    #   relaunches Lich with: an Array is the exact argument list, which
+    #   GemCheck passes for a session with its secret arguments already
+    #   removed (GemCheck.relaunch_arguments); true is this process's ARGV
+    #   as it is, for a direct caller such as Ruby4Lich5's recovery probe;
+    #   false relaunches nothing, which GemCheck passes for a one-shot command
+    #   (see GemCheck.relaunch_after_repair?)
     # @param manifest_cache_path [String, nil] where #policy_plan reads the
     #   saved manifest during an outage and #save_accepted_manifest writes it;
     #   nil (the default) disables both, so every plan uses a live fetch. Only
@@ -858,13 +862,16 @@ module Lich
     # What the helper relaunches once the replacement is done, or nil when
     # GemCheck asked for no relaunch (a one-shot command: its relaunch would
     # run with output discarded, and its arguments can carry passwords that
-    # would otherwise be written into the payload).
+    # would otherwise be written into the payload). GemCheck hands over an
+    # argument list without secret arguments, so the payload a failed
+    # replacement leaves behind holds no password (#2408); only a direct
+    # caller passing +relaunch: true+ gets this process's ARGV as it is.
     #
     # @return [Hash, nil] program, argv and chdir for the relaunch
     def restart_target
       return nil unless @relaunch
 
-      { 'program' => File.expand_path($PROGRAM_NAME), 'argv' => ARGV, 'chdir' => Dir.pwd }
+      { 'program' => File.expand_path($PROGRAM_NAME), 'argv' => @relaunch == true ? ARGV : @relaunch, 'chdir' => Dir.pwd }
     end
 
     # @param payload_path [String]

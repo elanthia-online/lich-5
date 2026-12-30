@@ -3,6 +3,7 @@ require 'rbconfig'
 require 'timeout'
 require_relative 'bundler_recovery'
 require_relative 'common/cli/one_shot_commands'
+require_relative 'common/credential_scrub'
 require_relative 'dependency_recovery'
 require_relative 'accepted_gem_policy'
 require_relative 'runtime_gem_contract'
@@ -97,7 +98,7 @@ module Lich
     # @param groups [Array<Symbol>] Bundler groups to verify
     # @return [void]
     def verify_windows!(groups)
-      recovery = DependencyRecovery.new(relaunch: relaunch_after_repair?, manifest_cache_path: manifest_cache_path)
+      recovery = DependencyRecovery.new(relaunch: relaunch_arguments, manifest_cache_path: manifest_cache_path)
       policy = AcceptedGemPolicy.new(recovery: recovery)
       begin
         check = policy.check(required_dependencies(groups))
@@ -179,15 +180,35 @@ module Lich
 
     # The one place that decides whether a gem repair that finishes after this
     # process exits relaunches Lich. A session is relaunched with its original
-    # arguments. A one-shot command (Lich::Common::CLI::OneShotCommands) is
-    # not: the relaunch would discard its output, and its arguments can carry
-    # passwords that would otherwise be written into the helper's payload.
+    # arguments, less any password ({relaunch_arguments}). A one-shot command
+    # (Lich::Common::CLI::OneShotCommands) is not: the relaunch would discard
+    # its output, and its arguments can carry passwords that would otherwise
+    # be written into the helper's payload.
     # The recovery objects, the consent prompt and the exit status all follow
     # this answer.
     #
     # @return [Boolean] true when the repair helper should relaunch Lich
     def relaunch_after_repair?
       !Lich::Common::CLI::OneShotCommands.present?(ARGV)
+    end
+
+    # What a gem repair that finishes after this process exits relaunches
+    # Lich with, handed to DependencyRecovery and BundlerRecovery as their
+    # +relaunch:+. The recovery objects write it into the helper's payload
+    # file, and the helper passes it on the relaunched process's command
+    # line, so it is ARGV without its secret-bearing arguments
+    # (Lich::Common::CredentialScrub.without_secrets): a failed Windows
+    # repair keeps that payload on disk for rollback and diagnosis (#2408),
+    # and another process can read a command line on Windows and macOS.
+    # Nothing the relaunched session needs is dropped: it logs in from its
+    # saved entry, never from +--password=+.
+    #
+    # @return [Array<String>, false] the arguments to relaunch with, or false
+    #   when nothing is relaunched (see {relaunch_after_repair?})
+    def relaunch_arguments
+      return false unless relaunch_after_repair?
+
+      Lich::Common::CredentialScrub.without_secrets(ARGV)
     end
 
     # Exits once a gem repair has been scheduled to finish after this process
@@ -337,7 +358,7 @@ module Lich
     # @param groups [Array<Symbol>] dependency groups being recovered
     # @return [DependencyRecovery::Result, nil]
     def recover_with_consent!(gem_names, force: false, groups: [:default])
-      recovery = DependencyRecovery.new(relaunch: relaunch_after_repair?)
+      recovery = DependencyRecovery.new(relaunch: relaunch_arguments)
       plan = recovery.recovery_plan(gem_names)
       return DependencyRecovery::Result.new(installed_gems: [], error: plan.error) unless plan.success?
       return nil unless recovery_units_approved?(plan.units, groups)
@@ -354,7 +375,7 @@ module Lich
     # @param groups [Array<Symbol>]
     # @return [BundlerRecovery::Result, nil]
     def recover_with_bundler_consent!(gem_names, groups: [:default])
-      recovery = BundlerRecovery.new(lich_dir: LICH_DIR, relaunch: relaunch_after_repair?)
+      recovery = BundlerRecovery.new(lich_dir: LICH_DIR, relaunch: relaunch_arguments)
       if (reason = recovery.preflight(gem_names))
         return BundlerRecovery::Result.new(error: reason)
       end

@@ -736,6 +736,193 @@ RSpec.describe Lich::GemCheck do
     end
   end
 
+  # #2408: the relaunch a gem repair schedules is written into the helper's
+  # payload (kept on disk when a Windows replacement fails) and put on the
+  # relaunched process's command line, so it must never hold a password.
+  describe '.relaunch_arguments' do
+    # Every form a password can take on Lich's command line, each with its
+    # own fixture value so a failure names the form that leaked.
+    secret_forms = {
+      '--password=VALUE'        => ['--password=pw-eq-fixture'],
+      '--Password=VALUE'        => ['--Password=pw-case-fixture'],
+      '--master-password=VALUE' => ['--master-password=mp-eq-fixture'],
+      '--password VALUE'        => ['--password', 'pw-space-fixture'],
+      '--master-password VALUE' => ['--master-password', 'mp-space-fixture'],
+      '-mp VALUE'               => ['-mp', 'mp-short-fixture'],
+      '--password -VALUE'       => ['--password', '-pw-dash-fixture'],
+      '--password= VALUE'       => ['--password=', 'pw-gap-fixture']
+    }
+    secrets = %w[pw-eq-fixture pw-case-fixture mp-eq-fixture pw-space-fixture mp-space-fixture mp-short-fixture
+                 -pw-dash-fixture pw-gap-fixture]
+    session = ['--login', 'Char', '--gemstone', '--without-frontend', '--detachable-client=0']
+    session_with_secrets = ['--login', 'Char', '--gemstone'] + secret_forms.values.flatten + ['--without-frontend', '--detachable-client=0']
+
+    # @param text [String] payload, log or command-line text
+    # @return [Array<String>] the fixture secrets that appear in it
+    define_method(:leaked) { |text| secrets.select { |secret| text.include?(secret) } }
+
+    secret_forms.each do |form, args|
+      it "relaunches a session without #{form} and with everything else it was started with" do
+        stub_const('ARGV', ['--login', 'Char', *args, '--gemstone'])
+
+        expect(described_class.relaunch_arguments).to eq(['--login', 'Char', '--gemstone'])
+      end
+    end
+
+    it 'keeps the option after a password flag that was given no value' do
+      stub_const('ARGV', ['--password', '--login', 'Char', '--gemstone'])
+
+      expect(described_class.relaunch_arguments).to eq(['--login', 'Char', '--gemstone'])
+    end
+
+    it 'relaunches a bare launch with no arguments, and nothing for a one-shot command' do
+      stub_const('ARGV', [])
+      expect(described_class.relaunch_arguments).to eq([])
+
+      stub_const('ARGV', ['-aa', 'ACCOUNT', '--password=pw-eq-fixture'])
+      expect(described_class.relaunch_arguments).to be(false)
+    end
+
+    it 'leaves ARGV itself alone' do
+      stub_const('ARGV', session_with_secrets.map(&:dup))
+
+      described_class.relaunch_arguments
+
+      expect(ARGV).to eq(session_with_secrets)
+    end
+
+    {
+      'the Windows accepted-version repair' => :windows,
+      'a consented Windows repair'          => :consent,
+      'a consented macOS Bundler repair'    => :bundler
+    }.each do |path, kind|
+      it "is what #{path} hands to its recovery object for a session" do
+        stub_const('ARGV', session_with_secrets)
+        stub_const('LICH_DIR', Dir.pwd) unless defined?(LICH_DIR)
+        stop = Class.new(StandardError)
+        recovery_class = kind == :bundler ? Lich::BundlerRecovery : Lich::DependencyRecovery
+        expect(recovery_class).to receive(:new).with(hash_including(relaunch: session)).and_raise(stop)
+        call = { windows: -> { described_class.verify_windows!([:default]) },
+                 consent: -> { described_class.recover_with_consent!(['ox']) },
+                 bundler: -> { described_class.recover_with_bundler_consent!(['ox']) } }.fetch(kind)
+
+        expect { call.call }.to raise_error(stop)
+      end
+    end
+
+    context 'through a real Windows native replacement' do
+      let(:gem_home) { Dir.mktmpdir('lich-2408-gems') }
+      let(:temp_dir) { Dir.mktmpdir('lich-2408-temp') }
+      let(:manifest_url) { 'https://example.test/R4L5-gem-manifest.json' }
+      let(:artifact_url) { 'https://example.test/ox.gem' }
+      let(:body) { 'native gem payload that is not a real gem' }
+      let(:payload_paths) { [] }
+      let(:popups) { [] }
+
+      after { [gem_home, temp_dir].each { |dir| FileUtils.remove_entry(dir) if Dir.exist?(dir) } }
+
+      before do
+        filename = "ox-1.2.3-#{Gem::Platform.local}.gem"
+        digest = "sha256:#{Digest::SHA256.hexdigest(body)}"
+        unit = { 'id' => 'ox', 'members' => ['ox'],
+                 'artifact' => { 'url' => artifact_url, 'filename' => filename, 'sha256' => digest, 'archive' => 'gem' },
+                 'packages' => [{ 'name' => 'ox', 'version' => '1.2.3', 'filename' => filename, 'sha256' => digest }],
+                 'install_order' => ['ox'] }
+        manifest = JSON.generate('schema' => 1, 'targets' => [{ 'ruby_abi' => RUBY_VERSION.split('.').first(2).join('.'),
+                                                                'platform' => Gem::Platform.local.to_s, 'units' => [unit] }])
+        artifacts = { manifest_url => manifest, artifact_url => body }
+        captured = payload_paths
+        # GemCheck builds the recovery object and chooses its relaunch; only
+        # the network, the gem directories and the detached helper are swapped
+        # for test seams.
+        allow(Lich::DependencyRecovery).to receive(:new).and_wrap_original do |original, **options|
+          original.call(**options, manifest_url: manifest_url, gem_home: gem_home, temp_dir: temp_dir,
+                                   http_get: ->(url) { artifacts.fetch(url) }, helper_launcher: ->(path) { captured << path })
+        end
+        allow(described_class).to receive(:recovery_units_approved?).and_return(true)
+        allow(described_class).to receive(:write_recovery_log)
+        allow(Gem::Specification).to receive(:find_all_by_name).and_return([])
+        allow(Gem::Specification).to receive(:reset)
+        allow(Gem).to receive(:clear_paths)
+        stub_const('ARGV', session_with_secrets)
+      end
+
+      # Schedules the replacement as a Windows session would, returning the
+      # payload file the helper is handed.
+      def schedule_replacement
+        allow(Gem).to receive(:win_platform?).and_return(true)
+        result = described_class.recover_with_consent!(['ox'])
+        expect(result.restart_required).to be(true)
+        payload_paths.fetch(0)
+      end
+
+      it 'writes a payload without any password that still relaunches the session' do
+        payload_path = schedule_replacement
+        written = File.read(payload_path)
+
+        expect(leaked(written)).to be_empty
+        expect(JSON.parse(written).fetch('restart')).to include('argv' => session)
+      end
+
+      [true, false].each do |windows|
+        it "leaves no password on disk or in the diagnostics after a failed replacement (helper on #{windows ? 'Windows' : 'another platform'})" do
+          payload_path = schedule_replacement
+          allow(Gem).to receive(:win_platform?).and_return(windows)
+          allow_any_instance_of(Lich::DependencyRecovery).to receive(:wait_for_parent_exit)
+          allow(Lich::DependencyRecovery).to receive(:require).and_call_original
+          allow(Lich::DependencyRecovery).to receive(:require).with('win32ole').and_return(true)
+          shown = popups
+          shell = Class.new { define_method(:initialize) { |_name| nil } }
+          shell.define_method(:Popup) { |message, *_rest| shown << message }
+          stub_const('WIN32OLE', shell)
+          expect(Process).not_to receive(:spawn)
+
+          expect(Lich::DependencyRecovery.run_windows_replacement(payload_path)).to be(false)
+
+          # The failure path keeps the work directory, payload included, on
+          # purpose; what it keeps must not hold a password.
+          expect(File).to exist(payload_path)
+          log = File.join(temp_dir, 'lich5-missing-gems.log')
+          # A real replacement failure (the staged file is not a gem), not a
+          # payload the helper rejected before starting.
+          expect(File.read(log)).to include('Lich5 native gem replacement failure', 'Gem::Package::FormatError')
+          kept = Dir.glob(File.join(temp_dir, '**', '*'), File::FNM_DOTMATCH).select { |file| File.file?(file) }
+          kept.each { |file| expect(leaked(File.binread(file))).to be_empty, file }
+          expect(popups.size).to eq(windows ? 1 : 0)
+          popups.each { |message| expect(leaked(message)).to be_empty }
+        end
+      end
+    end
+
+    it 'writes a macOS promotion payload without any password that still relaunches the session' do
+      stub_const('ARGV', session_with_secrets)
+      written = nil
+      Dir.mktmpdir('lich-2408-macos') do |lich_dir|
+        stub_const('LICH_DIR', lich_dir)
+        File.write(File.join(lich_dir, 'Gemfile'), "source 'https://rubygems.org'\n")
+        allow(Lich::BundlerRecovery).to receive(:new).and_wrap_original do |original, **options|
+          # Reads the payload, then removes the work directory under TEMP_DIR
+          # as the detached helper would.
+          helper = lambda do |path|
+            written = File.read(path)
+            FileUtils.rm_rf(File.dirname(path))
+          end
+          original.call(**options, gem_home: File.join(lich_dir, 'gems'), helper_launcher: helper)
+        end
+        allow_any_instance_of(Lich::BundlerRecovery).to receive(:preflight).and_return(nil)
+        allow_any_instance_of(Lich::BundlerRecovery).to receive(:promotion_packages)
+          .and_return([{ 'name' => 'ox', 'version' => '2.14.28', 'full_name' => 'ox-2.14.28', 'path' => '/verified/ox.gem' }])
+        allow(described_class).to receive(:confirm_bundler_recovery).and_return(:approved)
+        allow(Open3).to receive(:capture3).and_return(['installed', '', instance_double(Process::Status, success?: true)])
+
+        expect(described_class.recover_with_bundler_consent!(['ox'])).to be_success
+      end
+
+      expect(leaked(written)).to be_empty
+      expect(JSON.parse(written).fetch('restart')).to include('argv' => session)
+    end
+  end
+
   describe '.confirm_windows' do
     it 'maps the bounded WScript timeout result to a fail-closed outcome' do
       expect(described_class).to receive(:windows_popup)
