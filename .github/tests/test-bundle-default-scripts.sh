@@ -183,10 +183,10 @@ default_list_is_required() {
   if bundle 5.25.0; then
     return 1
   fi
-  for name in alias autostart ewaggle go2 jinx lich5-update log map repository vars version; do
+  for name in alias autostart ewaggle go2 jinx lich5-update log map multi repository vars version; do
     grep -Fq "::error::$name.lic: scripts/$name.lic is missing at the branch tip" "$LOG" || return 1
   done
-  [[ "$(grep -c "::error::" "$LOG")" -eq 11 ]]
+  [[ "$(grep -c "::error::" "$LOG")" -eq 12 ]]
 }
 check "every default script is required when no names are given" default_list_is_required
 

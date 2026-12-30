@@ -27,6 +27,25 @@ RSpec.describe 'Lich::Util::Update SCRIPT_REPOS registry' do
     expect(config[:default_tracked]).not_to include('logxml.lic')
   end
 
+  # multi.lic moved from dr-scripts to elanthia-online/scripts. DR characters
+  # sync dr-scripts in full, so the scripts repo has to hand it to them by
+  # default, as it does go2.lic and map.lic.
+  it 'tracks multi.lic by default for every game' do
+    config = Lich::Util::Update::SCRIPT_REPOS['scripts']
+    expect(config[:default_tracked]).to include('multi.lic')
+    expect(config[:game_filter]).to be_nil
+  end
+
+  # A default script is synced at login, kept in snapshots and bundled into
+  # the release package; go2.lic, map.lic and multi.lic are in all three.
+  it 'keeps every default script in the snapshot core list and the release bundle' do
+    defaults = Lich::Util::Update::SCRIPT_REPOS.values.flat_map { |config| config[:default_tracked] || [] }
+    bundler = File.read(File.expand_path('../../../../.github/scripts/bundle_default_scripts.rb', __dir__))
+    bundled = bundler[/DEFAULT_SCRIPTS = %w\[(.*?)\]/m, 1].split
+    expect(defaults - Lich::Util::Update::SnapshotManager::CORE_SCRIPTS).to be_empty
+    expect(defaults - bundled).to be_empty
+  end
+
   it 'has frozen configs' do
     Lich::Util::Update::SCRIPT_REPOS.each_value do |config|
       expect(config).to be_frozen
