@@ -236,6 +236,47 @@ RSpec.describe Lich::Common::GUI::LoginTabUtils do
       end
     end
 
+    # The retirement reason wins over the client setup guidance: configuring a
+    # client can't bring GSX back. A live entry keeps the setup guidance.
+    context 'when the saved client is not available on this computer' do
+      before do
+        login_info[:frontend] = 'stormfront'
+        allow(described_class).to receive(:launchable_frontend?).and_return(false)
+        allow(Lich::Common::SagaManagedLauncher).to receive(:launch)
+        allow(Lich::Common::Authentication::GUI).to receive(:authenticate_and_launch)
+        allow(Lich).to receive(:msgbox)
+      end
+
+      it 'shows the retirement reason for a GSX entry in the tooltip and on click' do
+        login_info[:game_code] = 'GSX'
+        message = 'GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. ' \
+                  'Remove Tsetem from your saved entries.'
+
+        described_class.setup_play_button_handler(button, login_info, proc {})
+        expect(button.tooltip_text).to eq(message)
+        expect(button.handler.call(button, event)).to be(true)
+
+        expect(Lich).to have_received(:msgbox).once
+        expect(Lich).to have_received(:msgbox).with(message: message, icon: :error)
+        expect(button.tooltip_text).to eq(message)
+        expect(Lich::Common::SagaManagedLauncher).not_to have_received(:launch)
+        expect(Lich::Common::Authentication::GUI).not_to have_received(:authenticate_and_launch)
+      end
+
+      it 'keeps the client setup guidance for a live entry in the tooltip and on click' do
+        described_class.setup_play_button_handler(button, login_info, proc {})
+        expect(button.tooltip_text).to eq('Wrayth is not available on this computer')
+        expect(button.handler.call(button, event)).to be(true)
+
+        expect(Lich).to have_received(:msgbox).once
+        expect(Lich).to have_received(:msgbox).with(
+          message: 'Wrayth is no longer available. Change the Frontend dropdown in Account Management > Accounts, or configure the client in the Frontends tab.',
+          icon: :error
+        )
+        expect(Lich::Common::Authentication::GUI).not_to have_received(:authenticate_and_launch)
+      end
+    end
+
     it 'rejects an explicit Saga Custom Launch before authentication' do
       login_info[:frontend] = 'saga'
       login_info[:custom_launch] = '/Applications/Saga.app/Contents/MacOS/Saga'
