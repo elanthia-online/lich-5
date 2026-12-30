@@ -479,7 +479,10 @@ module Lich
         begin
           ArgNormalization.normalize!(ARGV)
         rescue ArgumentError => e
-          $stderr.puts "error: #{e.message}"
+          # STDERR, not $stderr: init.rb has pointed $stderr at the debug log.
+          STDERR.puts "error: #{e.message}"
+          Lich.log "error: #{e.message}"
+          STDERR.flush
           exit 1
         end
 
