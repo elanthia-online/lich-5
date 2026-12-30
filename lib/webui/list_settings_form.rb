@@ -54,6 +54,9 @@ module Lich
           definition = @lists.fetch(key)
           cells = definition.fetch(:rows).call
           rows = row_keys(cells).zip(cells).map { |row_key, row_cells| { key: row_key, cells: row_cells } }
+          # A script may replace its list and refresh without Add or Delete;
+          # a selected entry that left the list is no longer selected.
+          @selection.delete(key) unless rows.any? { |row| row[:key] == @selection[key] }
           @tables[key] = tree.table(key: key.to_s, columns: definition.fetch(:columns), rows: rows,
                                     selection: :single, selected: @selection[key] ? [@selection[key]] : [], **overrides,
                                     on: { selection_change: proc { |event| @selection[key] = event.payload[:rows].first } })

@@ -119,6 +119,29 @@ RSpec.describe Lich::WebUI::ListSettingsForm do
     expect(items).to eq(%w[duplicate duplicate])
   end
 
+  # A script that replaces its list and refreshes without Add or Delete (for
+  # example BlackArts' Reset, elanthia-online/scripts#2653) must still draw the
+  # new list when the selected entry is no longer in it (#2789 review).
+  it 'draws a replaced list that no longer has the selected entry, with nothing selected' do
+    form.show
+    select_row(table.props[:rows][2][:key])
+    items.replace(%w[acantha basal])
+    expect { Lich::WebUI.refresh(form.page) }.not_to raise_error
+    expect(table.props[:rows].map { |row| row[:cells]['text'] }).to eq(%w[acantha basal])
+    expect(table.props[:selected]).to eq([])
+    event('Delete')
+    expect(items).to eq(%w[acantha basal])
+  end
+
+  it 'keeps the selection when a refresh still has the selected entry' do
+    form.show
+    selected = table.props[:rows][0][:key]
+    select_row(selected)
+    items << 'appended'
+    Lich::WebUI.refresh(form.page)
+    expect(table.props[:selected]).to eq([selected])
+  end
+
   it 'still deletes and refreshes when the acting viewer has left before its callback runs' do
     form.show
     select_row(table.props[:rows][0][:key])
