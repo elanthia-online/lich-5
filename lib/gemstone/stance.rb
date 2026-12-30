@@ -20,11 +20,15 @@
 # the stance had not changed when the timeout ran out. An unrecognised stance
 # raises ArgumentError; that is a caller bug, not a game state.
 #
-# The wait ends on whichever comes first: a known reply line, or the stance bar
-# (pbarStance, read through Char.stance / Char.percent_stance) showing the
-# target. The server sends the bar update ahead of the reply text on the same
-# line, so weapons with their own stance messages (which no pattern can list)
-# still confirm at once instead of waiting out the timeout.
+# The wait ends when the stance bar (pbarStance, read through Char.stance /
+# Char.percent_stance) shows the target, or on a known refusal line. The
+# server sends the bar update ahead of the reply text, so weapons with their
+# own stance messages (which no pattern can list) still confirm at once
+# instead of waiting out the timeout. It sends the bar twice: the combat-dialog
+# copy on a line of its own, then the stance-dialog copy ahead of the text on
+# the next line. So the bar can end the wait before the reply text has been
+# read, and an acceptance line is only waited for when the bar cannot move
+# (forced while already in the stance).
 module Lich
   module Gemstone
     module Stance
@@ -172,7 +176,11 @@ module Lich
         # Forced while already there, the bar does not move: only the reply
         # text can end the wait, so the state check stays out of it.
         interrupt = reached.call ? nil : reached
-        result = dothistimeout(command, timeout, CONFIRM, interrupt: interrupt)
+        # When the bar can end the wait, only a refusal line may end it too.
+        # The bar can end one change before its reply text has been read, and
+        # that late text would otherwise confirm the next change, whichever
+        # stance it names.
+        result = dothistimeout(command, timeout, interrupt ? REFUSED : CONFIRM, interrupt: interrupt)
         return false if result&.match?(REFUSED)
         return true if result
 

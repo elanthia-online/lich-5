@@ -159,11 +159,14 @@ RSpec.describe Lich::Gemstone::Stance do
       expect(described_class.change('defensive', force: true)).to be true
     end
 
-    it 'waits out roundtime, sends, and confirms' do
+    it 'waits out roundtime, sends, and waits on the bar or a refusal' do
       expect(described_class).to receive(:waitrt?).ordered
       expect(described_class).to receive(:dothistimeout)
-        .with('stance guarded', 3, described_class::CONFIRM, interrupt: kind_of(Proc)).ordered
-        .and_return('You move into a guarded stance.')
+        .with('stance guarded', 3, described_class::REFUSED, interrupt: kind_of(Proc)).ordered do
+          Char.stance = 'guarded'
+          Char.percent_stance = 80
+          nil
+        end
       expect(described_class.change(:guarded)).to be true
     end
 
@@ -290,10 +293,14 @@ end
 
 # Stance.change against the dothistimeout that ships in lib/global_defs.rb,
 # with a stand-in game that answers each command the way the server does:
-# the stance bar update (pbarStance) first, then the reply text, on one line.
-# Lich parses a line's XML into XMLData before it hands the text to scripts
-# (games.rb), so the stand-in moves Char.stance / Char.percent_stance before
-# the text becomes readable. The reply lands on the first read after the send.
+# the stance bar update (pbarStance) first, then the reply text. The server
+# sends the bar twice: the combat-dialog copy on a line of its own, then the
+# stance-dialog copy ahead of the text on the next line. Lich parses a line's
+# XML into XMLData before it hands the text to scripts (games.rb), so the
+# stand-in moves Char.stance / Char.percent_stance before the text becomes
+# readable. The reply lands on the first read after the send, unless it is
+# marked split, in which case the text is still in flight when the bar ends
+# the wait and only arrives after the next command's buffer clear.
 #
 # Reply lines are verbatim: the shield-breaker messages and the cman stance
 # reply are the reporter's raw XML captures on issue #2778; the guarded line
@@ -318,6 +325,10 @@ RSpec.describe Lich::Gemstone::Stance, '.change against the real dothistimeout' 
 
     def put(command)
       @sent << command
+      # Text from the previous reply that was still on its way: it reaches
+      # the buffer after dothistimeout's clear, ahead of this command's reply.
+      @buffer << @late if @late
+      @late = nil
       @pending = @replies.fetch(command) { raise "unscripted command #{command.inspect}" }
     end
 
@@ -331,7 +342,13 @@ RSpec.describe Lich::Gemstone::Stance, '.change against the real dothistimeout' 
         @pending = nil
         Char.stance = reply[:stance] if reply.key?(:stance)
         Char.percent_stance = reply[:percent] if reply.key?(:percent)
-        @buffer << reply[:line] if reply[:line]
+        # split: the combat-dialog bar line arrives on its own and the text
+        # line has not been read yet when the bar ends the wait.
+        if reply[:split]
+          @late = reply[:line]
+        elsif reply[:line]
+          @buffer << reply[:line]
+        end
       end
       line = @buffer.shift
       @read_lines << line if line
@@ -476,6 +493,33 @@ RSpec.describe Lich::Gemstone::Stance, '.change against the real dothistimeout' 
       expect(result).to be false
       expect(elapsed).to be >= 0.3
       expect(described_class.at?('offensive')).to be true
+    end
+  end
+
+  context 'when the bar ends one change before its reply text has been read' do
+    let(:replies) do
+      {
+        'stance guarded'   => { stance: 'guarded', percent: 80, split: true,
+                                line: 'You are now in a guarded stance.' },
+        'stance defensive' => { line: 'You are unable to change your stance.' },
+      }
+    end
+
+    it 'does not let the late text confirm the next change' do
+      expect(described_class.change('guarded')).to be true
+      result, elapsed = timed { described_class.change('defensive') }
+      expect(result).to be false
+      expect(elapsed).to be < 0.5
+      expect(described_class.at?('guarded')).to be true
+      expect(game.read_lines).to eq(['You are now in a guarded stance.', 'You are unable to change your stance.'])
+    end
+
+    it 'without a refusal, waits for the bar and reports the real state' do
+      replies['stance defensive'] = { line: 'A clean miss.' }
+      expect(described_class.change('guarded')).to be true
+      result, elapsed = timed { described_class.change('defensive', timeout: 0.3) }
+      expect(result).to be false
+      expect(elapsed).to be >= 0.3
     end
   end
 
