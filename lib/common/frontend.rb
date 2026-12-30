@@ -9,6 +9,7 @@ require 'open3'
 require 'os'
 require 'monitor'
 require 'socket'
+require 'securerandom'
 require 'set' # rubocop:disable Lint/RedundantRequireStatement -- needed when this file is loaded directly on Ruby < 3.2
 require_relative '../util/deep_freeze'
 
@@ -73,6 +74,7 @@ module Lich
       @session_file = nil
       @session_file_mutex = Mutex.new
       @session_hostname = nil
+      @session_writer_token = nil
       @tmp_session_dir = File.join Dir.tmpdir, "simutronics", "sessions"
       @frontend_pid = nil
       @launched_pid = nil
@@ -776,7 +778,11 @@ module Lich
       #   read once per process, as UTF-8 with invalid bytes replaced by
       #   U+FFFD), which is where +pid+ means something: a temp directory can
       #   be shared with a container or another host whose pids are different.
-      #   Written together with +pid+.
+      #   Written together with +pid+; null when the OS would not say.
+      # * +writer_token+ -- a random value the writing process generates once
+      #   and keeps, so that it can recognise its own file at cleanup even
+      #   when +hostname+ is null or has changed. It means nothing to readers.
+      #   Missing in files from a Lich older than this field.
       # * +game_code+ -- the game instance, as a login code (GS3, GST, GSF, DR,
       #   DRX, DRT, DRF; see Account.login_game_code), or null while it is not
       #   known. Missing in files from a Lich older than this field.
@@ -789,8 +795,10 @@ module Lich
       # port accepts a connection. Lich removes files it can prove stale (see
       # {prune_stale_session_files}) each time it writes its own.
       #
-      # Files are written to a hidden temporary name in the same directory and
-      # renamed into place, so a reader never sees a half-written file.
+      # Files are UTF-8 JSON, written and read as bytes whatever the locale's
+      # encodings are. They are written to a hidden temporary name in the same
+      # directory and renamed into place, so a reader never sees a half-written
+      # file.
       # Removal by another process is best effort: Lich reads a file, decides
       # it may delete it, then deletes it, with no lock between processes, so
       # a second Lich rewriting the same name in that moment can lose its file.
@@ -816,7 +824,7 @@ module Lich
 
         path = File.join(@tmp_session_dir, "#{name.downcase.capitalize}#{SESSION_DESCRIPTOR_SUFFIX}")
         session_descriptor = { name: name, host: host, port: port, pid: Process.pid, hostname: session_hostname,
-                               game_code: session_game_code }.to_json
+                               writer_token: session_writer_token, game_code: session_game_code }.to_json
         @session_file_mutex.synchronize do
           FileUtils.mkdir_p @tmp_session_dir
           prune_stale_session_files
@@ -937,6 +945,15 @@ module Lich
       end
       private_class_method :session_hostname
 
+      # The random value that marks this process's descriptors as its own (the
+      # +writer_token+ field). Generated once per process.
+      #
+      # @return [String] 32 hex characters
+      def self.session_writer_token
+        @session_writer_token ||= SecureRandom.hex(16).freeze
+      end
+      private_class_method :session_writer_token
+
       # Whether +descriptor+ was written on this machine, so that its +pid+
       # can be checked here. False when either host name is unknown.
       #
@@ -962,10 +979,10 @@ module Lich
       def self.write_session_file(path, content)
         temporary = File.join(File.dirname(path), ".#{File.basename(path)}.#{Process.pid}.tmp")
         Thread.handle_interrupt(Object => :never) do
-          File.write(temporary, content)
+          File.binwrite(temporary, content)
           File.rename(temporary, path)
         rescue Errno::EACCES, Errno::EPERM, Errno::EEXIST
-          File.write(path, content)
+          File.binwrite(path, content)
         ensure
           FileUtils.rm_f(temporary)
         end
@@ -994,7 +1011,7 @@ module Lich
       def self.read_session_descriptor(path)
         return nil if File.size(path) > SESSION_DESCRIPTOR_MAX_BYTES
 
-        parsed = JSON.parse(File.read(path))
+        parsed = JSON.parse(File.binread(path).force_encoding(Encoding::UTF_8))
         parsed.is_a?(Hash) ? parsed : nil
       rescue SystemCallError, IOError, JSON::ParserError, EncodingError
         nil
@@ -1002,13 +1019,16 @@ module Lich
       private_class_method :read_session_descriptor
 
       # Deletes +path+ when it still holds a descriptor this process wrote:
-      # this pid, on this machine.
+      # this pid and this process's {session_writer_token}. The host name is
+      # not compared: it may be null on disk, and the token already tells this
+      # process's file apart from any other's.
       #
       # @param path [String]
       # @return [Boolean] true when the file was removed
       def self.remove_own_session_file(path)
         descriptor = read_session_descriptor(path)
-        return false unless descriptor && descriptor['pid'] == Process.pid && this_host?(descriptor)
+        return false unless descriptor && descriptor['pid'] == Process.pid &&
+                            descriptor['writer_token'] == session_writer_token
 
         File.delete(path)
         true

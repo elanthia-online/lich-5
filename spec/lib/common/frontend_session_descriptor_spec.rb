@@ -77,7 +77,8 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
       expect(frontend.session_file_location).to eq(path)
       expect(read_json(path)).to include('name' => 'sparrow', 'host' => '127.0.0.1', 'port' => 41_234, 'pid' => Process.pid)
       expect(read_json(path)).to include('hostname' => hostname)
-      expect(read_json(path).keys).to eq(%w[name host port pid hostname game_code])
+      expect(read_json(path)['writer_token']).to match(/\A\h{32}\z/)
+      expect(read_json(path).keys).to eq(%w[name host port pid hostname writer_token game_code])
     end
 
     it 'writes a null game_code when Account is not loaded' do
@@ -342,6 +343,14 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
       expect(read_json(path)['port']).to eq(2222)
     end
 
+    it 'leaves a file with this pid and host name that another process wrote (another writer_token)' do
+      path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+      File.write(path, JSON.generate(local(name: 'Sparrow', port: 2222, pid: Process.pid, writer_token: 'f' * 32)))
+
+      expect(frontend.cleanup_session_file).to be(false)
+      expect(read_json(path)['port']).to eq(2222)
+    end
+
     it 'leaves a file it cannot parse' do
       path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
       File.write(path, '')
@@ -399,6 +408,51 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
 
       expect(frontend.cleanup_session_file).to be(true)
       expect(File.exist?(path)).to be(false)
+    end
+
+    it 'still removes its own file when the first host name lookup failed' do
+      allow(Socket).to receive(:gethostname).and_invoke(->(*) { raise SocketError }, ->(*) { 'host'.b })
+      path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+      expect(read_json(path)['hostname']).to be_nil
+
+      expect(frontend.cleanup_session_file).to be(true)
+      expect(File.exist?(path)).to be(false)
+    end
+
+    it 'keeps a replacement another process wrote after its own failed lookup' do
+      allow(Socket).to receive(:gethostname).and_raise(SocketError)
+      path = frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+      File.write(path, JSON.generate(name: 'Sparrow', host: '127.0.0.1', port: 2222, pid: Process.ppid, hostname: nil,
+                                     writer_token: 'f' * 32))
+
+      expect(frontend.cleanup_session_file).to be(false)
+      expect(read_json(path)['port']).to eq(2222)
+    end
+
+    # The locale decides Ruby's default encodings; Lich sets neither. LANG=C
+    # gives US-ASCII, and -E or RUBYOPT can also set an internal encoding,
+    # which makes text-mode File.write transcode (and raise on U+FFFD).
+    %w[-EUS-ASCII -EWindows-1252 -EWindows-1252:Windows-1252].each do |flag|
+      it "writes, removes and sweeps non-ASCII host names under #{flag} (separate process)" do
+        stale = write_descriptor('Crow.session', name: 'Crow', host: '127.0.0.1', port: 3333, pid: dead_pid,
+                                                 hostname: ['42efbfbd524f2d5043'].pack('H*').force_encoding(Encoding::UTF_8))
+        child = <<~RUBY
+          module Lich; def self.log(*); end; end
+          require #{File.expand_path('../../../lib/common/front-end', __dir__).inspect}
+          raw = ['42dc524f2d5043'].pack('H*')
+          Socket.define_singleton_method(:gethostname) { raw.dup }
+          Lich::Common::Frontend.instance_variable_set(:@tmp_session_dir, #{dir.inspect})
+          path = Lich::Common::Frontend.create_session_file('Sparrow', '127.0.0.1', 1111)
+          written = !path.nil? && File.exist?(path)
+          removed = Lich::Common::Frontend.cleanup_session_file
+          puts JSON.generate(written: written, removed: removed, left: !path.nil? && File.exist?(path))
+        RUBY
+        out, err, status = Timeout.timeout(60) { capture_child(child, flag) }
+        expect(status.success?).to be(true), err
+
+        expect(JSON.parse(out.lines.last.to_s)).to eq('written' => true, 'removed' => true, 'left' => false)
+        expect(File.exist?(stale)).to be(false)
+      end
     end
 
     it 'asks again after a failed read' do
@@ -482,7 +536,7 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
   # Runs +source+ in a fresh Ruby with this bundle loaded.
   # @param source [String]
   # @return [Array(String, String, Process::Status)]
-  def capture_child(source)
-    Open3.capture3(RbConfig.ruby, '-rbundler/setup', '-e', source, chdir: repo_root)
+  def capture_child(source, *ruby_flags)
+    Open3.capture3(RbConfig.ruby, *ruby_flags, '-rbundler/setup', '-e', source, chdir: repo_root)
   end
 end
