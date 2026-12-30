@@ -19,9 +19,10 @@
 # - It classifies paths against a small ignore set:
 #     .github/workflows/**
 #     .github/actions/**
-#     .github/tests/test-bundle-default-scripts.sh  (these six run in the
+#     .github/tests/test-bundle-default-scripts.sh  (these seven run in the
 #     .github/tests/test-curate-theirs.sh            workflow_guard job, not
-#     .github/tests/test-guard-pre-branch-pr.sh      in RSpec)
+#     .github/tests/test-format-pr-body-stable.sh    in RSpec)
+#     .github/tests/test-guard-pre-branch-pr.sh
 #     .github/tests/test-next-beta-version.sh
 #     .github/tests/test-release-pr-guard.sh
 #     .github/tests/test-stable-release-detect.sh
@@ -54,7 +55,7 @@
 # - Docs/meta-only PRs finish fast with a clear "skipped" message.
 # - A PR that changes only RSpec files (spec/**) or only dependencies
 #   (Gemfile, Gemfile.lock) still runs the full RSpec job.
-# - A PR that changes only workflow tests in the ignore set (the six
+# - A PR that changes only workflow tests in the ignore set (the seven
 #   .github/tests scripts listed above) skips RSpec: workflow_guard runs
 #   those. Any other file under .github/tests, test-union-merge.sh for
 #   one, is not ignored and runs RSpec.
@@ -140,6 +141,7 @@ jobs:
           bash .github/tests/test-guard-pre-branch-pr.sh
           bash .github/tests/test-release-pr-guard.sh
           bash .github/tests/test-stable-release-detect.sh
+          bash .github/tests/test-format-pr-body-stable.sh
       # The bundling script loads Lich's own script-header parser, so its test
       # runs on the repository's Ruby rather than the runner's.
       - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
@@ -178,6 +180,7 @@ jobs:
               // Run by the workflow_guard job, not by RSpec.
               '.github/tests/test-bundle-default-scripts.sh',
               '.github/tests/test-curate-theirs.sh',
+              '.github/tests/test-format-pr-body-stable.sh',
               '.github/tests/test-guard-pre-branch-pr.sh',
               '.github/tests/test-next-beta-version.sh',
               '.github/tests/test-release-pr-guard.sh',

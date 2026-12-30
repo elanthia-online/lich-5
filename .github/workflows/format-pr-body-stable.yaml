@@ -1,14 +1,34 @@
 ## -----------------------------------------------------------------------------
 ## Format Release PR Body (Stable) -- Documentation
 ##
-## Why two triggers:
-## - pull_request path handles human edits/labels to the Release Please PR.
-## - workflow_run path handles when Release Please updates the PR using GITHUB_TOKEN,
-##   which does not emit pull_request events. Chaining off the upstream workflow
-##   restores deterministic formatting after RP updates.
-## - workflow_run formatting is state-driven: even if Prepare Stable Release
-##   reports failure after updating the RP branch/body, an open pending stable
-##   RP PR is still formatted.
+## One trigger, one writer per PR:
+## - Prepare Stable Release opens and updates the release PR with the
+##   eo-release-bot App token (#2113), and nothing else refreshes it (#2643).
+##   App-token writes emit pull_request events (opened, labeled, synchronize,
+##   edited), so this one trigger sees every Release Please update. That holds
+##   when Prepare fails after updating the PR too: the events come from the
+##   update itself. People's edits and labels emit the same events.
+## - A workflow_run trigger used to chain off Prepare Stable Release because
+##   built-in-token updates emit no `edited` event. With the App token it was a
+##   second writer in another concurrency group, racing this one (#2129).
+## - The concurrency group is this workflow's name plus the PR number, so runs
+##   for one PR are serialised and a newer event cancels an older run. The name
+##   keeps it apart from the prerelease formatter, which starts a run (its job
+##   skipped) for the same events on the same PR; with a shared group those
+##   skipped runs cancelled the stable run.
+## - The notes come from CHANGELOG.md at the release branch's head commit, not
+##   from the PR body, and the sentinel records that commit (see
+##   .github/actions/format-body). A run that lost a race to Release Please can
+##   only have written notes from an older commit, and the next run, which the
+##   push or edit triggers, sees the sentinel name a commit the branch has left
+##   and reformats.
+## - So a maintainer's edit to the formatted body sticks while it keeps the
+##   sentinel, until the release branch moves. Deleting the sentinel (or a
+##   branch move) rebuilds the body from CHANGELOG.md, so removed bullets come
+##   back; edit the notes through the PR titles or Release Please instead.
+## - GitHub starts no pull_request run while the PR has a merge conflict.
+##   Release Please rebuilds its branch on main at every update, so the release
+##   PR does not stay conflicted.
 ##
 ## Block scalars for `if:`:
 ## - Prefer the folded scalar (>) for multi-line expressions because GitHub's `if:`
@@ -24,21 +44,17 @@ on:
     types: [opened, labeled, synchronize, edited, reopened]
     branches:
       - "main"
-  workflow_run:
-    workflows: ["Prepare Stable Release"]
-    types: [completed]
 permissions:
   pull-requests: write
   contents: read
 
 concurrency:
-  group: format-body-${{ github.event.pull_request.number }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
   format:
     # Job: Format PR Body on Pull Request
-    # Scope: Runs only on pull_request events (never on workflow_run).
     # Guards:
     #   - Confines to the Release Please PR (RP bot author + 'autorelease: pending' label + base 'main').
     # Block scalar note:
@@ -46,8 +62,7 @@ jobs:
     name: Format PR Body on Pull Request
     # eo-release-bot[bot] is the GitHub App whose key is lich-5's APP_PRIVATE_KEY, which
     # opens stable release PRs (prepare-stable-release).
-    # Renaming that App changes this login; update it here and below.
-    # Keep the pull_request gate first so this job does not evaluate on workflow_run.
+    # Renaming that App changes this login; update it here.
     if: >
       github.event_name == 'pull_request' &&
       (github.event.pull_request.user.login == 'release-please[bot]' ||
@@ -64,50 +79,4 @@ jobs:
         uses: ./.github/actions/format-body
         with:
           mode: stable
-
-
-  format_from_prepare_stable_release:
-    # Job: Format PR Body on Workflow Complete
-    # Why: Release Please updates the PR using GITHUB_TOKEN, which does not emit
-    #      pull_request events. This job chains off the upstream workflow completion
-    #      as a reliable signal to re-format the open RP PR.
-    name: Format PR Body on Workflow Complete
-    # Gate to completed Prepare Stable Release runs only. Do not require success:
-    # Prepare can update the RP PR body and then fail later (for example, on a
-    # stale ref update), leaving the open PR in raw Release Please format.
-    if: >
-      github.event_name == 'workflow_run' &&
-      github.event.workflow_run.name == 'Prepare Stable Release'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout (read optional sections.md if present)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Find open Release Please PR (stable)
-      # Criteria:
-      #   - Base branch is main
-      #   - Label 'autorelease: pending'
-      #   - Author is RP bot (release-please[bot] or github-actions[bot])
-      # Adjust here if your labeling/authoring conventions change.
-        id: find
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          script: |
-            const { owner, repo } = context.repo;
-            const all = await github.paginate(github.rest.pulls.list, {
-              owner, repo, state: 'open', base: 'main', sort: 'updated', direction: 'desc', per_page: 50
-            });
-            const match = all.find(pr =>
-              pr.user && (pr.user.login === 'release-please[bot]' || pr.user.login === 'github-actions[bot]' ||
-                pr.user.login === 'eo-release-bot[bot]') &&
-              pr.labels && pr.labels.some(l => l.name === 'autorelease: pending')
-            );
-            if (!match) { core.notice('No open Release Please PR (stable) found. Skipping.'); return; }
-            core.setOutput('number', String(match.number));
-
-      - name: Format body (stable via workflow_run)
-        if: ${{ steps.find.outputs.number }}
-        uses: ./.github/actions/format-body
-        with:
-          mode: stable
-          pr_number: ${{ steps.find.outputs.number }}
+          notes_source: changelog
