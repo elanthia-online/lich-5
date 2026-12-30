@@ -1417,10 +1417,11 @@ module Lich
       # script is resumed only while it is still in the pause made there
       # (Script#release_pause). One that something else has unpaused since is
       # skipped; one that was unpaused and paused again (the user's +;unpause+
-      # then +;pause+, or another script's pause), or that exited and was
-      # started again under the same name, stays paused, with a note naming
-      # it. A script with the same name that {#smart_pause_all} did not pause
-      # is left alone.
+      # then +;pause+, or another script's pause) stays paused, with a note
+      # naming it. One that exited is skipped quietly, because Lich clears a
+      # script's pause as it exits. A script with the same name that
+      # {#smart_pause_all} did not pause, including one started again under
+      # an exited script's name, is left alone, paused or not, with no note.
       #
       # A plain array of names, including a copy of the returned list made
       # with +map+ or +select+, carries no pauses. It is matched by name, best
@@ -1527,11 +1528,13 @@ module Lich
       # has already dropped from Script.running.
       #
       # It must run on the thread that holds the lock. A +before_dying+ block
-      # runs on Lich's cleanup thread after the killed thread has died, and
-      # Ruby frees a mutex when its owner dies, so it gets false here. Undoing
-      # the pauses by hand from there can resume a script while another
-      # caller holds the lock; {#with_scripts_paused} releases on the pausing
-      # thread instead.
+      # runs on Lich's cleanup thread, which does not hold it, so it gets
+      # false here. Lich does not wait for the killed thread to die before
+      # running +before_dying+, so the lock may still be held by that thread
+      # or already freed (Ruby frees a mutex when its owner dies) and taken
+      # by another caller. Undoing the pauses by hand from there can resume a
+      # script while another caller holds the lock; {#with_scripts_paused}
+      # releases on the pausing thread instead.
       #
       # @param paused_scripts [Array<Script>] the list {#safe_pause_list}
       #   returned
@@ -1658,10 +1661,14 @@ module Lich
       # which runs their +ensure+ blocks on the dying thread. That thread
       # still holds +$safe_pause_lock+ there, so {#safe_unpause_list} works
       # and undoes only the pauses made here. +before_dying+ cannot do this:
-      # it runs on Lich's cleanup thread once the killed thread has died, and
-      # Ruby frees the lock as that thread dies. Another caller can take the
-      # lock in between, and undoing the pauses from +before_dying+ would then
-      # resume scripts in the middle of that caller's operation.
+      # it runs on Lich's cleanup thread, which never holds the lock, so
+      # {#safe_unpause_list} returns false there. Lich asks the worker threads
+      # to die and runs +before_dying+ without waiting for them, so it can run
+      # while the killed thread still holds the lock or after that thread has
+      # died and Ruby has freed it. In the second case another caller can
+      # already hold the lock, and undoing the pauses by hand from
+      # +before_dying+ would resume scripts in the middle of that caller's
+      # operation.
       #
       # Interrupts (Thread#kill, Thread#raise) are held off while the scripts
       # are paused and while they are resumed, and allowed only while the
@@ -1679,7 +1686,10 @@ module Lich
       #   which Lich may already have dropped from Script.running. Script.current
       #   is nil there, so helpers that read the game through it (+get?+, and
       #   so DRC.bput) do not work. Clean-up that sends game commands belongs
-      #   in +before_dying+, which runs as the script.
+      #   in +before_dying+, which runs as the script. Its order relative to
+      #   this +ensure+ is not fixed: the other scripts may be resumed before
+      #   or after it runs, so a step that must finish before they resume
+      #   (putting an item back, say) needs its own coordination.
       #
       # @yieldparam paused [Array<Script>] the scripts paused for the block: a
       #   copy of the list {#safe_pause_list} returns. The scripts are resumed
