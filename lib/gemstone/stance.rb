@@ -17,8 +17,14 @@
 #
 # change returns true when the character is in the requested stance (or already
 # was), false when the game refused (cast roundtime, unable to change, dead) or
-# no confirmation arrived within the timeout. An unrecognised stance raises
-# ArgumentError; that is a caller bug, not a game state.
+# the stance had not changed when the timeout ran out. An unrecognised stance
+# raises ArgumentError; that is a caller bug, not a game state.
+#
+# The wait ends on whichever comes first: a known reply line, or the stance bar
+# (pbarStance, read through Char.stance / Char.percent_stance) showing the
+# target. The server sends the bar update ahead of the reply text on the same
+# line, so weapons with their own stance messages (which no pattern can list)
+# still confirm at once instead of waiting out the timeout.
 module Lich
   module Gemstone
     module Stance
@@ -36,16 +42,22 @@ module Lich
         'defensive' => (81..100),
       }.freeze
 
-      # The lines that mean the stance change took effect.
+      # The lines that mean the stance change took effect. The last one is the
+      # reply to cman stance N (Stance Perfection); the game sends it again,
+      # with no stance bar update, when the character is already at N.
       ACCEPTED = [
         /^You (?:are now in|move into) an? \w+ stance/,
         /^You fall back into an? \w+ stance/,
+        /^You are now using \d+% of your combat skill to defend yourself\./,
       ].freeze
 
-      # The lines that mean the game declined to change stance.
+      # The lines that mean the game declined to change stance. The rage line
+      # (Frenzy / berserk) ends in the same "You are unable to change your
+      # stance." sentence, but not at the start of the line.
       DECLINED = [
         /^You are unable to change your stance\./,
         /^Cast Roundtime in effect/,
+        /^Your rage causes you to use all of your skill in an all out attack!/,
       ].freeze
 
       # Every line the game can answer a stance change with. Shared with
@@ -128,22 +140,27 @@ module Lich
 
       # Change stance and, by default, wait for the game to confirm.
       #
+      # A percent target is only exact when Stance Perfection is known and
+      # cman stance N is sent. Without it the command is a plain STANCE, which
+      # lands on the band's own value (change(70) sends stance guarded and
+      # ends at 80), so both the already-there check and the confirmation
+      # check compare the band name instead.
+      #
       # @param target [String, Symbol, Integer] see normalize
-      # @param wait [Boolean] wait for CONFIRM (true) or fire through fput (false)
+      # @param wait [Boolean] wait for confirmation (true) or fire through fput (false)
       # @param force [Boolean] send even when already in the target stance
       # @param timeout [Numeric] seconds to wait for confirmation
       # @return [Boolean] true when in the requested stance, false when the game
-      #   refused, no confirmation arrived, or the character is dead
+      #   refused, the stance had not changed by the timeout, or the character
+      #   is dead
       def self.change(target, wait: true, force: false, timeout: DEFAULT_TIMEOUT)
         name, percent = normalize(target)
         return false if Status.dead?
-        return true if !force && at_normalized?(name, percent)
 
-        command = if percent && perfection?
-                    "cman stance #{percent}"
-                  else
-                    "stance #{name}"
-                  end
+        exact = percent if percent && perfection?
+        return true if !force && at_normalized?(name, exact)
+
+        command = exact ? "cman stance #{exact}" : "stance #{name}"
 
         unless wait
           fput command
@@ -151,10 +168,17 @@ module Lich
         end
 
         waitrt?
-        result = dothistimeout(command, timeout, CONFIRM)
-        return false if result.nil?
-        return false if result =~ REFUSED
-        true
+        reached = -> { at_normalized?(name, exact) }
+        # Forced while already there, the bar does not move: only the reply
+        # text can end the wait, so the state check stays out of it.
+        interrupt = reached.call ? nil : reached
+        result = dothistimeout(command, timeout, CONFIRM, interrupt: interrupt)
+        return false if result&.match?(REFUSED)
+        return true if result
+
+        # The wait ended without a known line: either the stance bar reached
+        # the target (a weapon's own stance message), or the timeout ran out.
+        reached.call
       end
 
       # @param percent [Integer]
