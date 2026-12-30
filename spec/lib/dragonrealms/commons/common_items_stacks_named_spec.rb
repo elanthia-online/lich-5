@@ -25,6 +25,7 @@ RSpec.describe Lich::DragonRealms::DRCI do
     end
     inventory.reset!
     described_class.clear_thrown_away
+    described_class::CraftingContainerSetting.reset!
   end
 
   # One feed item.
@@ -332,6 +333,101 @@ RSpec.describe Lich::DragonRealms::DRCI do
       inventory.reset!
       within = snapshot_of(*chain.call(depth), feed_item('999999', "in,#{900_000 + depth}", 'an,infuser,stone'))
       expect(reachable?(within, '999999')).to be(true)
+    end
+  end
+
+  describe 'the crafting bag (crafting_container) with a trash can noun' do
+    let(:pouch_in) { ->(parent) { feed_item('31', "in,#{parent}", 'a,leather,pouch', "in_max='10'") } }
+    let(:flowers_in) { ->(parent) { feed_item('32', "in,#{parent}", 'some,dried red,flowers', "long='some dried red flowers'") } }
+    let(:basket) { feed_item('20', 'worn,player', 'a,wicker,basket', "in_max='50'") }
+    let(:bucket) { feed_item('21', 'worn,player', 'a,portable silversteel,bucket', "in_max='50'") }
+
+    # The crafting_container setting, and the worn items worn_ref sees.
+    #
+    # @param name [String, nil]
+    # @param worn [Array<Array(String, String, String)>] id, noun, name
+    def crafting_container(name, *worn)
+      allow(described_class::CraftingContainerSetting).to receive(:get_settings).and_return(OpenStruct.new(crafting_container: name))
+      worn.each { |id, noun, obj_name| Lich::Common::GameObj.new_inv(id, noun, obj_name) }
+    end
+
+    it 'finds a stack in a pouch in the worn crafting basket' do
+      crafting_container('wicker basket', %w[20 basket wicker\ basket])
+      snapshot = snapshot_of(basket, pouch_in.call('20'), flowers_in.call('31'))
+      expect(described_class.stacks_named('dried red flowers', snapshot: snapshot).map(&:id)).to eq(['32'])
+      expect(described_class.carried_named('red flowers', snapshot: snapshot).map(&:id)).to eq(['32'])
+    end
+
+    it 'finds a stack directly in the worn crafting basket' do
+      crafting_container('wicker basket', %w[20 basket wicker\ basket])
+      snapshot = snapshot_of(basket, flowers_in.call('20'))
+      expect(described_class.stacks_named('dried red flowers', snapshot: snapshot).map(&:id)).to eq(['32'])
+    end
+
+    it 'still leaves out the same pouch in a real trash bucket' do
+      crafting_container('wicker basket', %w[20 basket wicker\ basket], %w[21 bucket portable\ silversteel\ bucket])
+      snapshot = snapshot_of(basket, bucket, pouch_in.call('21'), flowers_in.call('31'))
+      expect(described_class.stacks_named('dried red flowers', snapshot: snapshot)).to eq([])
+    end
+
+    it 'leaves out the pouch in a basket that is not the crafting bag' do
+      crafting_container('duffel bag', %w[20 basket wicker\ basket], %w[77343474 bag heavy\ silk\ duffel\ bag])
+      snapshot = snapshot_of(basket, pouch_in.call('20'), flowers_in.call('31'))
+      expect(described_class.stacks_named('dried red flowers', snapshot: snapshot)).to eq([])
+    end
+
+    it 'spares no basket when crafting_container names two worn ones' do
+      crafting_container('wicker basket', %w[20 basket wicker\ basket], %w[22 basket wicker\ basket])
+      second = feed_item('22', 'worn,player', 'a,wicker,basket', "in_max='50'")
+      snapshot = snapshot_of(basket, second, pouch_in.call('20'), flowers_in.call('31'))
+      expect(described_class.crafting_bag_id).to be_nil
+      expect(described_class.stacks_named('dried red flowers', snapshot: snapshot)).to eq([])
+    end
+
+    it 'still leaves out a stack in a closed crafting basket, or one with an in_selector' do
+      crafting_container('wicker basket', %w[20 basket wicker\ basket])
+      closed = feed_item('20', 'worn,player', 'a,wicker,basket', "in_max='50' flags='closed'")
+      expect(described_class.stacks_named('dried red flowers', snapshot: snapshot_of(closed, pouch_in.call('20'), flowers_in.call('31')))).to eq([])
+      inventory.reset!
+      portal = feed_item('20', 'worn,player', 'a,wicker,basket', "in_max='50' in_selector='my portal in #20'")
+      expect(described_class.stacks_named('dried red flowers', snapshot: snapshot_of(portal, pouch_in.call('20'), flowers_in.call('31')))).to eq([])
+    end
+
+    it 'still leaves out a stack thrown away into the crafting basket' do
+      crafting_container('wicker basket', %w[20 basket wicker\ basket])
+      snapshot = snapshot_of(basket, flowers_in.call('20'))
+      described_class.note_thrown_away('32')
+      expect(described_class.stacks_named('dried red flowers', snapshot: snapshot)).to eq([])
+    end
+
+    it 'reads the setting once, not once per item or per listing' do
+      crafting_container('wicker basket', %w[20 basket wicker\ basket])
+      snapshot = snapshot_of(basket, pouch_in.call('20'), flowers_in.call('31'), shop_flowers, duffel)
+      described_class.stacks_named('dried red flowers', snapshot: snapshot)
+      described_class.carried_named('red flowers', snapshot: snapshot)
+      expect(described_class::CraftingContainerSetting).to have_received(:get_settings).once
+    end
+
+    it 'reads the setting again once the profiles change (a new settings generation)' do
+      saved = $setupfiles
+      setup = Struct.new(:profiles_generation).new(1)
+      $setupfiles = setup
+      crafting_container('wicker basket', %w[20 basket wicker\ basket])
+      snapshot_of(basket)
+      2.times { described_class.crafting_bag_id }
+      setup.profiles_generation = 2
+      described_class.crafting_bag_id
+      expect(described_class::CraftingContainerSetting).to have_received(:get_settings).twice
+    ensure
+      $setupfiles = saved
+    end
+
+    it 'gives no crafting bag id when settings raise or leave crafting_container unset' do
+      [proc { raise StandardError, 'no profile' }, proc { OpenStruct.new }, proc {}].each do |settings|
+        described_class::CraftingContainerSetting.reset!
+        allow(described_class::CraftingContainerSetting).to receive(:get_settings) { settings.call }
+        expect(described_class.crafting_bag_id).to be_nil
+      end
     end
   end
 

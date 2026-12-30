@@ -1010,17 +1010,80 @@ module Lich
       # closed container or a trash can is out of reach the same way its
       # own contents would be.
       #
+      # The crafting bag ({crafting_bag_id}) is never taken for a trash can,
+      # whatever its noun: a "basket" can be a crafting bag, and herbs in it,
+      # or in a pouch in it, are reached by id.
+      #
       # @param item [Lich::Common::Inventory::Item]
+      # @param crafting_bag [String, nil] the crafting bag's id, without "#";
+      #   {crafting_bag_id} unless given ({stacks_named} and {carried_named}
+      #   read it once per listing)
       # @return [Boolean]
       # @example An infuser stone in a wallet inside an eddy
       #   DRCI.reachable_feed_item?(snapshot['40236440']) #=> false
       # @example Thread in sewing needles inside a worn carryall
       #   DRCI.reachable_feed_item?(snapshot['40235914']) #=> true
-      def reachable_feed_item?(item)
+      def reachable_feed_item?(item, crafting_bag: crafting_bag_id)
         bag = item.parent_item
         return false unless item.relation == 'in' && !bag.nil?
 
-        reachable_feed_bags?(bag) && !thrown_away?(item.id)
+        reachable_feed_bags?(bag, crafting_bag) && !thrown_away?(item.id)
+      end
+
+      # The player's +crafting_container+ setting, memoized
+      # ({Lich::Common::UserDefs}) so a caller that asks
+      # {reachable_feed_item?} once per item of a listing doesn't re-read
+      # every profile each time. Rebuilt after the player edits their
+      # settings, the next time any script reads them, as
+      # {Lich::DragonRealms::CustomSubstitutions} is; {reset!} (called at
+      # login) also rebuilds it. Only the setup profile is read, as for
+      # {prefer_room_trash?}.
+      #
+      # @api private
+      module CraftingContainerSetting
+        extend Lich::Common::UserDefs
+
+        class << self
+          # @return [Object, nil] the setting as written; nil when unset or
+          #   when settings are unavailable (no dr-scripts, early boot, or a
+          #   raising accessor)
+          def value
+            memoize(:crafting_container) { read }
+          end
+
+          private
+
+          # @return [Integer, nil] see {Lich::Common::UserDefs#memo_stamp}
+          def memo_stamp
+            settings_generation
+          end
+
+          # @return [Object, nil]
+          def read
+            return nil unless defined?(get_settings)
+
+            settings = get_settings
+            settings.nil? ? nil : settings[:crafting_container]
+          rescue StandardError
+            nil
+          end
+        end
+      end
+
+      # The id of the crafting bag, the +crafting_container+ setting
+      # ({CraftingContainerSetting}), when it names one worn item
+      # ({worn_ref}), as {DRCC.crafting_trash_ref} tells it apart from a
+      # worn trash can.
+      #
+      # @return [String, nil] the id, without "#"; nil when the setting is
+      #   unset, names no single worn item, or settings are unavailable
+      # @example crafting_container: wicker basket, one worn wicker basket 4242
+      #   DRCI.crafting_bag_id #=> "4242"
+      def crafting_bag_id
+        bag = CraftingContainerSetting.value
+        return nil if bag.nil? || bag.to_s.strip.empty?
+
+        worn_ref(bag).to_s[ITEM_ID_REF_PATTERN, 1]
       end
 
       # Whether +bag+ and every container around it, up to the outermost one
@@ -1029,22 +1092,26 @@ module Lich
       # through its portal), and none has a trash can's noun ({trash_storage},
       # the player's +custom_trash_storage+ included: a worn bucket lists
       # what was dropped in until it is flushed, and a pouch dropped in went
-      # with whatever it holds).
+      # with whatever it holds). The crafting bag is not a trash can, whatever
+      # its noun.
       #
       # A chain the feed doesn't finish counts as out of reach: a container
       # "in" or "on" another the listing doesn't hold (its parent is unknown,
       # so whether that is open is too), or a chain deeper than
       # {Lich::Common::Inventory::MAX_TREE_DEPTH}, which a +loc+ cycle always
-      # is (the walk is bounded, so a cycle ends it too). The callers then
-      # fall back to a TAP or a search by name rather than a get that fails.
+      # is (the walk is bounded, so a cycle ends it too). An incomplete chain
+      # excludes the item from the results. The caller decides whether to try
+      # a TAP or a search by name.
       #
       # @param bag [Lich::Common::Inventory::Item] the item's own container
+      # @param crafting_bag [String, nil] the crafting bag's id, without "#"
       # @return [Boolean]
       # @api private
-      def reachable_feed_bags?(bag)
+      def reachable_feed_bags?(bag, crafting_bag)
         trash = trash_storage
         Lich::Common::Inventory::MAX_TREE_DEPTH.times do
-          return false if bag.closed? || !bag.in_selector.nil? || trash.include?(bag.noun.to_s.downcase)
+          return false if bag.closed? || !bag.in_selector.nil?
+          return false if bag.id.to_s != crafting_bag.to_s && trash.include?(bag.noun.to_s.downcase)
 
           outer = bag.parent_item
           return !%w[in on].include?(bag.relation) if outer.nil?
@@ -1075,7 +1142,8 @@ module Lich
         return nil unless snapshot
 
         wanted = full_name.to_s.sub(FEED_NAME_ARTICLE, '').strip.downcase
-        snapshot.all.select { |item| reachable_feed_item?(item) && feed_full_name(item) == wanted }
+        crafting_bag = crafting_bag_id
+        snapshot.all.select { |item| reachable_feed_item?(item, crafting_bag: crafting_bag) && feed_full_name(item) == wanted }
       end
 
       # The items carried that a name means, in hand or in a container a get
@@ -1103,9 +1171,10 @@ module Lich
         return [] if words.empty?
 
         noun = words.last.delete_suffix('s')
+        crafting_bag = crafting_bag_id
         snapshot.all.select do |item|
           item.noun.to_s.downcase.delete_suffix('s') == noun && (words[0..-2] - feed_full_name(item).split).empty? &&
-            (item.held? || reachable_feed_item?(item))
+            (item.held? || reachable_feed_item?(item, crafting_bag: crafting_bag))
         end
       end
 

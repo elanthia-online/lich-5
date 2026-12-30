@@ -197,6 +197,8 @@ module Lich
         Lich::DragonRealms::CustomSubstitutions.reset! if defined?(Lich::DragonRealms::CustomSubstitutions)
         # Likewise the wear/remove replies built from the gear: section.
         Lich::DragonRealms::GearMessages.reset! if defined?(Lich::DragonRealms::GearMessages)
+        # And the crafting_container setting DRCI.reachable_feed_item? reads.
+        Lich::DragonRealms::DRCI::CraftingContainerSetting.reset! if defined?(Lich::DragonRealms::DRCI::CraftingContainerSetting)
       rescue StandardError => e
         safe_message('error', "DRInfomon: post_startup_checks failed: #{e.message}")
         safe_log("DRInfomon: post_startup_checks error: #{e.inspect}\n\t#{e.backtrace&.first(5)&.join("\n\t")}")
