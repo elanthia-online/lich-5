@@ -244,6 +244,47 @@ RSpec.describe 'DRC.with_scripts_paused when the coordinator is killed' do
       expect { drc.with_scripts_paused }.to raise_error(ArgumentError, /needs a block/)
       expect($safe_pause_lock).not_to be_locked
     end
+
+    # The block gets a copy: the ensure releases from its own list, so a block
+    # that consumes or rewrites the one it was given cannot strand a pause.
+    it 'resumes every script and keeps a user re-pause when the block shifts its list and returns' do
+      taken = idle_script
+      repaused = idle_script
+      outcome = Queue.new
+      coordinator, = start_coordinator do
+        outcome << drc.with_scripts_paused do |list|
+          list.shift
+          repaused.unpause # ;u
+          repaused.pause   # ;p
+        end
+      end
+
+      expect(take(outcome)).to be(true)
+      expect(repaused).to be_paused
+      expect_released(taken)
+      expect(drc_messages).to include(
+        "DRC: Unpausing #{[taken.name]}, #{coordinator.name} has finished.",
+        "DRC: Leaving #{[repaused.name]} paused; their pause is not the one #{coordinator.name} made."
+      )
+    end
+
+    it 'resumes every script and restores the caller when the block rewrites its list in place' do
+      first = idle_script
+      second = idle_script
+      outcome = Queue.new
+      coordinator, = start_coordinator do
+        outcome << drc.with_scripts_paused { |list| list.map!(&:name) }
+      end
+
+      expect(take(outcome)).to be(true)
+      expect_released(first, second)
+      expect(coordinator.ignore_pause).to be(false)
+      seen = Queue.new
+      start_coordinator { seen << drc.with_scripts_paused { seen << [first.paused?, second.paused?] } }
+      expect(take(seen)).to eq([true, true])
+      expect(take(seen)).to be(true)
+      expect_released(first, second)
+    end
   end
 
   describe 'killed after safe_pause_list returned (inside the block)' do
@@ -264,6 +305,30 @@ RSpec.describe 'DRC.with_scripts_paused when the coordinator is killed' do
       wait_for_death(coordinator, worker)
 
       expect_released(first, second)
+    end
+
+    it 'resumes every script it paused when the block took one off its list first' do
+      taken = idle_script
+      left = idle_script
+      in_block = Queue.new
+      block_hold = gate
+      coordinator, worker = start_coordinator do
+        drc.with_scripts_paused do |list|
+          in_block << list.shift
+          block_hold.pop
+        end
+      end
+      expect(take(in_block)).to equal(taken)
+
+      coordinator.kill
+      wait_for_death(coordinator, worker)
+
+      expect_released(taken, left)
+      seen = Queue.new
+      start_coordinator { seen << drc.with_scripts_paused { seen << [taken.paused?, left.paused?] } }
+      expect(take(seen)).to eq([true, true])
+      expect(take(seen)).to be(true)
+      expect_released(taken, left)
     end
 
     it "keeps a pause the user made again during the block, and resumes the rest (#2785's closing case)" do

@@ -1681,8 +1681,10 @@ module Lich
       #   so DRC.bput) do not work. Clean-up that sends game commands belongs
       #   in +before_dying+, which runs as the script.
       #
-      # @yieldparam paused [Array<Script>] the scripts paused for the block,
-      #   the same list {#safe_pause_list} returns
+      # @yieldparam paused [Array<Script>] the scripts paused for the block: a
+      #   copy of the list {#safe_pause_list} returns. The scripts are resumed
+      #   from the original, so the block may +shift+, +map!+ or otherwise
+      #   change its copy.
       # @return [Boolean] true once the block has run and the scripts are
       #   resumed (an exception from the block is re-raised after they are);
       #   false, without running the block, when another caller holds the lock
@@ -1703,7 +1705,9 @@ module Lich
           return false unless paused
 
           begin
-            Thread.handle_interrupt(Object => :immediate) { yield paused }
+            # A copy, so the block may consume or rewrite its list without
+            # changing what the ensure releases.
+            Thread.handle_interrupt(Object => :immediate) { yield paused.dup }
           ensure
             safe_unpause_list(paused)
           end
