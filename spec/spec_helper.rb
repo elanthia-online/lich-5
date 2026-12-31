@@ -289,6 +289,8 @@ RSpec.configure do |config|
       Lich::DragonRealms::DRParser.class_variable_set(:@@parsing_exp_mods_output, false)
       Lich::DragonRealms::DRParser.class_variable_set(:@@parsing_inventory_get, false)
     end
+    # DRSymbiosis is production module state (prepared symbiosis, forget-prompt time)
+    Lich::DragonRealms::DRSymbiosis.reset! if defined?(Lich::DragonRealms::DRSymbiosis)
   end
 
   # Random ordering now enabled - the before hook resets shared state

@@ -14,6 +14,7 @@ module Lich
       require_relative 'drinfomon/drstats'
       require_relative 'drinfomon/drroom'
       require_relative 'drinfomon/drspells'
+      require_relative 'drinfomon/drsymbiosis'
       require_relative 'drinfomon/events'
       require_relative 'drinfomon/drexpmonitor'
       require_relative 'drinfomon/startup'

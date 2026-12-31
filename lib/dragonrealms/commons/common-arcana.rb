@@ -147,6 +147,20 @@ module Lich
       # white Lunar mana available for the Illusion book."
       PERC_MANA_BOOK_PATTERN = %r{\A\s*You reach out with your .+? and (?:see|hear) (?<adj>\w+) (?:\((?<level>\d+)/(?<max>\d+)\) )?streams of .* mana available for the (?<book>.+?) book}
       SYMBIOSIS_PATTERN = /combine the weaves of the (?<type>\w+) symbiosis/
+      # Every reply to +release symbiosis+, so {#release_symbiosis} never waits
+      # out a timeout: the prepared symbiosis is released ("You release the
+      # Resolve symbiosis."); none was prepared and no research is memorized
+      # ("But you haven't prepared a symbiosis!"); none was prepared and the
+      # game asks to forget the research ("Are you sure you'd like to remove
+      # the Resolve symbiosis from your memory?  Repeat this command in 30
+      # seconds to confirm."); or the research was wiped ("You intentionally
+      # wipe the Resolve symbiosis from your memory.").
+      RELEASE_SYMBIOSIS_REPLIES = [
+        /^You release the .+? symbiosis/,
+        /^But you haven't prepared a symbiosis/,
+        /^Are you sure you'd like to remove the .+? symbiosis from your memory/,
+        /^You intentionally wipe the .+? symbiosis from your memory/
+      ].freeze
       DISCERN_SORCERY_PATTERN = /requires at minimum (?<min>\d+) mana streams/
       DISCERN_FULL_PATTERN = /minimum (?<min>\d+) mana streams and you think you can reinforce it with (?<more>\d+) more/i
 
@@ -434,7 +448,8 @@ module Lich
       #
       # @param abbrev [String, nil] the spell's prep abbreviation; returns false if nil
       # @param mana [Integer] mana to prepare with
-      # @param symbiosis [Boolean] prepare a symbiosis first, releasing it on failure
+      # @param symbiosis [Boolean] prepare a symbiosis first; a prep failure
+      #   releases it through {#release_symbiosis} (only while still prepared)
       # @param command [String] the prep command ('prepare', 'prep', 'incant', ...)
       # @param tattoo_tm [Boolean] target after preparing (tattoo TM)
       # @param runestone_name [String, nil] a runestone to invoke instead of a normal prep
@@ -495,7 +510,7 @@ module Lich
           pause 1
           return prepare?(abbrev, mana, symbiosis, command, tattoo_tm, runestone_name, runestone_tm, custom_prep_message, custom_invoke_message: custom_invoke_message, custom_spell_prep: custom_spell_prep, retries: retries - 1)
         when 'Something in the area interferes with your spell preparations', 'You shouldn\'t disrupt the area right now', 'You have no idea how to cast that spell', 'You have yet to receive any training in the magical arts', 'Please don\'t do that here', 'You cannot use the tattoo while maintaining the effort to stay hidden'
-          DRC.bput('release symbiosis', 'You release the', 'But you haven\'t') if symbiosis
+          release_symbiosis if symbiosis
           return false
         when 'Well, that was fun'
           DRCI.dispose_trash(runestone_name)
@@ -643,7 +658,9 @@ module Lich
       # cyclic-too-recent / full-preparation retry cases.
       #
       # @param cast_command [String] the cast command ('cast', 'cast at ...', 'incant ...', 'barrage ...')
-      # @param symbiosis [Boolean] whether a symbiosis was prepared (released on failure)
+      # @param symbiosis [Boolean] whether a symbiosis was prepared; a failed
+      #   cast releases it through {#release_symbiosis}, which sends nothing
+      #   when it is no longer prepared (another script's cast can use it)
       # @param before [Array<Hash>] actions ({'message', 'matches'}) to bput before casting
       # @param after [Array<Hash>] actions to bput after casting
       # @param custom_cast_message [String, nil] a per-spell cast message to also accept (see {#with_custom_messages})
@@ -668,7 +685,7 @@ module Lich
       #   rests on the +spell-fail+ flag. That flag is read only after the cast
       #   bput, the roundtime wait and the +after+ actions, so
       #   the result is true unless a failure line arrived before then (in
-      #   which case mana, and any symbiosis, is released and the result is
+      #   which case mana, and any symbiosis still prepared, is released and the result is
       #   false); a failure line that arrives later is missed. This is
       #   deliberate. Mapping a timeout to false would make retry loops such as
       #   +until cast_spell?(...)+ prepare and cast again after a cast that went
@@ -724,7 +741,7 @@ module Lich
 
         if symbiosis && Flags['spell-fail']
           DRC.bput('release mana', 'You release all', "You aren't harnessing any mana")
-          DRC.bput('release symbiosis', 'You release', 'But you haven\'t prepared')
+          release_symbiosis
         elsif Flags['spell-fail']
           DRC.bput('release mana', 'You release all', "You aren't harnessing any mana")
         end
@@ -1541,9 +1558,46 @@ module Lich
         match ? match[:type] : nil
       end
 
-      # release symbiotic research
+      # Wipes the memorized symbiosis research on purpose: the first +release
+      # symbiosis+ draws the forget prompt, the second confirms it. Unlike
+      # {#release_symbiosis} this sends both commands whatever the state.
+      #
+      # @return [void]
       def release_magical_research
         2.times { DRC.bput("release symbiosis", "Are you sure", "You intentionally wipe", "But you haven't") }
+      end
+
+      # Releases a prepared symbiosis, and only that. Use it instead of a bare
+      # +release symbiosis+ to tidy up after a failed prep or cast.
+      #
+      # With no symbiosis prepared, +release symbiosis+ asks to forget the
+      # memorized research, and a second one within 30 seconds wipes it. So
+      # nothing is sent when {DRSymbiosis} knows no symbiosis is prepared
+      # (another script's cast may have used it, or it was released or faded),
+      # nor within {DRSymbiosis::WIPE_CONFIRM_WINDOW} seconds of a forget
+      # prompt from any sender, when the command would confirm the wipe. When
+      # the state is unknown (a new session) it is sent once; a forget prompt
+      # then is recognised, not waited out, and arms the guard.
+      #
+      # @return [Symbol] +:released+ (a prepared symbiosis was released),
+      #   +:not_prepared+ (nothing sent: none is prepared), +:wipe_armed+
+      #   (nothing sent: it would confirm a pending forget prompt), +:none+
+      #   (the game says none is prepared and no research is memorized),
+      #   +:confirm_prompt+ (none was prepared; the game asked to forget the
+      #   research, which stays as long as nothing confirms it), +:wiped+ (the
+      #   research was wiped: a forget prompt this session did not see was
+      #   pending) or +:no_reply+ (no listed reply before the bput timeout)
+      def release_symbiosis
+        return :wipe_armed if DRSymbiosis.wipe_armed?
+        return :not_prepared if DRSymbiosis.prepared == false
+
+        case DRC.bput('release symbiosis', *RELEASE_SYMBIOSIS_REPLIES)
+        when /^You release/ then :released
+        when /^But you haven't/ then :none
+        when /^Are you sure/ then :confirm_prompt
+        when /^You intentionally wipe/ then :wiped
+        else :no_reply
+        end
       end
 
       def normalize_cambrinth_items(settings)

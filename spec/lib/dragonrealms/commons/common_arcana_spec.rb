@@ -35,6 +35,7 @@ end
 
 # Load the module under test (common.rb provides DRC.capture_reply)
 require File.join(LIB_DIR, 'dragonrealms', 'commons', 'common.rb')
+require_relative '../../../../lib/dragonrealms/drinfomon/drsymbiosis'
 require_relative '../../../../lib/dragonrealms/commons/common-arcana'
 
 DRCA = Lich::DragonRealms::DRCA unless defined?(DRCA)
@@ -811,7 +812,7 @@ RSpec.describe Lich::DragonRealms::DRCA do
       allow(Flags).to receive(:[]).with('spell-fail').and_return(['Something is interfering'])
       allow(DRC).to receive(:bput).with('cast', anything).and_return('You gesture')
       allow(DRC).to receive(:bput).with('release mana', anything, anything)
-      allow(DRC).to receive(:bput).with('release symbiosis', anything, anything)
+      expect(DRC).to receive(:bput).with('release symbiosis', *DRCA::RELEASE_SYMBIOSIS_REPLIES).once
       DRCA.cast?('cast', true)
     end
   end
@@ -1591,6 +1592,162 @@ RSpec.describe Lich::DragonRealms::DRCA do
     it 'returns nil when no symbiosis active' do
       allow(DRC).to receive(:bput).and_return('Roundtime')
       expect(DRCA.perc_symbiotic_research).to be_nil
+    end
+  end
+
+  # ----------------------------------------------
+  # Symbiosis release. Game lines are verbatim from DragonRealms logs.
+  # ----------------------------------------------
+  describe 'symbiosis release' do
+    let(:sent) { [] }
+    let(:prompt_line) { "Are you sure you'd like to remove the Resolve symbiosis from your memory?  Repeat this command in 30 seconds to confirm." }
+    let(:release_replies) do
+      {
+        released: 'You release the Resolve symbiosis.',
+        none: "But you haven't prepared a symbiosis!",
+        confirm_prompt: prompt_line,
+        wiped: 'You intentionally wipe the Resolve symbiosis from your memory.'
+      }
+    end
+
+    # The game: each command's reply line runs through DRSymbiosis (as
+    # DRParser does), and bput returns the text its first matching pattern
+    # matched, as DRC.bput does.
+    def game(sent, replies)
+      allow(DRC).to receive(:bput) do |cmd, *patterns|
+        sent << cmd
+        line = replies.fetch(cmd, '')
+        line = line.call if line.respond_to?(:call)
+        Lich::DragonRealms::DRSymbiosis.observe(line) unless line.empty?
+        match = patterns.flatten.lazy.map { |pat| pat.is_a?(Regexp) ? line.match(pat) : (line.include?(pat) ? [pat] : nil) }.find(&:itself)
+        match ? match.to_a.first : ''
+      end
+    end
+
+    describe 'RELEASE_SYMBIOSIS_REPLIES' do
+      it 'matches every logged reply to release symbiosis' do
+        release_replies.each_value do |line|
+          expect(DRCA::RELEASE_SYMBIOSIS_REPLIES.any? { |pat| pat.match?(line) }).to be(true), line
+        end
+      end
+
+      it 'does not match a DRC echo of the forget prompt' do
+        echo = "DRC: > #{prompt_line}"
+        expect(DRCA::RELEASE_SYMBIOSIS_REPLIES.none? { |pat| pat.match?(echo) }).to be true
+      end
+    end
+
+    describe '.release_symbiosis' do
+      it 'sends nothing when no symbiosis is prepared' do
+        Lich::DragonRealms::DRSymbiosis.prepared = false
+        game(sent, {})
+        expect(DRCA.release_symbiosis).to eq(:not_prepared)
+        expect(sent).to be_empty
+      end
+
+      it 'sends nothing within the window after a forget prompt from any sender, even with a symbiosis prepared since' do
+        Lich::DragonRealms::DRSymbiosis.observe(prompt_line)
+        Lich::DragonRealms::DRSymbiosis.prepared = true
+        game(sent, {})
+        expect(DRCA.release_symbiosis).to eq(:wipe_armed)
+        expect(sent).to be_empty
+      end
+
+      it 'sends once after the window has passed' do
+        Lich::DragonRealms::DRSymbiosis.observe(prompt_line, Time.now - Lich::DragonRealms::DRSymbiosis::WIPE_CONFIRM_WINDOW - 1)
+        Lich::DragonRealms::DRSymbiosis.prepared = true
+        game(sent, 'release symbiosis' => release_replies[:released])
+        expect(DRCA.release_symbiosis).to eq(:released)
+        expect(sent).to eq(['release symbiosis'])
+      end
+
+      it 'releases a prepared symbiosis' do
+        Lich::DragonRealms::DRSymbiosis.prepared = true
+        game(sent, 'release symbiosis' => release_replies[:released])
+        expect(DRCA.release_symbiosis).to eq(:released)
+        expect(Lich::DragonRealms::DRSymbiosis.prepared).to be false
+      end
+
+      # Unknown state (a new session): one send, and every reply is
+      # recognised rather than waited out.
+      { released: :released, none: :none, confirm_prompt: :confirm_prompt, wiped: :wiped }.each do |reply, outcome|
+        it "sends once when the state is unknown and returns #{outcome.inspect} for its reply" do
+          game(sent, 'release symbiosis' => release_replies[reply])
+          expect(DRCA.release_symbiosis).to eq(outcome)
+          expect(sent).to eq(['release symbiosis'])
+        end
+      end
+
+      it 'returns :no_reply when nothing listed arrives' do
+        game(sent, {})
+        expect(DRCA.release_symbiosis).to eq(:no_reply)
+      end
+
+      # DragonRealms logs: a crafting script sent release symbiosis after two
+      # items 30 seconds apart; the second confirmed the prompt and wiped the
+      # research. Through release_symbiosis the second call sends nothing.
+      it 'never sends the confirming second release after a forget prompt' do
+        game(sent, 'release symbiosis' => -> { sent.count('release symbiosis') > 1 ? release_replies[:wiped] : prompt_line })
+        expect(DRCA.release_symbiosis).to eq(:confirm_prompt)
+        expect(DRCA.release_symbiosis).to eq(:wipe_armed)
+        expect(sent).to eq(['release symbiosis'])
+      end
+    end
+
+    describe '.cast? on a failed cast with a symbiosis' do
+      # DragonRealms logs: the trainer prepared a symbiosis, another script
+      # cast it away, and the trainer's cast drew "You don't have a spell
+      # prepared!" (a spell-fail line).
+      it 'releases mana but sends no release symbiosis once another cast used the symbiosis' do
+        Lich::DragonRealms::DRSymbiosis.observe('You recall the exact details of the Resolve symbiosis, preparing to integrate it with the next spell you cast.')
+        Lich::DragonRealms::DRSymbiosis.observe('Familiar streams of magic blend with the weave of your Rage of the Clans spell and you feel your discipline increase.')
+        game(sent, 'cast' => -> { Flags['spell-fail'] = ["You don't have a spell prepared!"]; "You don't have a spell prepared!" })
+        expect(DRCA.cast?('cast', true)).to be false
+        expect(sent).to eq(['cast', 'release mana'])
+      end
+
+      it 'releases a symbiosis that is still prepared' do
+        Lich::DragonRealms::DRSymbiosis.prepared = true
+        game(sent, 'cast'              => -> { Flags['spell-fail'] = ['Something is interfering with the spell']; 'Something is interfering with the spell' },
+                   'release symbiosis' => release_replies[:released])
+        expect(DRCA.cast?('cast', true)).to be false
+        expect(sent).to eq(['cast', 'release mana', 'release symbiosis'])
+      end
+    end
+
+    describe '.prepare? on a failed prep with a symbiosis' do
+      it 'sends no release symbiosis when the symbiosis prep was refused too' do
+        game(sent, 'prepare symbiosis'   => "But you haven't prepared a symbiosis!",
+                   'prepare fireball 10' => 'Something in the area interferes with your spell preparations')
+        expect(DRCA.prepare?('fireball', 10, true)).to be false
+        expect(sent).to eq(['prepare symbiosis', 'prepare fireball 10'])
+      end
+
+      it 'releases the symbiosis it prepared' do
+        game(sent, 'prepare symbiosis'   => 'You recall the exact details of the Resolve symbiosis, preparing to integrate it with the next spell you cast.',
+                   'prepare fireball 10' => 'Something in the area interferes with your spell preparations',
+                   'release symbiosis'   => release_replies[:released])
+        expect(DRCA.prepare?('fireball', 10, true)).to be false
+        expect(sent).to eq(['prepare symbiosis', 'prepare fireball 10', 'release symbiosis'])
+      end
+
+      it 'does not wipe the research when two failed preps follow each other' do
+        game(sent, 'prepare symbiosis'   => '',
+                   'prepare fireball 10' => 'Something in the area interferes with your spell preparations',
+                   'release symbiosis'   => -> { sent.count('release symbiosis') > 1 ? release_replies[:wiped] : prompt_line })
+        2.times { expect(DRCA.prepare?('fireball', 10, true)).to be false }
+        expect(sent.count('release symbiosis')).to eq(1)
+      end
+    end
+
+    describe '.release_magical_research' do
+      it 'still sends both commands, whatever the tracked state' do
+        Lich::DragonRealms::DRSymbiosis.prepared = false
+        Lich::DragonRealms::DRSymbiosis.observe(prompt_line)
+        game(sent, 'release symbiosis' => -> { sent.count('release symbiosis') > 1 ? release_replies[:wiped] : prompt_line })
+        DRCA.release_magical_research
+        expect(sent).to eq(['release symbiosis', 'release symbiosis'])
+      end
     end
   end
 

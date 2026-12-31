@@ -74,6 +74,23 @@ RSpec.describe Lich::DragonRealms::DRParser do
     described_class.class_variable_set(:@@room_objs_cut, nil)
   end
 
+  # Game lines verbatim from DragonRealms logs.
+  describe 'symbiosis tracking' do
+    after { Lich::DragonRealms::DRSymbiosis.reset! }
+
+    it 'feeds every parsed line to DRSymbiosis' do
+      described_class.parse('You recall the exact details of the Resolve symbiosis, preparing to integrate it with the next spell you cast.')
+      expect(Lich::DragonRealms::DRSymbiosis.prepared).to be true
+      described_class.parse('Familiar streams of magic blend with the weave of your Rage of the Clans spell and you feel your discipline increase.')
+      expect(Lich::DragonRealms::DRSymbiosis.prepared).to be false
+    end
+
+    it 'arms the wipe guard from a parsed forget prompt' do
+      described_class.parse("Are you sure you'd like to remove the Resolve symbiosis from your memory?  Repeat this command in 30 seconds to confirm.")
+      expect(Lich::DragonRealms::DRSymbiosis.wipe_armed?).to be true
+    end
+  end
+
   describe 'game shutdown tracking' do
     it 'reports no shutdown initially' do
       expect(described_class.shutting_down?).to be false
