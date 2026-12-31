@@ -18,7 +18,8 @@ module Lich
       # @param opener [#call, nil] launcher accepting start/exit callbacks
       # @param terminate [#call] process terminator accepting a signal and owned PID
       def initialize(on_close:, opener: nil, terminate: Process.method(:kill))
-        @opener = opener || BrowserLauncher.method(:open)
+        # Every page moves its own window back when no display shows it.
+        @opener = opener || ->(url, **options) { BrowserLauncher.open(url, self_placing: true, **options) }
         @terminate = terminate
         @on_close = on_close
         @mutex = Mutex.new
