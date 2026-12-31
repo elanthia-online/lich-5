@@ -476,7 +476,15 @@ module Lich
               frontend_display = Frontend.display_name(login_params.frontend)
             end
 
-            label = Gtk::Label.new("#{login_params.char_name} (#{login_params.game_name}, #{frontend_display})")
+            # A saved entry on a shut-down instance shows its code, as the tab
+            # layout does; the saved name ("GemStone IV Platinum") is left as stored.
+            game_label = if Authentication::LoginHelpers.retired_game_code?(login_params.game_code)
+                           login_params.game_code
+                         else
+                           login_params.game_name
+                         end
+
+            label = Gtk::Label.new("#{login_params.char_name} (#{game_label}, #{frontend_display})")
             play_button = Components.create_button(label: 'Play')
             remove_button = Components.create_button(label: 'X')
 
@@ -707,7 +715,6 @@ module Lich
           add_instance_pane = Gtk::Paned.new(:horizontal)
           add_inst_select = Gtk::ComboBoxText.new(entry: true)
           add_inst_select.append_text("GemStone IV")
-          add_inst_select.append_text("GemStone IV Platinum")
           add_inst_select.append_text("GemStone IV Shattered")
           add_inst_select.append_text("GemStone IV Prime Test")
           add_inst_select.append_text("DragonRealms")

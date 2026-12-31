@@ -52,52 +52,27 @@ module Lich
         # Converts a game code to a realm name
         # Translates internal game codes to user-friendly realm names
         #
-        # @param game_code [String] Game code (e.g., "GS3", "GSX")
-        # @return [String] Realm name
+        # @param game_code [String] Game code (e.g., "GS3", "DRX")
+        # @return [String] Realm name, or game_code itself when it has none
+        #   (e.g. a saved entry on a shut-down instance)
         def self.game_code_to_realm(game_code)
           case game_code
           when "GS3"
             "GS Prime"
           when "GSF"
             "GS Shattered"
-          when "GSX"
-            "GS Platinum"
           when "GST"
             "GS Test"
           when "DR"
             "DR Prime"
+          when "DRX"
+            "DR Platinum"
           when "DRF"
             "DR Fallen"
           when "DRT"
             "DR Test"
           else
             game_code
-          end
-        end
-
-        # Converts a realm name to a game code
-        # Translates user-friendly realm names to internal game codes
-        #
-        # @param realm [String] Realm name
-        # @return [String] Game code
-        def self.realm_to_game_code(realm)
-          case realm.downcase
-          when "gemstone iv", "prime"
-            "GS3"
-          when "gemstone iv shattered", "shattered"
-            "GSF"
-          when "gemstone iv platinum", "platinum"
-            "GSX"
-          when "gemstone iv prime test", "test"
-            "GST"
-          when "dragonrealms", "dr prime"
-            "DR"
-          when "dragonrealms the fallen", "dr fallen"
-            "DRF"
-          when "dragonrealms prime test", "dr test"
-            "DRT"
-          else
-            "GS3" # Default to GS3 if unknown
           end
         end
 

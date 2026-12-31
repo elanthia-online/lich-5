@@ -27,7 +27,7 @@ module Lich
       GAMES = Authentication::LoginHelpers::VALID_GAME_CODES.map { |code| { value: code, label: code } }.freeze
       GAME_NAMES = Authentication::LoginHelpers::GAME_NAMES
       GAME_REALMS = {
-        'GS3' => 'GS Prime', 'GSF' => 'GS Shattered', 'GSX' => 'GS Platinum', 'DRX' => 'DR Platinum', 'GST' => 'GS Test',
+        'GS3' => 'GS Prime', 'GSF' => 'GS Shattered', 'DRX' => 'DR Platinum', 'GST' => 'GS Test',
         'DR' => 'DR Prime', 'DRF' => 'DR Fallen', 'DRT' => 'DR Test',
       }.freeze
       Operation = Data.define(:id, :kind, :viewer_id)
