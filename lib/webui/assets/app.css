@@ -15,6 +15,10 @@ body { margin: 0; color: CanvasText; background: var(--surface); }
 .webui-composite { position: relative; flex: none; }
 .composite-surface { overflow: hidden; touch-action: none; user-select: none; }
 .composite-image { -webkit-user-drag: none; }
+/* A sweep layer's sector: --lich-sweep runs from 1 (whole) to 0 (gone) by the clock. */
+@property --lich-sweep { syntax: "<number>"; inherits: false; initial-value: 1; }
+@keyframes lich-sweep { from { --lich-sweep: 1; } to { --lich-sweep: 0; } }
+.composite-sweep { animation-name: lich-sweep; animation-timing-function: linear; animation-fill-mode: both; }
 .composite-label { white-space: pre; pointer-events: none; }
 .composite-bar { border: 1px solid var(--border); overflow: hidden; pointer-events: none; }
 .composite-region { padding: 0; min-height: 0; background: transparent; border: 0; }
