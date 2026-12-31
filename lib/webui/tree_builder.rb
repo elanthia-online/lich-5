@@ -345,6 +345,14 @@ module Lich
         if @facilities[:focus_revision] && !target
           raise SchemaViolationError.new('focus revision requires a focus target', owner: owner_label, page_id: @page_id, field: :focus_revision)
         end
+        if @facilities[:focus_caret] && !target
+          raise SchemaViolationError.new('focus caret requires a focus target', owner: owner_label, page_id: @page_id, field: :focus_caret)
+        end
+        # Without a revision the focus block runs on every render, so the caret would
+        # be put back on each redraw instead of once when focus moves.
+        if @facilities[:focus_caret] && !@facilities[:focus_revision]
+          raise SchemaViolationError.new('focus caret requires a focus revision', owner: owner_label, page_id: @page_id, field: :focus_caret)
+        end
         return unless target
 
         component = @cids[target]
