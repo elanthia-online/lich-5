@@ -88,6 +88,13 @@ module Lich
             button(slot: '4', key: 'accounts-change-password', label: 'Change Password',
                    disabled: !account_selected, on: { activate: ->(event) { launcher.begin_change_password(event) } })
           end
+          busy = state[:active].include?(:generator) || state[:active].include?(:refresh_characters)
+          columns(count: 2, weights: [1, 1]) do
+            button(slot: '0', key: 'accounts-create-character', label: 'Create Character...',
+                   disabled: !account_selected || busy, on: { activate: ->(event) { launcher.begin_create_character(event) } })
+            button(slot: '1', key: 'accounts-refresh-characters', label: 'Refresh Characters...',
+                   disabled: !account_selected || busy, on: { activate: ->(event) { launcher.begin_refresh_characters(event) } })
+          end
         end
       end
     end
