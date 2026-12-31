@@ -42,7 +42,7 @@ async function runShimGemstonevDifficulty({ page, expect }) {
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
 
-async function runShimTpickInformation({ page, expect, settle }) {
+async function runShimTpickInformation({ page, expect }) {
     await page.setViewportSize({ width: 1100, height: 850 });
     await page.getByRole('tab', { name: 'Messages', exact: true }).click();
     await expect(page.getByRole('log')).toContainText('Fixture update');
@@ -53,12 +53,11 @@ async function runShimTpickInformation({ page, expect, settle }) {
     await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeVisible();
     await page.getByRole('tab', { name: 'Main', exact: true }).click();
     await page.getByRole('button', { name: 'Start', exact: true }).click();
-    await settle(); // Close must not overtake Start's renders and retry
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
 
-async function runShimTpickSettings({ page, expect, settle }) {
+async function runShimTpickSettings({ page, expect }) {
     const ids = JSON.parse(process.env.WEBUI_TEST_CONTROLS);
     const entry = page.locator(`[data-cid="${ids.vaalin}"] input`);
     await page.setViewportSize({ width: 1100, height: 850 });
@@ -86,7 +85,6 @@ async function runShimTpickSettings({ page, expect, settle }) {
     await entry.fill('WebKit acceptance pick');
     await page.getByRole('tab', { name: 'Main', exact: true }).click();
     await page.getByRole('button', { name: 'Save', exact: true }).click();
-    await settle(); // Close must not overtake Save's renders and retry
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
