@@ -15,6 +15,14 @@ module Lich
         attachment = fetch_attachment(connection, message[:page])
         @viewers.admit_event(attachment, message) do |admission|
           dispatch_event(connection, attachment, message, admission)
+        rescue Protocol::Refusal => error
+          # A wheel notch that crossed the render which disabled, hid or unbound
+          # its part is only late. The browser drops a late event quietly and
+          # reports any other refusal as an error, one per notch in flight.
+          raise unless message[:event].to_s == 'scroll' && message[:generation] != attachment.delivered_generation &&
+                       %i[payload unbound].include?(error.reason)
+
+          raise Protocol::Refusal.new(:stale_generation, error.message, generation: attachment.delivered_generation)
         end
       end
 
