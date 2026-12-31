@@ -1,8 +1,10 @@
 // Scenario callbacks are inert until the Ruby-owned browser run selects one.
+// A tooltip is the part's title, or data-tip while the pointer is on it (the renderer then draws the tip).
+const byTip = (page, text) => page.locator(`[title="${text}"], [data-tip="${text}"]`);
 
 async function runPriority15LogStyle({ page, expect }) {
-    const custom = page.getByTitle('Custom selection', { exact: true }).locator('table');
-    const fallback = page.getByTitle('Default selection', { exact: true }).locator('table');
+    const custom = byTip(page, 'Custom selection').locator('table');
+    const fallback = byTip(page, 'Default selection').locator('table');
     const selected = custom.locator('tr[aria-selected="true"]');
     const defaultSelected = fallback.locator('tr[aria-selected="true"]');
     await expect(selected).toHaveCSS('background-color', 'rgb(51, 102, 153)');
