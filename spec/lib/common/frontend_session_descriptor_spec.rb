@@ -28,7 +28,9 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
   let(:root) { Dir.mktmpdir('lich-session-descriptors') }
   let(:dir) { File.join(root, 'simutronics', 'sessions') }
   let(:repo_root) { File.expand_path('../../..', __dir__) }
-  let(:hostname) { Socket.gethostname }
+  # The host name as the descriptor holds it (see Frontend.session_hostname);
+  # the 'host name' examples check the raw-byte cases explicitly.
+  let(:hostname) { Socket.gethostname.dup.force_encoding(Encoding::UTF_8).scrub }
   # A pid that belonged to a process which has exited and been reaped.
   let(:dead_pid) do
     pid = Process.spawn(RbConfig.ruby, '-e', 'exit', out: File::NULL, err: File::NULL)
@@ -413,13 +415,18 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
 
     # The locale decides Ruby's default encodings; Lich sets neither. LANG=C
     # gives US-ASCII, and -E or RUBYOPT can also set an internal encoding,
-    # which makes text-mode File.write transcode (and raise on U+FFFD).
+    # which makes text-mode writes transcode (and raise on U+FFFD). That
+    # includes the debug log: startup points $stderr at a text-mode file
+    # (lib/init.rb), and Lich.log (lib/lich.rb) puts to it, so the child does
+    # the same and keeps the default display_session: true.
     %w[-EUS-ASCII -EWindows-1252 -EWindows-1252:Windows-1252].each do |flag|
-      it "writes, removes and sweeps non-ASCII host names under #{flag} (separate process)" do
+      it "writes, logs, removes and sweeps non-ASCII host names under #{flag} (separate process)" do
         stale = write_descriptor('Crow.session', name: 'Crow', host: '127.0.0.1', port: 3333, pid: dead_pid,
                                                  hostname: ['42efbfbd524f2d5043'].pack('H*').force_encoding(Encoding::UTF_8))
+        log = File.join(root, 'debug.log')
         child = <<~RUBY
-          module Lich; def self.log(*); end; end
+          $stderr = File.open(#{log.inspect}, 'w')
+          module Lich; def self.log(msg); $stderr.puts "\#{Time.now.strftime('%Y-%m-%d %H:%M:%S')}: \#{msg}"; end; end
           require #{File.expand_path('../../../lib/common/front-end', __dir__).inspect}
           raw = ['42dc524f2d5043'].pack('H*')
           Socket.define_singleton_method(:gethostname) { raw.dup }
@@ -430,10 +437,11 @@ RSpec.describe Lich::Common::Frontend, 'session descriptors' do
           puts JSON.generate(written: written, removed: removed, left: !path.nil? && File.exist?(path))
         RUBY
         out, err, status = Timeout.timeout(60) { capture_child(child, flag) }
-        expect(status.success?).to be(true), err
+        expect(status.success?).to be(true), "#{err}#{File.exist?(log) ? File.binread(log) : nil}"
 
         expect(JSON.parse(out.lines.last.to_s)).to eq('written' => true, 'removed' => true, 'left' => false)
         expect(File.exist?(stale)).to be(false)
+        expect(File.binread(log)).to include('writing session descriptor to', 'Sparrow.session', '"hostname":"B\\ufffdRO-PC"')
       end
     end
 
