@@ -150,6 +150,13 @@ module Lich
       DISCERN_SORCERY_PATTERN = /requires at minimum (?<min>\d+) mana streams/
       DISCERN_FULL_PATTERN = /minimum (?<min>\d+) mana streams and you think you can reinforce it with (?<more>\d+) more/i
 
+      # A sorcerous backlash. The spell fails at every tier, and the game names
+      # the mana of the caster's guild: Holy, Elemental, Life or Lunar, or
+      # unfocused (Necromancer) or, per Elanthipedia, unstable (sorcery research), e.g.
+      # "The spell pattern resists the influx of Holy mana and fails completely."
+      # "The spell pattern resists the influx of Lunar mana though the backlash leaves you stunned!"
+      SORCEROUS_BACKLASH_PATTERN = /The spell pattern resists the influx of \w+ mana/i
+
       # Seconds check_discern waits before discerning a spell again after a
       # discern drew no recognised reply, at most check_discern_timer_in_hours.
       DISCERN_RETRY_SECONDS = 300
@@ -680,7 +687,7 @@ module Lich
 
         Flags.add('unknown-command', "Please rephrase that command")
         Flags.add('barrage-fail', "That was an invalid attack choice.", "Wouldn't it be better if you used a melee weapon?", "You'll need to be using a weapon to BARRAGE your target", "You must have a fully developed target matrix to make a barrage attack", "You are unable to muster the energy to do that", "You do not know how to manipulate that pathway.", "You cannot BARRAGE with that spell.")
-        Flags.add('spell-fail', 'Currently lacking the skill to complete the pattern', "You don't have a spell prepared!", /^Your spell .*backfires/, 'Something is interfering with the spell', 'There is nothing else to face', 'You strain, but are too mentally fatigued', 'The spell pattern resists the influx of unfocused mana', 'Your target pattern dissipates because')
+        Flags.add('spell-fail', 'Currently lacking the skill to complete the pattern', "You don't have a spell prepared!", /^Your spell .*backfires/, 'Something is interfering with the spell', 'There is nothing else to face', 'You strain, but are too mentally fatigued', SORCEROUS_BACKLASH_PATTERN, 'Your target pattern dissipates because')
         Flags.add('cyclic-too-recent', 'The mental strain of initiating a cyclic spell so recently prevents you from formulating the spell pattern')
         Flags.add('spell-full-prep', /^This pattern may only be cast with full preparation/)
         Flags.add('spell-backfired', /^Your spell .*backfires/)
