@@ -817,20 +817,24 @@ module Lich
       # @param name [String, nil] character name; nothing is written when nil
       # @param host [String] address of the listener
       # @param port [Integer] port of the listener
-      # @param display_session [Boolean] log the path and contents when true
+      # @param display_session [Boolean] log the path and contents when true.
+      #   The logged contents escape non-ASCII characters (+\uXXXX+), so a
+      #   debug log opened in a locale encoding that cannot hold the host name
+      #   still takes the line; the file itself holds the UTF-8 characters.
       # @return [String, nil] the descriptor path, or nil when +name+ is nil
       def self.create_session_file(name, host, port, display_session: true)
         return if name.nil?
 
         path = File.join(@tmp_session_dir, "#{name.downcase.capitalize}#{SESSION_DESCRIPTOR_SUFFIX}")
-        session_descriptor = { name: name, host: host, port: port, pid: Process.pid, hostname: session_hostname,
-                               writer_token: session_writer_token, game_code: session_game_code }.to_json
+        fields = { name: name, host: host, port: port, pid: Process.pid, hostname: session_hostname,
+                   writer_token: session_writer_token, game_code: session_game_code }
+        session_descriptor = JSON.generate(fields)
         @session_file_mutex.synchronize do
           FileUtils.mkdir_p @tmp_session_dir
           prune_stale_session_files
           remove_own_session_file(@session_file) if @session_file && @session_file != path
           @session_file = path
-          Lich.log "writing session descriptor to %s\n%s" % [path, session_descriptor] if display_session
+          Lich.log "writing session descriptor to %s\n%s" % [path, JSON.generate(fields, ascii_only: true)] if display_session
           write_session_file(path, session_descriptor)
         end
         path
