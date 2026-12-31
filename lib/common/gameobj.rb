@@ -1164,8 +1164,13 @@ module Lich
       # Targeting helpers
       # ---------------------------------------------------------------------------
 
-      # Returns the list of active (non-dead, non-animated, non-appendage) NPCs
+      # Returns the list of active (non-dead, non-minion, non-appendage) NPCs
       # that are currently targeted via +XMLData.current_target_ids+.
+      #
+      # In GemStone the game lists players' minions (summoned imps and
+      # skeletons, animated corpses) among those ids too. Its <crtrStatus>
+      # tells them from enemies; until one has arrived, only the "animated"
+      # name does.
       #
       # @return [Array<GameObj>]
       def self.targets
@@ -1173,12 +1178,26 @@ module Lich
           npc = @@npcs.find { |n| n.id == id }
           next unless npc
           next if npc.status.to_s =~ /dead|gone/i
-          next if npc.name =~ /^animated\b/i && npc.name !~ /^animated slush/i
+          enemy = reported_enemy(id)
+          next if enemy == false
+          next if enemy.nil? && npc.name =~ /^animated\b/i && npc.name !~ /^animated slush/i
           next if npc.noun =~ /^(?:arm|appendage|claw|limb|pincer|tentacle)s?$|^(?:palpus|palpi)$/i &&
                   npc.name !~ /(?:amaranthine|ghostly|grizzled|ancient) kraken tentacle/i
           npc
         end
       end
+
+      # What GemStone's Creature registry knows of a target's allegiance.
+      #
+      # @param id [String] the creature's id
+      # @return [Boolean, nil] nil in DragonRealms, before Creature is loaded,
+      #   or when the game has not reported on this creature
+      def self.reported_enemy(id)
+        return nil unless defined?(Lich::Gemstone::Creature)
+
+        Lich::Gemstone::Creature[id]&.reported_enemy?
+      end
+      private_class_method :reported_enemy
 
       # Returns IDs in the current target list that do not correspond to a known NPC.
       #

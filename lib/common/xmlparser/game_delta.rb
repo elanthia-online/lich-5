@@ -80,6 +80,15 @@ module Lich
         def apply_crtr_status(_id, _flags, in_room_objs: false) # rubocop:disable Lint/UnusedMethodArgument
           false
         end
+
+        # Takes the game's resources dialog (GemStone's RESOURCE values, all of
+        # them, sent whenever one changes) once it has closed. Nothing to do by
+        # default.
+        #
+        # @param labels [Hash{String=>Hash{String=>String}}] each <label>'s
+        #   attributes by its id, e.g. "profPoints"
+        # @return [void]
+        def resources_dialog(_labels); end
       end
 
       # Delta for an unknown or unregistered game.

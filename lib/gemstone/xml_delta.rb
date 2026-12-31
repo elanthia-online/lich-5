@@ -42,6 +42,24 @@ module Lich
         :applied
       end
 
+      # GemStone's resources dialog repeats what RESOURCE prints, so
+      # Lich::Resources stays current without the command. A sorcerer's (the
+      # Necrotic Energy profession) leaves shadow essence out at 0.
+      # Skipped until GameLoader has loaded Infomon and the character is known.
+      def self.resources_dialog(labels)
+        return unless defined?(Lich::Resources) && defined?(Lich::Gemstone::Infomon)
+        return if XMLData.name.to_s.empty?
+
+        points = labels.fetch('profPoints', {})
+        amount = ->(id) { labels.dig(id, 'amount') }
+        essence = amount.call('shadowEssence')
+        essence ||= '0' if points['name'] == 'Necrotic Energy'
+
+        Lich::Resources.report(type: points['name'], weekly: points['weekly'], total: points['total'],
+                               suffused: amount.call('suffused'), voln_favor: amount.call('voln'),
+                               covert_arts_charges: amount.call('covertCharges'), shadow_essence: essence)
+      end
+
       # The GemStone creature a standalone <crtrStatus> may update: one already
       # registered and in the current room roster. Ids only enter the roster
       # from a room-objs link, so a recycled or never-linked id is never

@@ -607,16 +607,34 @@ module Lich
         current_hp <= 0
       end
 
+      # Whether the game's own <crtrStatus> says this creature is an enemy.
+      #
+      # Players' minions (summoned imps and skeletons, animated corpses) are in
+      # the client's target dropdown like any enemy, but their tag never says
+      # hostile. An enemy that Sympathy (1120) turned sympathetic still counts.
+      #
+      # @return [Boolean, nil] nil when no <crtrStatus> has arrived yet (e.g. a
+      #   mount before it is first harmed), so nothing is known either way
+      def reported_enemy?
+        return nil unless crtr_flags?
+
+        crtr_flag?(:hostile) || (crtr_flag?(:sympathetic) && ever_hostile?)
+      end
+
       # Checks whether this creature should be considered attackable.
       #
-      # Uses the same decoy and appendage exclusions as `GameObj.targets`, but
+      # Uses the same minion and appendage exclusions as `GameObj.targets`, but
       # uses structured death data from <crtrStatus> and HP tracking instead of
       # regex-matching a status string.
       #
       # @return [Boolean]
       def valid_target?
         return false if crtr_flag?(:dead) || dead?
-        return false if @name =~ /^animated\b/i && @name !~ /^animated slush/i
+
+        enemy = reported_enemy?
+        return false if enemy == false
+        # Not reported yet: fall back to the name an animated corpse carries.
+        return false if enemy.nil? && @name =~ /^animated\b/i && @name !~ /^animated slush/i
         return false if @noun =~ /^(?:arm|appendage|claw|limb|pincer|tentacle)s?$|^(?:palpus|palpi)$/i &&
                         @name !~ /(?:amaranthine|ghostly|grizzled|ancient) kraken tentacle/i
 

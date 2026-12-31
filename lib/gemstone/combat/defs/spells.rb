@@ -110,6 +110,14 @@ module Lich
             # deliberately NOT matched here - it settles through the
             # :unaffected outcome's named-target fallback instead.
             AttackDef.new(:ewave, [/(?:An?|Some) (?<target>.+?) is buffeted by the (?:.+? ethereal (?:waves|sphere)|formless black (?:waves|sphere))(?: and is knocked to the ground)?\./].freeze),
+            # 730 Glimpse of Misfortune, one line per creature: the first warding
+            # at the cast, the second when the rift shatters 3 seconds later.
+            # Neither names the caster; the rift's own line does (see
+            # Processor::RIFT_OPENING).
+            AttackDef.new(:glimpse_of_misfortune, [
+              /The reflection of (?<target>.+?) fades into view of the black surface\./,
+              /Glossy black shards scream toward (?<target>[^!]+)!/
+            ].freeze),
             AttackDef.new(:natures_fury, [/The surroundings advance upon (?<target>.+?) with relentless fury!/].freeze),
             # 711 Pain result line - names the spell the bare-gesture cast
             # wrapper cannot (exchange evidence 2026-09-03: sits between

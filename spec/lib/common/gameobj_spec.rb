@@ -601,6 +601,44 @@ RSpec.describe Lich::Common::GameObj do
       expect(ids).to contain_exactly('301', '304')
     end
 
+    context 'when GemStone has reported on the creatures' do
+      let(:reports) { {} }
+
+      before do
+        registry = Module.new
+        stub_const('Lich::Gemstone::Creature', registry)
+        allow(registry).to receive(:[]) { |id| reports.key?(id) ? double('creature', reported_enemy?: reports[id]) : nil }
+      end
+
+      it 'leaves out summoned minions and keeps enemies' do
+        described_class.new_npc('301', 'troll', 'swamp troll')
+        described_class.new_npc('302', 'imp', 'scrawny grey-skinned imp')
+        described_class.new_npc('303', 'skeleton', 'jawless earth-stained skeleton')
+        reports.merge!('301' => true, '302' => false, '303' => false)
+        XMLData.current_target_ids = %w[301 302 303]
+
+        expect(described_class.targets.map(&:id)).to eq(['301'])
+      end
+
+      it "keeps an enemy necromancer's animated corpse" do
+        described_class.new_npc('301', 'troll', 'animated tomb troll')
+        reports['301'] = true
+        XMLData.current_target_ids = %w[301]
+
+        expect(described_class.targets.map(&:id)).to eq(['301'])
+      end
+
+      it 'judges by name until the game reports (a mount, a freshly animated corpse)' do
+        described_class.new_npc('301', 'mastodon', 'heavily armored battle mastodon')
+        described_class.new_npc('302', 'nymph', 'animated sea nymph')
+        described_class.new_npc('303', 'bandit', 'human bandit')
+        reports.merge!('301' => nil, '302' => nil)
+        XMLData.current_target_ids = %w[301 302 303]
+
+        expect(described_class.targets.map(&:id)).to eq(%w[301 303])
+      end
+    end
+
     it 'returns non-present target ids as hidden_targets' do
       described_class.new_npc('301', 'orc', 'a cave orc', 'standing')
       XMLData.current_target_ids = %w[301 999 998]
