@@ -1212,6 +1212,8 @@ module Lich
               @level = attributes['value'].slice(/\d+/).to_i
             elsif attributes['id'] == 'encumblurb'
               @encumbrance_full_text = attributes['value']
+            elsif @active_ids.include?('resources')
+              XMLParserDelta.for(XMLData.game).resource_label(attributes['id'], attributes)
             end
           end
           if (name == 'container') and (attributes['id'] == 'stow')

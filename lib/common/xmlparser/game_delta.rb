@@ -80,6 +80,14 @@ module Lich
         def apply_crtr_status(_id, _flags, in_room_objs: false) # rubocop:disable Lint/UnusedMethodArgument
           false
         end
+
+        # Takes one <label> of the game's resources dialog (GemStone's RESOURCE
+        # values, sent whenever one changes). Nothing to do by default.
+        #
+        # @param id [String] the label's id, e.g. "profPoints"
+        # @param attributes [Hash{String=>String}] the tag's attributes
+        # @return [void]
+        def resource_label(_id, _attributes); end
       end
 
       # Delta for an unknown or unregistered game.

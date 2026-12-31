@@ -548,29 +548,12 @@ module Lich
                           StowSetContainer1, ReadyListOutputStart, ReadyListNormal, ReadyListAmmo2,
                           ReadyListSheathsSet, ReadyItemClear, ReadyItemSet, ReadyStoreSet].freeze
           MidlineList = [Group_Short, StowSetContainer2, ReadyListFinished, StatusPrompt, Overwatch_Short].freeze
-          # Sent with every resource update: <label id='shadowEssence'
-          # value="Accumulated Shadow Essence: 4" amount='4' max='5'/>
-          ShadowEssenceLabel = /<label id=['"]shadowEssence['"][^>]*\bamount=['"](?<amount>\d+)['"]/.freeze
           All = Regexp.union(AnchoredList + MidlineList)
           AllStart = Regexp.new('\A(?:' + Regexp.union(AnchoredList).source + ')').freeze
           AllMidline = Regexp.union(MidlineList)
         end
 
-        # Passes on the shadow essence count from the game's resources dialog.
-        # It often shares a line with a message, so it is read apart from
-        # {parse}'s one-pattern-per-line case.
-        #
-        # @param line [String] raw line from the game
-        # @return [void]
-        def self.parse_shadow_essence(line)
-          return unless line.include?('shadowEssence') && (label = Pattern::ShadowEssenceLabel.match(line))
-
-          Lich::Resources.report_shadow_essence(label[:amount].to_i)
-        end
-
         def self.parse(line)
-          parse_shadow_essence(line)
-
           # Fast path: attempt the anchored union only at line start and scan just
           # the mid-line patterns. A non-terminal newline means a combined
           # multi-line string (e.g. buffered combat); fall back to the full union

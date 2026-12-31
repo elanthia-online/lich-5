@@ -42,6 +42,26 @@ module Lich
         :applied
       end
 
+      # GemStone's resources dialog repeats what RESOURCE prints, so
+      # Lich::Resources stays current without the command. Covert Arts charges
+      # have not been seen in it and still come from RESOURCE alone.
+      # Skipped until GameLoader has loaded Infomon and the character is known.
+      def self.resource_label(id, attributes)
+        return unless defined?(Lich::Resources) && defined?(Lich::Gemstone::Infomon)
+        return if XMLData.name.to_s.empty?
+
+        case id
+        when 'profPoints'
+          Lich::Resources.report(type: attributes['name'], weekly: attributes['weekly'], total: attributes['total'])
+        when 'suffused'
+          Lich::Resources.report(type: attributes['name'], suffused: attributes['amount'])
+        when 'voln'
+          Lich::Resources.report(voln_favor: attributes['amount'])
+        when 'shadowEssence'
+          Lich::Resources.report(shadow_essence: attributes['amount'])
+        end
+      end
+
       # The GemStone creature a standalone <crtrStatus> may update: one already
       # registered and in the current room roster. Ids only enter the roster
       # from a room-objs link, so a recycled or never-linked id is never

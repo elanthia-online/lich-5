@@ -28,19 +28,25 @@ module Lich
       Lich::Gemstone::Infomon.get('resources.shadow_essence')
     end
 
-    # Stores the shadow essence count the game sends in its resources dialog.
-    # It is exact, so from then on {adjust_shadow_essence} does nothing: the
-    # same change would otherwise be counted twice.
+    # Stores values from the game's resources dialog, as sent (see
+    # Lich::Gemstone::XMLDelta.resource_label). A missing value leaves the
+    # stored one alone.
     #
-    # @param count [Integer] shadow essence held
+    # A shadow essence count is exact, so from then on {adjust_shadow_essence}
+    # does nothing: the same change would otherwise be counted twice.
+    #
+    # @param type [String, nil] the profession's resource, e.g. "Necrotic Energy"
+    # @param counts [Hash{Symbol=>String, nil}] :weekly, :total, :suffused,
+    #   :voln_favor or :shadow_essence
     # @return [void]
-    def self.report_shadow_essence(count)
-      @shadow_essence_reported = true
-      Lich::Gemstone::Infomon.set('resources.shadow_essence', count)
+    def self.report(type: nil, **counts)
+      Lich::Gemstone::Infomon.set('resources.type', type) unless type.to_s.empty?
+      counts.compact.each { |name, count| Lich::Gemstone::Infomon.set("resources.#{name}", count.to_i) }
+      @shadow_essence_reported = true if counts[:shadow_essence]
     end
 
     # Adjusts the shadow essence count from a game message, until the game has
-    # sent the count itself (see {report_shadow_essence}).
+    # sent the count itself (see {report}).
     #
     # @param change [Integer] essence gained, or negative for spent
     # @return [void]
