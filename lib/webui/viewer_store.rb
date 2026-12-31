@@ -44,6 +44,9 @@ module Lich
         # @return [Hash{Integer => Array(Hash{Symbol => Object}, Component)}] values of vanished
         #   controls by place, with the component each was
         attr_reader :parked_values
+        # @return [Hash{Object => String}] the table each unacknowledged table
+        #   change applies to, by hold, at the table's ID in the delivered render
+        attr_reader :held_tables
         attr_accessor :release_request
 
         # Creates independent viewer identity, resume capability, and local state for a page.
@@ -73,6 +76,7 @@ module Lich
           @release_request = nil
           @control_identities = {}
           @parked_values = {}
+          @held_tables = {}
           @suspension = nil
         end
 
@@ -337,6 +341,7 @@ module Lich
         attachment.input_requests.clear
         attachment.control_identities.clear
         attachment.parked_values.clear
+        attachment.held_tables.clear
         attachment_read_only(attachment).clear
         attachment.render = nil
         attachment.delivered_generation = nil

@@ -169,6 +169,56 @@ RSpec.describe Lich::WebUI::ViewerStore do
     expect(store.snapshot(viewer).input_requests).to eq(echo.cid => 4)
   end
 
+  it 'keeps a table acknowledgement through a redelivery, only raises it, and drops it with the table' do
+    store = described_class.new
+    shown = { table: true }
+    form = Lich::WebUI::Page.new(owner: owner, id: 'rows', title: 'Rows') do
+      table(key: 'rows', columns: [{ key: 'name', label: 'Name' }], rows: [{ key: 'a', cells: { name: 'A' } }], selection: :single) if shown[:table]
+    end
+    viewer = store.attach(connection_id: 'one', address: 'rows', page: form)
+    render = form.render
+    store.deliver(viewer, render)
+    table = render.tree.children.first
+    hold = store.hold_table_change(viewer, table)
+    store.acknowledge(viewer, hold, 6)
+    store.acknowledge(viewer, hold, 4)
+    store.acknowledge(viewer, hold, nil)
+    expect(store.snapshot(viewer).input_requests).to eq(table.cid => 6)
+    store.deliver(viewer, form.render)
+    expect(store.snapshot(viewer).input_requests).to eq(table.cid => 6)
+    shown[:table] = false
+    store.deliver(viewer, form.render)
+    expect(store.snapshot(viewer).input_requests).to be_empty
+    expect(store.held_table(viewer, hold)).to be_nil
+    store.acknowledge(viewer, hold, 7)
+    expect(store.snapshot(viewer).input_requests).to be_empty
+  end
+
+  # An unkeyed sibling added above an unkeyed table moves the table's ID; a
+  # held change follows it, so its acknowledgement names the moved table.
+  it 'moves a held table change with its table and acknowledges it at the new ID' do
+    store = described_class.new
+    line = { shown: false }
+    form = Lich::WebUI::Page.new(owner: owner, id: 'moving', title: 'Moving') do
+      text(content: 'Status') if line[:shown]
+      table(columns: [{ key: 'name', label: 'Name' }], rows: [{ key: 'a', cells: { name: 'A' } }], selection: :single)
+    end
+    viewer = store.attach(connection_id: 'one', address: 'moving', page: form)
+    render = form.render
+    store.deliver(viewer, render)
+    hold = store.hold_table_change(viewer, render.tree.children.first)
+    line[:shown] = true
+    moved = form.render
+    store.deliver(viewer, moved)
+    table = moved.tree.children.find { |child| child.type == :table }
+    expect(table.cid).not_to eq(render.tree.children.first.cid)
+    expect(store.held_table(viewer, hold)).to eq(table.cid)
+    store.acknowledge(viewer, hold, 5)
+    expect(store.snapshot(viewer).input_requests).to eq(table.cid => 5)
+    store.release_table_change(viewer, hold)
+    expect(store.held_table(viewer, hold)).to be_nil
+  end
+
   it 'refuses radio selection before a render has been delivered without changing viewer state' do
     target = Lich::WebUI::Page.new(owner: owner, id: 'radio', title: 'Radio') do
       radio_option(group: 'choice', label: 'One', checked: true)

@@ -1885,6 +1885,241 @@ RSpec.describe Lich::WebUI::Runtime do
     end
   end
 
+  # The browser holds a table selection, cursor or checkbox cell it has sent
+  # until a render names its request in input_requests (#2609, shim-models).
+  describe 'table change acknowledgements' do
+    def drain
+      finished = Queue.new
+      runtime.dispatch(owner: owner) { finished << true }
+      expect(finished.pop(timeout: 2)).to be(true)
+    end
+
+    def table_page(id, on)
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: id, title: id) do
+        table(key: 'rows', columns: [{ key: 'name', label: 'Name' }, { key: 'on', label: 'On', editor: { type: 'checkbox' } }],
+              rows: [{ key: 'a', cells: { name: 'A', on: false } }, { key: 'b', cells: { name: 'B', on: false } }],
+              selection: :single, selected: ['a'], on: on)
+      end)
+    end
+
+    def send_event(address, render, name, payload, request)
+      runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'],
+                                       cid: render.dig('tree', 'children', 0, 'cid'), event: name, payload: payload, request: request)
+    end
+
+    # Holds the owner queue until +gate+ is released, so a render can be taken
+    # while the changes queued behind it have not run.
+    def block_owner(gate)
+      started = Queue.new
+      runtime.dispatch(owner: owner) do
+        started << true
+        gate.pop(timeout: 2)
+      end
+      expect(started.pop(timeout: 2)).to be(true)
+    end
+
+    def latest_requests(page)
+      runtime.refresh(page)
+      first_connection.sent.reverse.find { |message| message['type'] == 'render' }['input_requests']
+    end
+
+    %w[selection_change cursor_change cell_edit].each do |name|
+      it "acknowledges a #{name} only once its owner job runs" do
+        payloads = { 'selection_change' => { rows: ['b'] }, 'cursor_change' => { row: 'b' },
+                     'cell_edit' => { row: 'b', column: 'on', value: true } }
+        page = table_page("ack-#{name}", { name.to_sym => proc {} })
+        address, render = attach(first_connection, page)
+        gate = Queue.new
+        block_owner(gate)
+        expect(send_event(address, render, name, payloads.fetch(name), 5)).to eq(:queued)
+        table = render.dig('tree', 'children', 0, 'cid')
+        expect(latest_requests(page)).not_to include(table)
+        gate << true
+        drain
+        expect(latest_requests(page)).to include(table => 5)
+      end
+    end
+
+    it 'does not let a later cursor change acknowledge a guarded selection still waiting for its job' do
+      callback = proc {}
+      callback.define_singleton_method(:prepare_selection) { |context| context.payload }
+      page = table_page('ack-order', { selection_change: callback, cursor_change: proc {} })
+      address, render = attach(first_connection, page)
+      table = render.dig('tree', 'children', 0, 'cid')
+      gate = Queue.new
+      block_owner(gate)
+      expect(send_event(address, render, 'selection_change', { rows: ['b'] }, 5)).to eq(:queued)
+      expect(send_event(address, render, 'cursor_change', { row: 'b' }, 6)).to eq(:queued)
+      waiting = latest_requests(page)
+      expect(waiting).not_to include(table)
+      gate << true
+      drain
+      expect(latest_requests(page)).to include(table => 6)
+      viewer = viewers.attachments_for(page).first
+      expect(viewers.property(viewer, page.last_render.tree.find(table), :selected)).to eq(['b'])
+    end
+
+    it 'acknowledges a vetoed guarded selection with the render that restores the server selection' do
+      callback = proc {}
+      callback.define_singleton_method(:prepare_selection) { |_context| { rows: ['a'] } }
+      page = table_page('ack-veto', { selection_change: callback })
+      address, render = attach(first_connection, page)
+      table = render.dig('tree', 'children', 0, 'cid')
+      before = first_connection.sent.count { |message| message['type'] == 'render' }
+      expect(send_event(address, render, 'selection_change', { rows: ['b'] }, 5)).to eq(:queued)
+      drain
+      restoring = nil
+      Timeout.timeout(2) do
+        sleep 0.005 until (restoring = first_connection.sent.select { |message| message['type'] == 'render' }[before])
+      end
+      expect(restoring['input_requests']).to include(table => 5)
+      expect(restoring.dig('tree', 'children', 0, 'props', 'selected')).to eq(['a'])
+    end
+
+    # Renders sent after the first +before+, oldest first, once the block accepts them.
+    def renders_after(before)
+      Timeout.timeout(2) do
+        loop do
+          renders = first_connection.sent.select { |message| message['type'] == 'render' }.drop(before)
+          return renders if yield(renders)
+
+          sleep 0.005
+        end
+      end
+    end
+
+    %w[selection_change cursor_change].each do |name|
+      it "acknowledges a #{name} in a render its own callback sends" do
+        payloads = { 'selection_change' => { rows: ['b'] }, 'cursor_change' => { row: 'b' } }
+        page = table_page("ack-self-#{name}", { name.to_sym => proc { |context| runtime.refresh(context.page) } })
+        address, render = attach(first_connection, page)
+        table = render.dig('tree', 'children', 0, 'cid')
+        before = first_connection.sent.count { |message| message['type'] == 'render' }
+        expect(send_event(address, render, name, payloads.fetch(name), 5)).to eq(:queued)
+        drain
+        own = renders_after(before) { |renders| renders.any? }.first
+        expect(own['input_requests']).to include(table => 5)
+      end
+    end
+
+    # A native cell_edit callback that changes the value and refreshes the page
+    # sends its render before the edit is acknowledged; the browser must still
+    # end on the callback's value, not the text the user typed (#2790 review).
+    it 'ends on the value a cell_edit callback stored when the callback refreshes the page itself' do
+      stored = 'old'
+      store_and_refresh = proc do |context|
+        stored = context.payload[:value].upcase
+        runtime.refresh(context.page)
+      end
+      edited = Lich::WebUI::Page.new(owner: owner, id: 'ack-cell-refresh', title: 'cells') do
+        table(key: 'rows', columns: [{ key: 'name', label: 'Name', editor: { type: 'text' } }],
+              rows: [{ key: 'a', cells: { name: stored } }], selection: :single, on: { cell_edit: store_and_refresh })
+      end
+      registry.register(edited)
+      address, render = attach(first_connection, edited)
+      table = render.dig('tree', 'children', 0, 'cid')
+      before = first_connection.sent.count { |message| message['type'] == 'render' }
+      expect(send_event(address, render, 'cell_edit', { row: 'a', column: 'name', value: 'typed' }, 5)).to eq(:queued)
+      drain
+      cell = ->(message) { message.dig('tree', 'children', 0, 'props', 'rows', 0, 'cells', 'name') }
+      renders = renders_after(before) { |sent| sent.any? { |message| (message['input_requests'] || {})[table].to_i >= 5 } }
+      acknowledged = renders.find { |message| (message['input_requests'] || {})[table].to_i >= 5 }
+      expect(cell.call(acknowledged)).to eq('TYPED')
+      expect(cell.call(renders.last)).to eq('TYPED')
+    end
+
+    # An unkeyed table whose ID changes when a line is added above it: the
+    # acknowledgement must follow the table to its new ID (#2790 review).
+    def moving_table_page(id, on, line)
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: id, title: id) do
+        text(content: 'Status') if line.call
+        table(columns: [{ key: 'name', label: 'Name' }, { key: 'on', label: 'On', editor: { type: 'checkbox' } }],
+              rows: [{ key: 'a', cells: { name: 'A', on: false } }, { key: 'b', cells: { name: 'B', on: false } }],
+              selection: :single, on: on)
+      end)
+    end
+
+    def table_cid(message)
+      message['tree']['children'].find { |child| child['type'] == 'table' }['cid']
+    end
+
+    it 'acknowledges a cell_edit at the ID its table has after the callback moved it' do
+      line = false
+      move_and_refresh = proc do |context|
+        line = true
+        runtime.refresh(context.page)
+      end
+      page = moving_table_page('ack-cell-move', { cell_edit: move_and_refresh }, -> { line })
+      address, render = attach(first_connection, page)
+      before = first_connection.sent.count { |message| message['type'] == 'render' }
+      expect(runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'],
+                                              cid: table_cid(render), event: 'cell_edit',
+                                              payload: { row: 'b', column: 'on', value: true }, request: 5)).to eq(:queued)
+      drain
+      renders = renders_after(before) { |sent| sent.length >= 2 }
+      moved = table_cid(renders.last)
+      expect(moved).not_to eq(table_cid(render))
+      expect(renders.last['input_requests']).to include(moved => 5)
+    end
+
+    it 'acknowledges a cursor_change at the ID its table has when its job runs' do
+      line = false
+      page = moving_table_page('ack-cursor-move', { cursor_change: proc {} }, -> { line })
+      address, render = attach(first_connection, page)
+      gate = Queue.new
+      block_owner(gate)
+      expect(runtime.handle(first_connection, type: 'event', page: address, generation: render['generation'],
+                                              cid: table_cid(render), event: 'cursor_change',
+                                              payload: { row: 'b' }, request: 5)).to eq(:queued)
+      line = true
+      runtime.refresh(page)
+      gate << true
+      drain
+      runtime.refresh(page)
+      latest = first_connection.sent.reverse.find { |message| message['type'] == 'render' }
+      expect(table_cid(latest)).not_to eq(table_cid(render))
+      expect(latest['input_requests']).to include(table_cid(latest) => 5)
+    end
+
+    context 'when a cell_edit callback refreshes and then terminates its own owner' do
+      let(:logged) { Queue.new }
+      let(:dispatcher) { Lich::WebUI::Dispatcher.new(logger: proc { |level, message| logged << [level, message] }) }
+
+      it 'logs no callback failure for the follow-up render it no longer needs' do
+        refresh_and_quit = proc do |context|
+          runtime.refresh(context.page)
+          runtime.terminate_owner(owner)
+        end
+        page = table_page('ack-cell-quit', { cell_edit: refresh_and_quit })
+        address, render = attach(first_connection, page)
+        expect(send_event(address, render, 'cell_edit', { row: 'b', column: 'on', value: true }, 5)).to eq(:queued)
+        Timeout.timeout(2) { sleep 0.005 until first_connection.sent.any? { |message| message['type'] == 'page_closed' } }
+        sleep 0.1
+        messages = []
+        messages << logged.pop until logged.empty?
+        expect(messages.select { |level, _message| level == :error }).to be_empty
+      end
+    end
+
+    it 'sends no extra render after a cell_edit whose callback rendered nothing' do
+      page = table_page('ack-cell-quiet', { cell_edit: proc {} })
+      address, render = attach(first_connection, page)
+      before = first_connection.sent.count { |message| message['type'] == 'render' }
+      expect(send_event(address, render, 'cell_edit', { row: 'b', column: 'on', value: true }, 5)).to eq(:queued)
+      drain
+      sleep 0.1
+      expect(first_connection.sent.count { |message| message['type'] == 'render' }).to eq(before)
+    end
+
+    it 'acknowledges a change whose callback raised, so the browser stops holding it' do
+      page = table_page('ack-raise', { cursor_change: proc { raise 'callback failure' } })
+      address, render = attach(first_connection, page)
+      expect(send_event(address, render, 'cursor_change', { row: 'b' }, 5)).to eq(:queued)
+      drain
+      expect(latest_requests(page)).to include(render.dig('tree', 'children', 0, 'cid') => 5)
+    end
+  end
+
   describe 'stale-generation refusals' do
     let(:page) do
       # A text change keeps the strict generation check (a toggle or plain

@@ -295,6 +295,60 @@ test('tree expansion hides descendants, navigates by keyboard and preserves focu
   assert.equal(document.querySelector('[data-row-key="parent"]').getAttribute('aria-expanded'), 'false');
 });
 
+// shim-models (#2609): a render built before the server applied a row click
+// or a cell checkbox must not draw over them; the server names each change it
+// has handled in input_requests, and from then on its values win again.
+test('a sent table selection, cursor and checkbox cell survive a redraw built before the server applied them', t => {
+  const { dom, receive, sent } = fixture(); t.after(() => dom.window.close());
+  const { document, MouseEvent } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'models' }] });
+  const render = (generation, { selected = [], on = false, cursor, request = 0 } = {}) => receive({
+    type: 'render', page: 'models', generation, input_requests: { grid: request },
+    bindings: { grid: ['selection_change', 'cursor_change', 'cell_edit'] },
+    tree: { type: 'page', cid: 'root', props: {}, children: [{ type: 'table', cid: 'grid', props: {
+      columns: [{ key: 'name', label: 'Name' }, { key: 'on', label: 'On', editor: { type: 'checkbox' } }],
+      selection: 'multi', selected, ...(cursor ? { cursor } : {}),
+      rows: ['a', 'b'].map(key => ({ key, cells: { name: key.toUpperCase(), on: key === 'a' ? on : false } }))
+    } }] } });
+  const row = key => document.querySelector(`tr[data-row-key="${key}"]`);
+  const shown = () => [...document.querySelectorAll('tr[aria-selected="true"]')].map(tr => tr.dataset.rowKey);
+  const click = (key, modifiers = {}) => row(key).querySelector('td').dispatchEvent(new MouseEvent('click', { bubbles: true, ...modifiers }));
+  const last = event => sent.filter(message => message.event === event).at(-1);
+  render(1);
+  click('b');
+  const first = last('selection_change');
+  assert.deepEqual(first.payload.rows, ['b']);
+  render(2);
+  assert.deepEqual(shown(), ['b'], 'a render that does not acknowledge the click keeps its selection');
+  click('a', { ctrlKey: true });
+  assert.deepEqual(last('selection_change').payload.rows, ['b', 'a'], 'the next click builds on the held selection');
+  render(3, { request: first.request });
+  assert.deepEqual(shown().sort(), ['a', 'b'], 'the newest unacknowledged selection decides');
+  render(4, { selected: ['a', 'b'], cursor: { row: 'a', column: 'name' }, request: last('cursor_change').request });
+  assert.deepEqual(shown().sort(), ['a', 'b']);
+  render(5, { selected: [], request: last('cursor_change').request });
+  assert.deepEqual(shown(), [], 'an acknowledged selection no longer overrides the server');
+  const box = () => row('a').querySelector('input[type="checkbox"]');
+  box().click();
+  const edit = last('cell_edit');
+  assert.deepEqual(edit.payload, { row: 'a', column: 'on', value: true });
+  render(6, { selected: ['a'], request: edit.request - 1 });
+  assert.equal(box().checked, true, 'a render built before the cell edit keeps the box as the user left it');
+  render(7, { selected: ['a'], request: edit.request });
+  assert.equal(box().checked, false, 'once acknowledged, the server value wins');
+});
+
+test('an older server without input_requests keeps drawing table state from each render', t => {
+  const { dom, receive } = fixture(); t.after(() => dom.window.close());
+  const { document, MouseEvent } = dom.window;
+  receive({ type: 'hello', pages: [{ address: 'models' }] });
+  const rows = ['a', 'b'].map(key => ({ key, cells: { name: key } }));
+  modelTable(receive, 1, { rows });
+  document.querySelector('tr[data-row-key="b"] td').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  modelTable(receive, 2, { rows });
+  assert.equal(document.querySelectorAll('tr[aria-selected="true"]').length, 0);
+});
+
 test('multiple selection supports additive and range gestures without changing single selection', t => {
   const { dom, receive, sent } = fixture(); t.after(() => dom.window.close());
   receive({ type: 'hello', pages: [{ address: 'models' }] });
