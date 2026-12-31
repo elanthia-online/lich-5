@@ -235,18 +235,6 @@ module Lich
           end
         end
 
-        # Adjusts the shadow essence count from a game message. Does nothing
-        # once the game reports the count itself (XMLParser.parse_shadow_essence),
-        # which would otherwise count the same change twice.
-        #
-        # @param change [Integer] essence gained, or negative for spent
-        # @return [void]
-        def self.adjust_shadow_essence(change)
-          return if Infomon.shadow_essence_reported
-
-          Infomon.set('resources.shadow_essence', (Lich::Resources.shadow_essence.to_i + change).clamp(0, 5))
-        end
-
         def self.find_cat(category)
           case category
           when /Armor/
@@ -565,7 +553,7 @@ module Lich
               Infomon.set('resources.shadow_essence', match[:essence].to_i.clamp(0, 5))
               :ok
             when Pattern::ShadowEssenceGain
-              adjust_shadow_essence(1)
+              Lich::Resources.adjust_shadow_essence(1)
               :ok
             when Pattern::ShadowEssenceCap
               Infomon.set('resources.shadow_essence', 5)
@@ -583,11 +571,11 @@ module Lich
 
               # Estimate of essences used
               essences_used = (((match[:amount].to_i - mana_per_essence) / (base_mana * 0.5))).round.clamp(1, 5)
-              adjust_shadow_essence(-essences_used)
+              Lich::Resources.adjust_shadow_essence(-essences_used)
               :ok
             when Pattern::SacrificeChannel, Pattern::SacrificeInfest, Pattern::SacrificeFate, Pattern::SacrificeShift,
                  Pattern::SacrificeEmpower, Pattern::SummonMinion
-              adjust_shadow_essence(-1)
+              Lich::Resources.adjust_shadow_essence(-1)
               :ok
             when Pattern::GigasArtifactFragments
               match = Regexp.last_match

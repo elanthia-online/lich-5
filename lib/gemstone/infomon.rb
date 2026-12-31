@@ -51,12 +51,6 @@ module Lich
       @busy_until = nil # CLOCK_MONOTONIC time before which no write is attempted
       @busy_backoff = nil # next backoff in seconds; nil = BUSY_BACKOFF_START_S (no busy streak)
 
-      class << self
-        # @return [Boolean, nil] whether the game has reported the shadow
-        #   essence count this session (see XMLParser.parse_shadow_essence)
-        attr_accessor :shadow_essence_reported
-      end
-
       def self.cache
         @cache
       end

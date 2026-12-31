@@ -556,17 +556,16 @@ module Lich
           AllMidline = Regexp.union(MidlineList)
         end
 
-        # Stores the shadow essence count the game reports in its resources
-        # dialog. It is exact, so once seen, Parser stops adjusting the count
-        # from sacrifice messages (it often shares a line with one).
+        # Passes on the shadow essence count from the game's resources dialog.
+        # It often shares a line with a message, so it is read apart from
+        # {parse}'s one-pattern-per-line case.
         #
         # @param line [String] raw line from the game
         # @return [void]
         def self.parse_shadow_essence(line)
           return unless line.include?('shadowEssence') && (label = Pattern::ShadowEssenceLabel.match(line))
 
-          Infomon.shadow_essence_reported = true
-          Infomon.set('resources.shadow_essence', label[:amount].to_i)
+          Lich::Resources.report_shadow_essence(label[:amount].to_i)
         end
 
         def self.parse(line)

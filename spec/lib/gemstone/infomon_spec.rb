@@ -1431,11 +1431,11 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, ".parse" do
 
       before do
         require 'gemstone/infomon/xmlparser'
-        Lich::Gemstone::Infomon.shadow_essence_reported = nil
+        Lich::Resources.instance_variable_set(:@shadow_essence_reported, nil)
         Lich::Gemstone::Infomon::Parser.parse("Accumulated Shadow Essence: 5")
       end
 
-      after { Lich::Gemstone::Infomon.shadow_essence_reported = nil }
+      after { Lich::Resources.instance_variable_set(:@shadow_essence_reported, nil) }
 
       it "takes the count the game reports, without subtracting the message's cost again" do
         Lich::Gemstone::Infomon::XMLParser.parse(label + empower)
