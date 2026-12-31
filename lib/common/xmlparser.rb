@@ -1243,8 +1243,6 @@ module Lich
             if (game = attributes['instance'])
               if game == 'GS4'
                 @game = 'GSIV'
-              elsif (game == 'GSX') or (game == 'GS4X')
-                @game = 'GSPlat'
               else
                 @game = game # covers DR, DRT, DRF, GST, GSF
               end

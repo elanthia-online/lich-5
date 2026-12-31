@@ -16,7 +16,7 @@ RSpec.describe Lich::Common::XMLParserDelta do
       expect(described_class.for('DR')).to be(Lich::DragonRealms::XMLDelta)
       expect(described_class.for('DRF')).to be(Lich::DragonRealms::XMLDelta)
       expect(described_class.for('GSIV')).to be(Lich::Gemstone::XMLDelta)
-      expect(described_class.for('GSPlat')).to be(Lich::Gemstone::XMLDelta)
+      expect(described_class.for('GSF')).to be(Lich::Gemstone::XMLDelta)
     end
 
     it 'falls back to Default for an unknown or not-yet-known game' do
@@ -174,6 +174,18 @@ RSpec.describe Lich::Common::XMLParserDelta do
       allow(Lich).to receive(:display_uid).and_return(true)
       feed(%(<streamWindow id='main' title='Story' subtitle=" - Town Square, Central - 228" location='center' target='drop'/>))
       expect(parser.room_title).to eq('[Town Square, Central]')
+    end
+
+    # <settingsInfo instance='...'> names the game. Only GS4 is renamed (to
+    # GSIV); GemStone Platinum's GSX and GS4X instances, now shut down, no
+    # longer become 'GSPlat' and pass through as sent, like every other code.
+    {
+      'GS4' => 'GSIV', 'GSF' => 'GSF', 'GST' => 'GST', 'DR' => 'DR', 'DRF' => 'DRF', 'GSX' => 'GSX', 'GS4X' => 'GS4X'
+    }.each do |instance, game|
+      it "sets game to #{game} for instance #{instance}" do
+        feed(%(<settingsInfo  client="1.0.1.28" major="32" crc='1009451187' instance='#{instance}'/>))
+        expect(parser.game).to eq(game)
+      end
     end
 
     it 'applies the Default delta before the game is known' do
