@@ -153,9 +153,10 @@ reconnect_if_wanted = proc {
       end
 
       message = "Failed to launch Saga: #{result[:error]}"
-      $stderr.puts "error: #{message}"
+      # STDERR, not $stderr: init.rb has pointed $stderr at the debug log.
+      STDERR.puts "error: #{message}"
       Lich.log "error: #{message}"
-      $stderr.flush
+      STDERR.flush
       raise SystemExit.new(1)
     when :error
       # STDERR, not $stderr: init.rb has pointed $stderr at the debug log.
@@ -197,9 +198,9 @@ reconnect_if_wanted = proc {
       Lich.log "info: CLI login successful for #{requested_character}"
       @launch_data = launch_data_array
     else
-      $stderr.puts "error: failed to authenticate for #{requested_character}"
+      STDERR.puts "error: failed to authenticate for #{requested_character}"
       Lich.log "error: CLI login failed for #{requested_character}"
-      $stderr.flush
+      STDERR.flush
       raise SystemExit.new(1) # With abort_on_exception=true, this propagates to main thread
     end
 
