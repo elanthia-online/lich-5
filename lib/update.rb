@@ -67,9 +67,11 @@ module Lich
           game_filter: nil,
           # logxml.lic left the repo when log.lic gained --xml (scripts 2026-11);
           # a default no longer in the repo shows as "not in repo" on every sync.
+          # multi.lic replaced dr-scripts' copy (scripts 2026-12), so DR
+          # characters get it here the way they get go2.lic and map.lic.
           default_tracked: %w[
             alias.lic autostart.lic go2.lic jinx.lic log.lic
-            map.lic repository.lic vars.lic version.lic
+            map.lic multi.lic repository.lic vars.lic version.lic
           ].freeze,
           subdirs: {}
         }.freeze,

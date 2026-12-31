@@ -1594,6 +1594,23 @@ RSpec.describe Lich::Util::Update::SnapshotManager do
         expect(File.read(File.join(SCRIPT_DIR, 'version.lic'))).to eq("# version 5.22.0\n")
       end
 
+      # multi.lic joined CORE_SCRIPTS between map.lic and repository.lic. A
+      # snapshot an older Lich copied in full ends at version.lic without it,
+      # and must still restore once multi.lic is installed; placed after
+      # version.lic, it would make every such snapshot look cut short.
+      it 'restores an older full snapshot taken before multi.lic became a core script' do
+        write(File.join(SCRIPT_DIR, 'version.lic'), "# version 5.22.0\n")
+        write(File.join(SCRIPT_DIR, 'multi.lic'), "# multi 2.0.0\n")
+        old = make_snapshot('2026-10-17-00-00-00', '5.21.0')
+        write(File.join(old, 'scripts', 'version.lic'), "# version 5.21.0\n")
+
+        manager.revert
+
+        expect(File.read(File.join(LIB_DIR, 'version.rb'))).to eq("LICH_VERSION = '5.21.0'\n")
+        expect(File.read(File.join(SCRIPT_DIR, 'version.lic'))).to eq("# version 5.21.0\n")
+        expect(File.read(File.join(SCRIPT_DIR, 'multi.lic'))).to eq("# multi 2.0.0\n")
+      end
+
       it 'refuses one with an empty core script' do
         bad = make_snapshot('2026-10-17-00-00-00', '5.21.0')
         File.write(File.join(bad, 'scripts', 'map.lic'), '')

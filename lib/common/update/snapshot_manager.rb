@@ -84,7 +84,7 @@ module Lich
         CORE_SCRIPTS = %w[
           alias.lic autostart.lic dependency.lic ewaggle.lic foreach.lic
           go2.lic infomon.lic jinx.lic lnet.lic log.lic logxml.lic
-          map.lic repository.lic vars.lic version.lic
+          map.lic multi.lic repository.lic vars.lic version.lic
         ].freeze
 
         # Prefix of a published, restorable snapshot. #revert only ever

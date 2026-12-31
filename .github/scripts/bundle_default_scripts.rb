@@ -31,7 +31,7 @@ module Lich
     DEFAULT_BRANCH = 'master'
     DEFAULT_SCRIPTS = %w[
       alias.lic autostart.lic ewaggle.lic go2.lic jinx.lic lich5-update.lic
-      log.lic map.lic repository.lic vars.lic version.lic
+      log.lic map.lic multi.lic repository.lic vars.lic version.lic
     ].freeze
     # Directory inside the scripts repository that holds the scripts.
     SOURCE_DIR = 'scripts'
