@@ -60,6 +60,25 @@ RSpec.describe 'Lich::Common::XMLParser resources dialog' do
                          'resources.covert_arts_charges' => 197, 'resources.shadow_essence' => 5)
   end
 
+  # Right after SACRIFICE MANA 5 spent the last of it (2026-12-31).
+  it 'reads a sorcerer with no shadow essence label as having none' do
+    feed(sorcerer)
+    feed(%(<dialogData id='resources' clear='t'><label id='profPoints' value="Necrotic Energy: 5,580/50,000 (Weekly)     5,580/200,000 (Total)" name="Necrotic Energy" weekly='5580' weekly_max='50000' total='5580' total_max='200000'/><label id='suffused' value="Suffused Necrotic Energy: 0" name="Necrotic Energy" amount='0'/></dialogData>))
+    expect(stored).to include('resources.weekly' => 5580, 'resources.shadow_essence' => 0)
+  end
+
+  it 'drops a dialog cut short by a reset, whose missing labels are not zeros' do
+    parser.start_element('dialogData')
+    parser.attr('id', 'resources')
+    parser.attr('clear', 't')
+    parser.attrs_done
+    RSpec::Mocks.space.proxy_for(parser).reset
+    parser.reset
+    feed(%(<dialogData id='Buffs'></dialogData>))
+    expect(stored).to be_empty
+    expect(parser.instance_variable_get(:@resource_labels)).to be_nil
+  end
+
   it 'ignores labels outside the resources dialog' do
     feed(%(<dialogData id='Buffs'><label id='voln' value='3:12 ' amount='7'/></dialogData>))
     expect(stored).to be_empty

@@ -43,24 +43,21 @@ module Lich
       end
 
       # GemStone's resources dialog repeats what RESOURCE prints, so
-      # Lich::Resources stays current without the command.
+      # Lich::Resources stays current without the command. A sorcerer's (the
+      # Necrotic Energy profession) leaves shadow essence out at 0.
       # Skipped until GameLoader has loaded Infomon and the character is known.
-      def self.resource_label(id, attributes)
+      def self.resources_dialog(labels)
         return unless defined?(Lich::Resources) && defined?(Lich::Gemstone::Infomon)
         return if XMLData.name.to_s.empty?
 
-        case id
-        when 'profPoints'
-          Lich::Resources.report(type: attributes['name'], weekly: attributes['weekly'], total: attributes['total'])
-        when 'suffused'
-          Lich::Resources.report(type: attributes['name'], suffused: attributes['amount'])
-        when 'voln'
-          Lich::Resources.report(voln_favor: attributes['amount'])
-        when 'covertCharges'
-          Lich::Resources.report(covert_arts_charges: attributes['amount'])
-        when 'shadowEssence'
-          Lich::Resources.report(shadow_essence: attributes['amount'])
-        end
+        points = labels.fetch('profPoints', {})
+        amount = ->(id) { labels.dig(id, 'amount') }
+        essence = amount.call('shadowEssence')
+        essence ||= '0' if points['name'] == 'Necrotic Energy'
+
+        Lich::Resources.report(type: points['name'], weekly: points['weekly'], total: points['total'],
+                               suffused: amount.call('suffused'), voln_favor: amount.call('voln'),
+                               covert_arts_charges: amount.call('covertCharges'), shadow_essence: essence)
       end
 
       # The GemStone creature a standalone <crtrStatus> may update: one already

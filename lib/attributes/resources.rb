@@ -29,7 +29,7 @@ module Lich
     end
 
     # Stores values from the game's resources dialog, as sent (see
-    # Lich::Gemstone::XMLDelta.resource_label). A missing value leaves the
+    # Lich::Gemstone::XMLDelta.resources_dialog). A missing value leaves the
     # stored one alone.
     #
     # A shadow essence count is exact, so from then on {adjust_shadow_essence}

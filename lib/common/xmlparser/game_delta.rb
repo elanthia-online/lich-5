@@ -81,13 +81,14 @@ module Lich
           false
         end
 
-        # Takes one <label> of the game's resources dialog (GemStone's RESOURCE
-        # values, sent whenever one changes). Nothing to do by default.
+        # Takes the game's resources dialog (GemStone's RESOURCE values, all of
+        # them, sent whenever one changes) once it has closed. Nothing to do by
+        # default.
         #
-        # @param id [String] the label's id, e.g. "profPoints"
-        # @param attributes [Hash{String=>String}] the tag's attributes
+        # @param labels [Hash{String=>Hash{String=>String}}] each <label>'s
+        #   attributes by its id, e.g. "profPoints"
         # @return [void]
-        def resource_label(_id, _attributes); end
+        def resources_dialog(_labels); end
       end
 
       # Delta for an unknown or unregistered game.

@@ -350,6 +350,8 @@ module Lich
         # could misapply to an unrelated creature that later reuses the same
         # exist id (ids are recycled - see Creature.targets' notes).
         @pending_crtr_status.clear
+        # A resources dialog cut short is missing labels, which would read as 0.
+        @resource_labels = nil
         @last_room_creature = @mount_rider = nil
         # A reset mid-fragment invalidates the room-objs<->crtrStatus pairing, so
         # drop any captured names and collected ids.
@@ -814,6 +816,9 @@ module Lich
             @obj_before_name = nil
             @obj_after_name = nil
           end
+          if name == 'dialogData' && attributes['id'] == 'resources' && attributes['clear'] == 't'
+            @resource_labels = {} # collected until the dialog closes, see tag_end
+          end
           if name == 'dialogData' and attributes['clear'] == 't' and PSM_3_DIALOG_IDS.include?(attributes["id"])
             @dialogs[attributes["id"]] ||= {}
             @dialogs[attributes["id"]].clear
@@ -1212,8 +1217,8 @@ module Lich
               @level = attributes['value'].slice(/\d+/).to_i
             elsif attributes['id'] == 'encumblurb'
               @encumbrance_full_text = attributes['value']
-            elsif @active_ids.include?('resources')
-              XMLParserDelta.for(XMLData.game).resource_label(attributes['id'], attributes)
+            elsif @resource_labels
+              @resource_labels[attributes['id']] = attributes
             end
           end
           if (name == 'container') and (attributes['id'] == 'stow')
@@ -1656,6 +1661,12 @@ module Lich
               @room_count += 1
               $room_count += 1
             end
+          end
+
+          if name == 'dialogData' && @resource_labels
+            labels = @resource_labels
+            @resource_labels = nil
+            XMLParserDelta.for(XMLData.game).resources_dialog(labels)
           end
 
           if name == 'inv'
