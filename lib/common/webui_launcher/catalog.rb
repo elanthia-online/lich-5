@@ -22,6 +22,11 @@ module Lich
         # lich_settings row holding the player's chosen app-window browser.
         BROWSER_PATH_SETTING = 'webui_launcher_browser_path'
 
+        # lich_settings row holding the Accounts table's sort choice as "column:direction".
+        ACCOUNTS_SORT_SETTING = 'webui_launcher_accounts_sort'
+        ACCOUNTS_SORT_COLUMNS = %w[account character game].freeze
+        ACCOUNTS_SORT_DIRECTIONS = %w[asc desc].freeze
+
         class MasterPasswordRequired < StandardError; end
         class LegacyConversionRequired < StandardError; end
         class InvalidCatalogError < StandardError; end
@@ -119,6 +124,35 @@ module Lich
           true
         rescue StandardError => error
           Lich.log("warning: unable to save launcher browser path: #{error.class}") if Lich.respond_to?(:log)
+          false
+        end
+
+        # Reads the sort the player last chose on the Accounts table.
+        # @return [Hash, nil] :column and :direction strings, or nil when none is
+        #   stored or the stored value names an unknown column or direction
+        def accounts_sort
+          value = Lich.db.get_first_value("SELECT value FROM lich_settings WHERE name='#{ACCOUNTS_SORT_SETTING}';").to_s
+          column, direction = value.strip.split(':', 2)
+          return nil unless ACCOUNTS_SORT_COLUMNS.include?(column) && ACCOUNTS_SORT_DIRECTIONS.include?(direction)
+
+          { column: column, direction: direction }
+        rescue StandardError => error
+          Lich.log("warning: unable to read launcher accounts sort: #{error.class}") if Lich.respond_to?(:log)
+          nil
+        end
+
+        # Persists the Accounts table's sort choice.
+        # @param column [String] one of ACCOUNTS_SORT_COLUMNS
+        # @param direction [String] one of ACCOUNTS_SORT_DIRECTIONS
+        # @return [Boolean] whether the choice was stored
+        def update_accounts_sort(column, direction)
+          return false unless ACCOUNTS_SORT_COLUMNS.include?(column) && ACCOUNTS_SORT_DIRECTIONS.include?(direction)
+
+          Lich.db.execute("INSERT OR REPLACE INTO lich_settings(name,value) values('#{ACCOUNTS_SORT_SETTING}',?);",
+                          ["#{column}:#{direction}"])
+          true
+        rescue StandardError => error
+          Lich.log("warning: unable to save launcher accounts sort: #{error.class}") if Lich.respond_to?(:log)
           false
         end
 

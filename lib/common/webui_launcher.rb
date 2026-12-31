@@ -139,6 +139,7 @@ module Lich
         @failure = nil
         @browser_path_explicit = !browser_path.nil?
         @browser_path = browser_path || (@catalog.browser_path if @catalog.respond_to?(:browser_path))
+        @accounts_sort = (@catalog.accounts_sort if @catalog.respond_to?(:accounts_sort))
         @browser_open = browser_open || lambda do |url|
           handle = Object.new
           Lich::WebUI::BrowserLauncher.open(
@@ -359,7 +360,7 @@ module Lich
             notice: @notice, notify: undelivered_notice_locked, modal: @modal&.dup, catalog_error: @catalog_error,
             manual: @manual.merge(characters: @manual[:characters].dup), active: @active.keys,
             browser_path: @browser_path, draft_entry_key: @draft_entry_key, draft_account_key: @draft_account_key, window_geometry: @window_geometry.dup,
-            frontend_options: @frontend_options.map(&:dup),
+            frontend_options: @frontend_options.map(&:dup), accounts_sort: @accounts_sort&.dup,
           }
         end
       end
