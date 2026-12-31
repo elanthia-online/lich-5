@@ -575,7 +575,7 @@ module Lich
         # account-not-found messaging live there, not here.
         #
         # The game code is validated here rather than only at the CLI boundary: a
-        # direct call carrying a retired code (GSX) or a runtime-only one would
+        # direct call carrying a retired code (LoginHelpers::RETIRED_GAME_CODES) or a runtime-only one would
         # otherwise persist a character record whose game_name is 'Unknown'.
         #
         # @param account [String] Account username

@@ -211,6 +211,31 @@ RSpec.describe Lich::Common::WebUILauncher, 'actual-core workflows' do
     expect(WebUISpecSupport::Launcher::WorkflowFrontendLocator).to have_received(:resolve).with('stormfront', refresh: true).at_least(:once)
   end
 
+  it 'refuses a saved entry on a retired instance with the reason, without unlocking or authenticating' do
+    catalog.entries_value = [entry.with(game_code: 'GSX', game_name: 'GemStone IV Platinum')]
+
+    launcher.saved_launch(event, entry.key)
+
+    expect(catalog.calls).to be_empty
+    expect(authenticator.calls).to be_empty
+    expect(launches).to be_empty
+    expect(launcher.active_operations).to be_empty
+    expect(launcher.send(:render_state)[:notice][:text]).to eq(
+      'GemStone IV Platinum (GSX) has been shut down, so Lich can no longer log in to it. ' \
+      'Remove Aldor from your saved entries.'
+    )
+  end
+
+  it 'gives the retired reason ahead of the Saga custom-launch conflict' do
+    catalog.entries_value = [entry.with(game_code: 'GSX', game_name: 'GemStone IV Platinum', frontend: 'saga',
+                                        custom_launch: '/fixture/custom')]
+
+    launcher.saved_launch(event, entry.key)
+
+    expect(authenticator.calls).to be_empty
+    expect(launcher.send(:render_state)[:notice][:text]).to start_with('GemStone IV Platinum (GSX) has been shut down')
+  end
+
   it 'retains an explicit saved custom command when its stock frontend is not detected' do
     catalog.entries_value = [entry.with(custom_launch: '/fixture/custom')]
     allow(WebUISpecSupport::Launcher::WorkflowFrontendLocator).to receive(:resolve).and_return(nil)

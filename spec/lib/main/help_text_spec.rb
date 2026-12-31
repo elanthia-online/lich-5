@@ -28,6 +28,10 @@ RSpec.describe Lich::Main::HelpText do
       expect(output).to include('require the matching account credentials to be saved in Saga.')
     end
 
+    it 'says --platinum selects DragonRealms Platinum, since GemStone Platinum is shut down' do
+      expect(described_class.render('login')).to match(/^\s*--platinum\s+DragonRealms Platinum \(with --dragonrealms\)$/)
+    end
+
     it 'documents the refresh-characters and add-character account commands' do
       output = described_class.render('accounts')
 

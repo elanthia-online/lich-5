@@ -64,6 +64,10 @@ module Lich
             return decision(:passthrough)
           end
 
+          if Authentication::LoginHelpers.retired_game_code?(target[:game_code])
+            return decision(:error, error: Authentication::LoginHelpers.retired_entry_message(target[:game_code], target[:character]))
+          end
+
           if SagaLaunchPolicy.custom_launch_conflict?(frontend: target[:frontend], custom_launch: target[:custom_launch])
             return decision(:error, error: SagaLaunchPolicy::CUSTOM_LAUNCH_CONFLICT)
           end

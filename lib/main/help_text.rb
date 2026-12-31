@@ -105,7 +105,7 @@ module Lich
             --dragonrealms, --dr
             --shattered
             --fallen
-            --platinum
+            --platinum              DragonRealms Platinum (with --dragonrealms)
             --test
 
           Frontend selection:

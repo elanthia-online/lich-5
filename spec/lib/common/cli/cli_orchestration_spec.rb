@@ -395,9 +395,8 @@ RSpec.describe Lich::Common::CLI::CLIOrchestration do
       expect(Lich::Common::Authentication::CLIPassword).not_to have_received(:add_character)
     end
 
-    # GSX is a retired Simutronics instance kept only for normalizing entries stored
-    # before its retirement; LoginHelpers.valid_game_code? rejects it, and persisting
-    # it would yield a record whose game_name is 'Unknown'.
+    # GSX (GemStone Platinum) is a shut-down instance; LoginHelpers.valid_game_code?
+    # rejects it, and persisting it would yield a record whose game_name is 'Unknown'.
     it 'exits 1 without adding a character for a retired game code' do
       stub_const('ARGV', ['--add-character', 'DOUG', 'Newchar', '--game-code', 'GSX'])
 

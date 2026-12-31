@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative '../authentication/gui'
+require_relative '../authentication/login_helpers'
 require_relative '../frontend'
 require_relative '../frontend_launcher'
 require_relative '../frontend_locator'
@@ -83,7 +84,12 @@ module Lich
         # @param callback [Proc] Callback to execute when play button is clicked
         # @return [void]
         def self.setup_play_button_handler(button, login_info, callback)
-          if launchable_frontend?(login_info)
+          # A saved entry on a shut-down instance can't be played whatever the
+          # client, so its reason comes ahead of the client setup guidance.
+          retired_message = retired_entry_message(login_info)
+          if retired_message
+            button.tooltip_text = retired_message
+          elsif launchable_frontend?(login_info)
             button.tooltip_text = nil
           else
             frontend_name = Frontend.display_name(login_info[:frontend])
@@ -92,6 +98,13 @@ module Lich
 
           button.signal_connect('button-release-event') { |_owner, ev|
             if ev.event_type == Gdk::EventType::BUTTON_RELEASE && ev.button == 1
+              # Refused here, ahead of the client check and the Saga branch,
+              # which never reaches Authentication.authenticate.
+              if retired_message
+                Lich.msgbox(message: retired_message, icon: :error)
+                next true
+              end
+
               unless launchable_frontend?(login_info, refresh: true)
                 Lich.msgbox(
                   message: "#{Frontend.display_name(login_info[:frontend])} is no longer available. Change the Frontend dropdown in Account Management > Accounts, or configure the client in the Frontends tab.",
@@ -155,6 +168,16 @@ module Lich
           return false if custom_launch?(login_info[:custom_launch])
 
           Frontend.canonical_name(login_info[:frontend]) == 'saga'
+        end
+
+        # The reason a saved entry on a shut-down instance (GSX) can't be played.
+        #
+        # @param login_info [Hash] the saved entry; reads :game_code and :char_name
+        # @return [String, nil] the reason, or nil for a live instance
+        def self.retired_entry_message(login_info)
+          return nil unless Authentication::LoginHelpers.retired_game_code?(login_info[:game_code])
+
+          Authentication::LoginHelpers.retired_entry_message(login_info[:game_code], login_info[:char_name])
         end
 
         # Checks machine-local frontend availability without constraining saved
