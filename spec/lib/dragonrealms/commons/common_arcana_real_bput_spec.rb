@@ -186,6 +186,53 @@ RSpec.describe 'DRCA spell helpers through the real DRC.bput' do
     end
   end
 
+  # A sorcerous backlash arrives on the line after "You gesture.", which ends
+  # the cast bput, and the spell fails at every tier. The game names the mana
+  # of the caster's guild, so only the Necromancer's "unfocused" wording used
+  # to set spell-fail; every other guild's backlash read as a cast that went
+  # off. Lines are verbatim from DR logs, December 2026 (Tenuk 12-20 and 12-25
+  # NZ; Lilwea, Nelis, Fidon, Cithrin).
+  describe '.cast? after a sorcerous backlash' do
+    backlash_lines = [
+      'The spell pattern resists the influx of Holy mana and fails completely.',
+      'The spell pattern resists the influx of Holy mana though you are able to channel the worst of the backlash into your nervous system.',
+      'The spell pattern resists the influx of Elemental mana and fails completely.',
+      'The spell pattern resists the influx of Life mana though the backlash leaves you stunned!',
+      'The spell pattern resists the influx of Lunar mana, and a strange burning sensation backwashes from the spell pattern into your body.',
+      'The spell pattern resists the influx of unfocused mana and fails completely.'
+    ]
+
+    backlash_lines.each do |backlash|
+      it "returns false and releases mana for: #{backlash}" do
+        game('cast' => ['You gesture.', backlash], 'release mana' => ["You aren't harnessing any mana."])
+        expect(drca.cast?).to be false
+        expect(sent).to eq(['cast', 'release mana'])
+      end
+    end
+
+    it 'releases the symbiosis as well when the backlashed cast used one' do
+      game(
+        'cast'              => ['You gesture.', backlash_lines.first],
+        'release mana'      => ["You aren't harnessing any mana."],
+        'release symbiosis' => ['You release the Chaos symbiosis.']
+      )
+      expect(drca.cast?('cast', true)).to be false
+      expect(sent).to eq(['cast', 'release mana', 'release symbiosis'])
+    end
+
+    it 'still returns true when the symbiosis took and no backlash line arrived' do
+      game('cast' => ['You gesture.', 'Familiar streams of magic blend with the weave of your Protection from Evil spell and you feel your discipline increase.'])
+      expect(drca.cast?('cast', true)).to be true
+      expect(sent).to eq(['cast'])
+    end
+
+    it 'leaves backfired? to the backfire line: a backlash is not a backfire' do
+      game('cast' => ['You gesture.', backlash_lines.first], 'release mana' => ["You aren't harnessing any mana."])
+      drca.cast?
+      expect(drca.backfired?).to be_falsey
+    end
+  end
+
   # prep_confirmed? (used by ritual and cast_spell) reads the prepared-spell
   # indicator, which the game sets on the same line as its prep reply. Here a
   # prep reply can be held back until the script pauses, as a reply that lands
