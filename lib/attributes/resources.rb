@@ -37,7 +37,7 @@ module Lich
     #
     # @param type [String, nil] the profession's resource, e.g. "Necrotic Energy"
     # @param counts [Hash{Symbol=>String, nil}] :weekly, :total, :suffused,
-    #   :voln_favor or :shadow_essence
+    #   :voln_favor, :covert_arts_charges or :shadow_essence
     # @return [void]
     def self.report(type: nil, **counts)
       Lich::Gemstone::Infomon.set('resources.type', type) unless type.to_s.empty?

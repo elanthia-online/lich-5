@@ -21,6 +21,11 @@ RSpec.describe 'Lich::Common::XMLParser resources dialog' do
     %(<dialogData id='resources' clear='t'><label id='profPoints' value="Essence: 50,000/50,000 (Weekly)     100,000/200,000 (Total)" name="Essence" weekly='50000' weekly_max='50000' total='100000' total_max='200000'/><label id='suffused' value="Suffused Essence: 2,833" name="Essence" amount='2833'/><label id='voln' value="Voln Favor: 666,963,942" amount='666963942'/></dialogData>)
   end
 
+  # Every label at once: a sorcerer in Voln who knows Covert Arts.
+  let(:everything) do
+    %(<dialogData id='resources' clear='t'><label id='profPoints' value="Necrotic Energy: 50,000/50,000 (Weekly)     151,000/200,000 (Total)" name="Necrotic Energy" weekly='50000' weekly_max='50000' total='151000' total_max='200000'/><label id='suffused' value="Suffused Necrotic Energy: 384" name="Necrotic Energy" amount='384'/><label id='voln' value="Voln Favor: 9,681,988" amount='9681988'/><label id='covertCharges' value="Covert Arts Charges: 197/200" amount='197' max='200'/><label id='shadowEssence' value="Accumulated Shadow Essence: 5" amount='5' max='5'/></dialogData>)
+  end
+
   before do
     infomon = Module.new
     stub_const('Lich::Gemstone::Infomon', infomon)
@@ -46,6 +51,13 @@ RSpec.describe 'Lich::Common::XMLParser resources dialog' do
     feed(voln_wizard)
     expect(stored).to eq('resources.type' => 'Essence', 'resources.weekly' => 50_000, 'resources.total' => 100_000,
                          'resources.suffused' => 2833, 'resources.voln_favor' => 666_963_942)
+  end
+
+  it 'stores every value the dialog can carry' do
+    feed(everything)
+    expect(stored).to eq('resources.type' => 'Necrotic Energy', 'resources.weekly' => 50_000, 'resources.total' => 151_000,
+                         'resources.suffused' => 384, 'resources.voln_favor' => 9_681_988,
+                         'resources.covert_arts_charges' => 197, 'resources.shadow_essence' => 5)
   end
 
   it 'ignores labels outside the resources dialog' do
