@@ -40,6 +40,9 @@ module Lich
       @@type_data     = {}
       @@type_cache    = {}
       @@sellable_data = {}
+      # True once the official data file has parsed. The tables can't say so
+      # themselves: a custom file may remove every category and leave them empty.
+      @@data_loaded   = false
 
       # ---------------------------------------------------------------------------
       # Shared identity index - single persistent O(1) lookup pool with TTL.
@@ -248,12 +251,12 @@ module Lich
       def type
         # +load_data+ nils +@@type_data+ (not +{}+) when the data file is missing
         # or corrupt, and returns false rather than raising. Only attempt the load
-        # from the pristine +{}+ state (a nil is falsy under +&&+, so a failed load
+        # when none has succeeded or failed yet (a nil table means it failed, so it
         # isn't retried on every call -- it echoes its error once, then degrades),
         # and guard the lookup so a broken +gameobj-data.xml+ yields +nil+ instead
         # of crashing every +#type+ caller -- including every Inventory::Item,
         # which now exposes this as public API.
-        GameObj.load_data if @@type_data && @@type_data.empty?
+        GameObj.load_data unless @@data_loaded || @@type_data.nil?
         return nil if @@type_data.nil?
 
         cache_key = "#{@noun}|#{@name}|#{full_name}"
@@ -277,7 +280,7 @@ module Lich
       def sellable
         # See +#type+: degrade to +nil+ (loudly once, then quietly) when the data
         # file is missing/corrupt rather than raising on +nil.empty?+/+nil.keys+.
-        GameObj.load_data if @@sellable_data && @@sellable_data.empty?
+        GameObj.load_data unless @@data_loaded || @@sellable_data.nil?
         return nil if @@sellable_data.nil?
 
         matches = matching_data_keys(@@sellable_data)
@@ -1434,12 +1437,36 @@ module Lich
       end
 
       # Loads type and sellable classification data from XML.
-      # Merges custom overrides from +gameobj-custom/gameobj-data.xml+ if present.
+      # Applies the user's +gameobj-custom/gameobj-data.xml+ on top if present.
+      #
+      # A custom +<type>+ or +<sellable>+ entry adds its patterns to the category
+      # of the same name. An optional +action+ attribute changes that:
+      #
+      # - +remove+ drops the category.
+      # - +replace+ uses only the entry's own patterns, discarding the official ones.
+      # - +rename+ moves the category to the name in the +to+ attribute, keeping
+      #   its official patterns and adding any the entry supplies. The new name
+      #   must not already be in use.
+      #
+      # +<type>+ and +<sellable>+ entries are independent, and each kind applies in
+      # file order.
+      #
+      # Scripts look categories up by name, so removing or renaming one affects
+      # every script that uses the official name.
+      #
+      # @example gameobj-custom/gameobj-data.xml
+      #   <data>
+      #     <type name="gem"><name>odd pebble</name></type>
+      #     <type name="toy" action="remove"/>
+      #     <type name="clothing" action="replace"><noun>^(?:hat|coat)$</noun></type>
+      #     <type name="junk" action="rename" to="trash"/>
+      #   </data>
       #
       # @param filename [String, nil] path override; defaults to +DATA_DIR/gameobj-data.xml+
       # @return [Boolean] +true+ on success, +false+ on failure
       def self.load_data(filename = nil)
         primary = filename || File.join(DATA_DIR, 'gameobj-data.xml')
+        @@data_loaded = false
 
         unless File.exist?(primary)
           @@type_data = @@sellable_data = nil
@@ -1452,6 +1479,7 @@ module Lich
           @@sellable_data = {}
           @@type_cache    = {}
           parse_data_file(primary)
+          @@data_loaded = true
         rescue => e
           @@type_data = @@sellable_data = nil
           echo "error: GameObj.load_data: #{e}"
@@ -1811,7 +1839,8 @@ module Lich
         end
 
         # Parses an XML data file, populating +@@type_data+ and +@@sellable_data+.
-        # When +merge: true+, existing patterns are merged via +Regexp.union+.
+        # When +merge: true+, existing patterns are merged via +Regexp.union+ and
+        # +action+ attributes are honored (see {load_data}).
         #
         # Uses Ox in generic mode. skip: :skip_none keeps the regex text in
         # +<name>/<noun>/<full_name>/<exclude>+ verbatim. Unlike the permissive SAX parser,
@@ -1842,15 +1871,73 @@ module Lich
             key = e['name'] # the name="..." attribute, not the <name> child
             next unless key
 
-            target[key] ||= {}
-            %i[name noun full_name exclude].each do |field|
-              text = e.locate(field.to_s).first&.text
-              next if text.nil? || text.empty?
+            patterns = parse_entry_patterns(e)
+            if merge
+              key = apply_custom_action(e, section, target)
+              next unless key
+            end
 
-              regexp = Regexp.new(text)
+            target[key] ||= {}
+            patterns.each do |field, regexp|
               target[key][field] = merge ? GameObj.merge_data(target[key][field], regexp) : regexp
             end
           end
+        end
+
+        # Compiles the pattern children of a +<type>+ or +<sellable>+ element.
+        #
+        # @param element [Ox::Element]
+        # @return [Hash{Symbol => Regexp}] only the fields that have text
+        def parse_entry_patterns(element)
+          %i[name noun full_name exclude].each_with_object({}) do |field, patterns|
+            text = element.locate(field.to_s).first&.text
+            patterns[field] = Regexp.new(text) unless text.nil? || text.empty?
+          end
+        end
+
+        # Applies a custom entry's +action+ attribute to the target hash.
+        #
+        # @param element [Ox::Element] the custom +<type>+ or +<sellable>+ element
+        # @param section [String] 'type' or 'sellable', for messages
+        # @param target  [Hash]
+        # @return [String, nil] the category the entry's patterns belong to, or
+        #   +nil+ when there is nothing left to merge
+        def apply_custom_action(element, section, target)
+          key    = element['name']
+          action = element['action']
+          return key if action.nil?
+
+          label = "#{section} \"#{key}\" action=\"#{action}\""
+          unless %w[remove replace rename].include?(action)
+            return skip_custom_entry(label, 'unknown action (use remove, replace or rename)')
+          end
+          return skip_custom_entry(label, 'no such category') unless target.key?(key)
+
+          case action
+          when 'remove'
+            target.delete(key)
+            nil
+          when 'replace'
+            target[key] = {}
+            key
+          when 'rename'
+            new_key = element['to']
+            return skip_custom_entry(label, 'missing the to="new name" attribute') if new_key.to_s.empty?
+            return skip_custom_entry(label, "\"#{new_key}\" already exists") if target.key?(new_key)
+
+            target.transform_keys!(key => new_key)
+            new_key
+          end
+        end
+
+        # Reports a custom entry that could not be applied.
+        #
+        # @param label  [String]
+        # @param reason [String]
+        # @return [nil]
+        def skip_custom_entry(label, reason)
+          echo "warning: Custom GameObj.load_data: skipped #{label}: #{reason}"
+          nil
         end
       end
     end

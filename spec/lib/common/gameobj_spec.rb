@@ -690,6 +690,119 @@ RSpec.describe Lich::Common::GameObj do
       end
     end
 
+    describe 'custom file actions' do
+      around { |example| Dir.mktmpdir { |dir| @dir = dir and example.run } }
+
+      let(:official) do
+        <<~XML
+          <data>
+            <type name="gem"><name>ruby</name><exclude>fake</exclude></type>
+            <type name="toy"><name>doll</name></type>
+            <type name="clothing"><noun>coat</noun><exclude>torn</exclude></type>
+            <sellable name="gem"><name>ruby</name></sellable>
+          </data>
+        XML
+      end
+
+      def load_custom(entries, base: official)
+        Dir.mkdir(File.join(@dir, 'gameobj-custom'))
+        File.write(File.join(@dir, 'gameobj-data.xml'), base)
+        File.write(File.join(@dir, 'gameobj-custom', 'gameobj-data.xml'), "<data>#{entries}</data>")
+        stub_const('DATA_DIR', @dir)
+        described_class.load_data
+      end
+
+      def type_of(name)
+        described_class.new('801', name.split.last, name).type
+      end
+
+      it 'removes a category without touching the sellable of the same name' do
+        expect(load_custom('<type name="gem" action="remove"/>')).to be(true)
+
+        expect(described_class.type_data.keys).to eq(%w[toy clothing])
+        expect(type_of('uncut ruby')).to be_nil
+        expect(described_class.new('802', 'ruby', 'uncut ruby').sellable).to eq('gem')
+      end
+
+      it 'replaces every official pattern, including the exclude' do
+        load_custom('<type name="clothing" action="replace"><noun>hat</noun></type>')
+
+        expect(type_of('wool coat')).to be_nil
+        expect(type_of('torn hat')).to eq('clothing')
+        expect(described_class.type_data['clothing'].keys).to eq([:noun])
+      end
+
+      it 'renames a category in place, keeping official patterns and adding its own' do
+        load_custom('<type name="gem" action="rename" to="jewels"><name>pebble</name></type>')
+
+        expect(described_class.type_data.keys).to eq(%w[jewels toy clothing])
+        expect(type_of('uncut ruby')).to eq('jewels')
+        expect(type_of('odd pebble')).to eq('jewels')
+        expect(type_of('fake ruby')).to be_nil
+      end
+
+      it 'applies entries in file order' do
+        load_custom(<<~XML)
+          <type name="gem" action="rename" to="held"/>
+          <type name="toy" action="rename" to="gem"/>
+          <type name="held" action="rename" to="toy"/>
+        XML
+
+        expect(type_of('uncut ruby')).to eq('toy')
+        expect(type_of('rag doll')).to eq('gem')
+      end
+
+      it 'does not re-read the files on #type or #sellable when every category is removed' do
+        load_custom(<<~XML)
+          <type name="gem" action="remove"/>
+          <type name="toy" action="remove"/>
+          <type name="clothing" action="remove"/>
+          <sellable name="gem" action="remove"/>
+        XML
+        allow(described_class).to receive(:load_data).and_call_original
+        ruby = described_class.new('803', 'ruby', 'uncut ruby')
+
+        expect(ruby.type).to be_nil
+        expect(ruby.sellable).to be_nil
+        expect(described_class).not_to have_received(:load_data)
+      end
+
+      it 'does not re-read the files on #sellable when only the sellable categories are removed' do
+        load_custom('<sellable name="gem" action="remove"/>')
+        allow(described_class).to receive(:load_data).and_call_original
+
+        expect(described_class.new('804', 'ruby', 'uncut ruby').sellable).to be_nil
+        expect(described_class).not_to have_received(:load_data)
+      end
+
+      {
+        'an unknown action'                  => ['<type name="gem" action="delete"/>', /unknown action/],
+        'a category that does not exist'     => ['<type name="gme" action="remove"/>', /"gme".*no such category/],
+        'a rename without a new name'        => ['<type name="gem" action="rename"/>', /missing the to=/],
+        'a rename onto an existing category' => ['<type name="gem" action="rename" to="toy"/>', /"toy" already exists/]
+      }.each do |problem, (entry, warning)|
+        it "warns about and skips #{problem}, still applying later entries" do
+          expect(load_custom("#{entry}<type name=\"clothing\" action=\"remove\"/>")).to be(true)
+
+          expect(described_class).to have_received(:echo).with(warning).once
+          expect(described_class.type_data.keys).to eq(%w[gem toy])
+          expect(type_of('uncut ruby')).to eq('gem')
+        end
+      end
+
+      it 'keeps the official category when a replacement pattern is invalid' do
+        expect(load_custom('<type name="gem" action="replace"><name>(</name></type>')).to be(false)
+
+        expect(type_of('uncut ruby')).to eq('gem')
+      end
+
+      it 'ignores action attributes in the official file' do
+        load_custom('', base: '<data><type name="gem" action="remove"><name>ruby</name></type></data>')
+
+        expect(type_of('uncut ruby')).to eq('gem')
+      end
+    end
+
     it 'preserves verbatim whitespace in classification regexes' do
       # type/name patterns are compiled to regexes and matched against the
       # object name. The loader must not collapse the double space, or an item
@@ -750,12 +863,16 @@ RSpec.describe Lich::Common::GameObj do
       stub_const('DATA_DIR', Dir.mktmpdir)
       described_class.class_variable_set(:@@type_data, {})
       described_class.class_variable_set(:@@sellable_data, {})
+      described_class.class_variable_set(:@@data_loaded, false)
       obj = described_class.new('900', 'rapier', 'a rapier')
+
+      allow(described_class).to receive(:load_data).and_call_original
 
       expect { obj.type }.not_to raise_error # first call: load_data fails, data -> nil
       expect(obj.type).to be_nil # later call: nil data, reload guard holds
       expect { obj.sellable }.not_to raise_error
       expect(obj.sellable).to be_nil
+      expect(described_class).to have_received(:load_data).once # a failed load is not retried
     end
 
     it 'reload delegates to load_data with filename' do
