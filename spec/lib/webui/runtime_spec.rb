@@ -1701,6 +1701,78 @@ RSpec.describe Lich::WebUI::Runtime do
     end
   end
 
+  describe 'stale-generation refusals' do
+    let(:page) do
+      # A text change keeps the strict generation check (a toggle or plain
+      # button press would be applied against the current tree instead).
+      registry.register(Lich::WebUI::Page.new(owner: owner, id: 'stale', title: 'Stale') do
+        text_input(key: 'query', value: '', change_mode: :input, on: { change: proc {} })
+      end)
+    end
+
+    def attach_as(connection, version)
+      address = registry.address_for(page)
+      runtime.handle(connection, type: 'attach', page: address, version: version)
+      [address, connection.sent.last]
+    end
+
+    def refuse_stale(connection, address, render)
+      runtime.handle(connection, type: 'event', page: address, cid: render.dig('tree', 'children', 0, 'cid'),
+                                 event: 'change', generation: render['generation'] - 1, payload: { value: 'x' }, request: 9)
+    end
+
+    it 'names the delivered generation and sends no second copy of the page to a 2.54 browser' do
+      address, = attach_as(first_connection, '2.54.0')
+      runtime.refresh(page)
+      render = first_connection.sent.last
+      before = first_connection.sent.size
+
+      expect(refuse_stale(first_connection, address, render)).to eq(:refused)
+      refusal = { 'type' => 'refusal', 'reason' => 'stale_generation', 'message' => 'Message refused', 'page' => address,
+                  'cid' => render.dig('tree', 'children', 0, 'cid'), 'event' => 'change', 'request' => 9,
+                  'generation' => render['generation'] }
+      expect(first_connection.sent.drop(before)).to eq([refusal])
+    end
+
+    it 'still sends the page after the refusal to a browser older than 2.54' do
+      address, = attach_as(second_connection, '2.53.0')
+      runtime.refresh(page)
+      render = second_connection.sent.last
+      before = second_connection.sent.size
+
+      refuse_stale(second_connection, address, render)
+      refusal, resent = second_connection.sent.drop(before)
+      expect(refusal).to include('type' => 'refusal', 'generation' => render['generation'])
+      expect(resent).to include('type' => 'render', 'generation' => render['generation'])
+    end
+
+    it 'decides per connection, so one old browser does not cost a current one the saving' do
+      current_address, = attach_as(first_connection, '2.54.0')
+      attach_as(second_connection, '2.53.0')
+      runtime.refresh(page)
+
+      refuse_stale(first_connection, current_address, first_connection.sent.last)
+      refuse_stale(second_connection, current_address, second_connection.sent.last)
+      expect(first_connection.sent.last['type']).to eq('refusal')
+      expect(second_connection.sent.last['type']).to eq('render')
+    end
+
+    it 'forgets a browser version when its connection goes away' do
+      attach_as(first_connection, '2.54.0')
+      expect(runtime.instance_variable_get(:@refusal_replays)).to eq('connection-one' => true)
+      runtime.disconnect(first_connection)
+      expect(runtime.instance_variable_get(:@refusal_replays)).to be_empty
+    end
+
+    it 'gives other refusals no generation' do
+      address, render = attach_as(first_connection, '2.54.0')
+      runtime.handle(first_connection, type: 'event', page: address, cid: 'page:stale/button:forged', event: 'activate',
+                                       generation: render['generation'], payload: {})
+      expect(first_connection.sent.last).to include('reason' => 'component_id')
+      expect(first_connection.sent.last).not_to have_key('generation')
+    end
+  end
+
   describe 'stale wheel movement' do
     # A page that redraws several times a second advances its generation while
     # wheel notches are in flight. Each notch is a relative movement over one
@@ -1817,78 +1889,6 @@ RSpec.describe Lich::WebUI::Runtime do
       expect(wheel(address, old, players, 5)).to eq(:refused)
       drain
       expect(taken).to be_empty
-    end
-  end
-
-  describe 'stale-generation refusals' do
-    let(:page) do
-      # A text change keeps the strict generation check (a toggle or plain
-      # button press would be applied against the current tree instead).
-      registry.register(Lich::WebUI::Page.new(owner: owner, id: 'stale', title: 'Stale') do
-        text_input(key: 'query', value: '', change_mode: :input, on: { change: proc {} })
-      end)
-    end
-
-    def attach_as(connection, version)
-      address = registry.address_for(page)
-      runtime.handle(connection, type: 'attach', page: address, version: version)
-      [address, connection.sent.last]
-    end
-
-    def refuse_stale(connection, address, render)
-      runtime.handle(connection, type: 'event', page: address, cid: render.dig('tree', 'children', 0, 'cid'),
-                                 event: 'change', generation: render['generation'] - 1, payload: { value: 'x' }, request: 9)
-    end
-
-    it 'names the delivered generation and sends no second copy of the page to a 2.54 browser' do
-      address, = attach_as(first_connection, '2.54.0')
-      runtime.refresh(page)
-      render = first_connection.sent.last
-      before = first_connection.sent.size
-
-      expect(refuse_stale(first_connection, address, render)).to eq(:refused)
-      refusal = { 'type' => 'refusal', 'reason' => 'stale_generation', 'message' => 'Message refused', 'page' => address,
-                  'cid' => render.dig('tree', 'children', 0, 'cid'), 'event' => 'change', 'request' => 9,
-                  'generation' => render['generation'] }
-      expect(first_connection.sent.drop(before)).to eq([refusal])
-    end
-
-    it 'still sends the page after the refusal to a browser older than 2.54' do
-      address, = attach_as(second_connection, '2.53.0')
-      runtime.refresh(page)
-      render = second_connection.sent.last
-      before = second_connection.sent.size
-
-      refuse_stale(second_connection, address, render)
-      refusal, resent = second_connection.sent.drop(before)
-      expect(refusal).to include('type' => 'refusal', 'generation' => render['generation'])
-      expect(resent).to include('type' => 'render', 'generation' => render['generation'])
-    end
-
-    it 'decides per connection, so one old browser does not cost a current one the saving' do
-      current_address, = attach_as(first_connection, '2.54.0')
-      attach_as(second_connection, '2.53.0')
-      runtime.refresh(page)
-
-      refuse_stale(first_connection, current_address, first_connection.sent.last)
-      refuse_stale(second_connection, current_address, second_connection.sent.last)
-      expect(first_connection.sent.last['type']).to eq('refusal')
-      expect(second_connection.sent.last['type']).to eq('render')
-    end
-
-    it 'forgets a browser version when its connection goes away' do
-      attach_as(first_connection, '2.54.0')
-      expect(runtime.instance_variable_get(:@refusal_replays)).to eq('connection-one' => true)
-      runtime.disconnect(first_connection)
-      expect(runtime.instance_variable_get(:@refusal_replays)).to be_empty
-    end
-
-    it 'gives other refusals no generation' do
-      address, render = attach_as(first_connection, '2.54.0')
-      runtime.handle(first_connection, type: 'event', page: address, cid: 'page:stale/button:forged', event: 'activate',
-                                       generation: render['generation'], payload: {})
-      expect(first_connection.sent.last).to include('reason' => 'component_id')
-      expect(first_connection.sent.last).not_to have_key('generation')
     end
   end
 
