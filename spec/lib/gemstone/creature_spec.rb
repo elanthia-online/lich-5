@@ -443,7 +443,8 @@ RSpec.describe Lich::Gemstone::CreatureInstance do
       expect(creature.current_hp).to eq(creature.max_hp)
       expect(creature.max_hp).to be_positive
       expect(creature.dead?).to be false
-      expect(creature.valid_target?).to be true
+      # an animal: its tag never says hostile
+      expect(creature.valid_target?).to be false
     end
 
     it 'keeps inferred damage running in parallel and uses it when server health disappears' do
@@ -579,6 +580,26 @@ RSpec.describe Lich::Gemstone::CreatureInstance do
     it 'excludes animated decoys but keeps the animated slush exception' do
       expect(described_class.register('animated corpse', 1).valid_target?).to be false
       expect(described_class.register('animated slush', 2).valid_target?).to be true
+    end
+
+    # Tags from GS4 XML logs: a summoned imp's never says hostile.
+    it 'excludes a summoned minion, which <crtrStatus> never reports hostile' do
+      imp = described_class.register('ember-eyed grey-skinned imp', 1, 'imp')
+      imp.sync_crtr_status('health' => '300', 'maxhealth' => '300', 'ascended' => '1', 'challenging' => '1')
+      expect(imp.valid_target?).to be false
+    end
+
+    it "keeps an enemy necromancer's animated corpse, which is reported hostile" do
+      troll = described_class.register('animated tomb troll', 1, 'troll')
+      troll.sync_crtr_status('hostile' => '1', 'inferior' => '1')
+      expect(troll.valid_target?).to be true
+    end
+
+    it 'keeps an enemy that Sympathy turned sympathetic' do
+      creature = described_class.register('sea nymph', 1)
+      creature.sync_crtr_status('hostile' => '1')
+      creature.sync_crtr_status('sympathetic' => '1')
+      expect(creature.valid_target?).to be true
     end
 
     it 'excludes appendage/limb sub-targets but keeps the named kraken tentacle exception' do

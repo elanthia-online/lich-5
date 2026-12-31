@@ -144,6 +144,10 @@ module Lich
 
         # Divine Wrath's bracket: the caster's own opening (the deity's name
         # follows), and the line a nearby cleric's spell ends with.
+        # Glimpse of Misfortune (730): the line that opens or shatters the rift
+        # names its caster, and the per-creature lines after it in the same
+        # chunk do not.
+        RIFT_OPENING = /\A(?:You|(?<caster>[A-Z][a-z]+)) (?:runs? (?:your|his|her|its|their) hand through the air, and |clench(?:es)? (?:your|his|her|its|their) fist in a twisting motion\.)/.freeze
         WRATH_OWN_OPENING = 'you pour your soul into an appeal to'
         WRATH_CLOSING = /\A(?<caster>[A-Z][a-z]+)'s gaze refocuses again/.freeze
 
@@ -486,6 +490,7 @@ module Lich
           last_caster = nil
           # Whose Divine Wrath cast this chunk's rounds follow (see wrath_owner).
           wrath_caster = nil
+          rift_caster = nil
           # Whose bow-raise this chunk's volley rounds follow (see volley_owner).
           volley_archer = nil
           # The vine that lashed last in this chunk, and its events so far.
@@ -1070,6 +1075,12 @@ module Lich
               end
             end
 
+            # Glimpse of Misfortune: whose rift this chunk opens or shatters.
+            if (line.include?('hand through the air') || line.include?('fist in a twisting motion')) &&
+               (rift = RIFT_OPENING.match(line.gsub(Parser::TAG_PATTERN, '')))
+              rift_caster = rift[:caster] || :self
+            end
+
             # Divine Wrath: our own opening makes its rounds ours; a nearby
             # cleric's closing line ends theirs.
             if line.include?(WRATH_OWN_OPENING)
@@ -1603,6 +1614,8 @@ module Lich
                         elsif attack[:name] == :divine_wrath && attack[:attacker].nil? && !our_2p
                           wrath_caster = cast_by if cast_by
                           wrath_owner(wrath_caster, chunk_at)
+                        elsif attack[:name] == :glimpse_of_misfortune
+                          { owner: rift_caster, target: nil }
                         elsif attack[:name] == :volley
                           volley_owner(volley_archer, chunk_at)
                         elsif attack[:name] == :immolation

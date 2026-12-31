@@ -1421,6 +1421,42 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, ".parse" do
       expect(infomon.table[key: k][:value]).to be_nil
     end
 
+    context "shadow essence" do
+      # Lines from GS4 XML logs (2026-12-31); the label shares its line with the message.
+      let(:label) { %(<dialogData id='resources' clear='t'><label id='suffused' value="Suffused Necrotic Energy: 0" name="Necrotic Energy" amount='0'/><label id='shadowEssence' value="Accumulated Shadow Essence: 4" amount='4' max='5'/></dialogData>) }
+      let(:empower) { "You reach deep within yourself and draw upon your stored shadow essence.  It spills out around your feet as roiling shadow before you send it billowing across the ground toward your minions." }
+      let(:channel_imp) { "Focusing on the bond to a bat-eared grey-skinned imp, you force shadow essence into him, the dark energy feeding his otherworldly essence as his wounds seal over." }
+      let(:channel_animate) { "Focusing on the bond to your animate, you force shadow essence into an animated troll, leveraging its broken life forces.  The backlash of sorcerous violence with the necrotic energy of the troll ends in the unnatural revitalization of its animate matter." }
+      let(:summon) { "You begin shaping your shadow essence into a familiar sigil.  With a quick flick of the wrist, you send your sigil hurtling through the planes as a missive beckoning a bent-spined earth-stained skeleton to your will." }
+
+      before do
+        require 'gemstone/infomon/xmlparser'
+        Lich::Gemstone::Infomon.shadow_essence_reported = nil
+        Lich::Gemstone::Infomon::Parser.parse("Accumulated Shadow Essence: 5")
+      end
+
+      after { Lich::Gemstone::Infomon.shadow_essence_reported = nil }
+
+      it "takes the count the game reports, without subtracting the message's cost again" do
+        Lich::Gemstone::Infomon::XMLParser.parse(label + empower)
+        Lich::Gemstone::Infomon::Parser.parse(empower)
+        expect(Lich::Resources.shadow_essence).to eq(4)
+      end
+
+      it "ignores the resources dialog's other amounts" do
+        Lich::Gemstone::Infomon::XMLParser.parse(%(<dialogData id='resources' clear='t'><label id='suffused' value="Suffused Necrotic Energy: 0" amount='0'/></dialogData>))
+        expect(Lich::Resources.shadow_essence).to eq(5)
+      end
+
+      it "subtracts one per message while the game has reported no count" do
+        counts = [empower, channel_imp, channel_animate, summon].map do |line|
+          Lich::Gemstone::Infomon::Parser.parse(line)
+          Lich::Resources.shadow_essence
+        end
+        expect(counts).to eq([4, 3, 2, 1])
+      end
+    end
+
     it "keeps relative updates across a failed write" do
       infomon = Lich::Gemstone::Infomon
       gain = "You violently shatter the bond on the soul of the troll.  As you draw it into yourself, you manipulate the chaotic and broken life forces, forming shadow essence."

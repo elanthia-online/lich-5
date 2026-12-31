@@ -21,5 +21,14 @@ RSpec.describe Lich::Gemstone::ActiveSpell do
       expect(update_spell_durations.values[2]).to eq(%[2023-03-16 18:35:20.205097 -0400])
       expect(update_spell_durations.keys[17]).to eq(%[Mage Armor])
     end
+
+    it 'reads coup de grace and shout buffs as Shout, but not Empowered Minions' do
+      names, = described_class.get_spell_info({ 'Empowered (+20)' => 'a' })
+      expect(names).to eq(['Shout'])
+
+      names, durations = described_class.get_spell_info({ 'Empowered Minions' => 'b' })
+      expect(names).to eq(['Empowered Minions'])
+      expect(durations).to eq('Empowered Minions' => 'b')
+    end
   end
 end

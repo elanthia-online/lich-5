@@ -42,7 +42,7 @@ module Lich
               spell_update_names.push('Burst of Swiftness')
             end
             next
-          when /Empowered/
+          when /\AEmpowered \(/
             makeychange << k
             spell_update_names.push('Shout')
             next
@@ -73,7 +73,7 @@ module Lich
             spell_update_durations['Surge of Strength'] = spell_update_durations.delete changekey
           when /Enh\. (?:Dexterity|Agility)/
             spell_update_durations['Burst of Swiftness'] = spell_update_durations.delete changekey
-          when /Empowered/
+          when /\AEmpowered \(/
             spell_update_durations['Shout'] = spell_update_durations.delete changekey
           when /Multi-Strike/
             spell_update_durations['MStrike Cooldown'] = spell_update_durations.delete changekey

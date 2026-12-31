@@ -57,7 +57,11 @@ module Lich
           ShadowEssenceGain = /^You violently shatter the bond on the soul of the .+\.  As you draw it into yourself, you manipulate the chaotic and broken life forces, forming shadow essence\./.freeze
           ShadowEssenceCap = /^You begin to sacrifice your victim but immediately sense that it would overwhelm you with shadow essence\./.freeze
           SacrificeMana = /^You summon the shadow essence from the inner depths of your body, surrounding yourself in a dark halo of power\.  You will the shadows into the eddies and currents of the flows of essence around you, spreading through them like blackened veins of corruption\.  The surroundings glow with silent anguish\.  Everything around you becomes pale and enervated with discoloration, like the life has been drained out of the world\.  There is a flood of power as you feel (?<amount>\d+) mana surge into you!$/.freeze
-          SacrificeChannel = /^Focusing on the bond to your animate, you force shadow essence into .+, leveraging its broken life forces\.  The backlash of sorcerous violence with the necrotic energy of the \w+ ends in the unnatural revitalization of its animate matter\.$/.freeze
+          # the rest of the line differs by minion (animated corpse, summoned imp)
+          SacrificeChannel = /^Focusing on the bond to .+?, you force shadow essence into /.freeze
+          SacrificeEmpower = /^You reach deep within yourself and draw upon your stored shadow essence\./.freeze
+          # Major Summoning (725) by name: PREP 725, SUMMON {creature}
+          SummonMinion = /^You begin shaping your shadow essence into a familiar sigil\./.freeze
           SacrificeInfest = /^Mastering the struggle against the frantic rush of stolen power, you unleash a dark haze of necrosis upon your unfortunate victim\.  With a small smirk, you force the sickly currents of shadow essence from your body, commanding them to seek and infest .+\.$/.freeze
           SacrificeFate = /^You close your eyes momentarily and visualize the strands of fate that tie together the firmament\.  Identifying a susceptible star, you compel the shadow essence within you to corrupt it\.$/.freeze
           SacrificeShift = /^Summoning the shadow essence within yourself, you will it to bleed through the veil, exposing your mind to the vast abyss of cosmic horror\.  Countless possible gateways reveal themselves, with runes hidden in the fabric of reality\.$/.freeze
@@ -155,7 +159,7 @@ module Lich
                       AccountName, AccountSubscription, ProfileStart, ProfileName, ProfileProfession, ProfileRaceGender,
                       ProfileHouseCHE, ResignCHE, ResignConfirmCHE,
                       ShadowEssence, ShadowEssenceGain, ShadowEssenceCap, SacrificeMana, SacrificeChannel, SacrificeInfest,
-                      SacrificeFate, SacrificeShift, GemstoneDust, EnhanciveStart, EnhanciveStat, EnhanciveSkillsSection,
+                      SacrificeFate, SacrificeShift, SacrificeEmpower, SummonMinion, GemstoneDust, EnhanciveStart, EnhanciveStat, EnhanciveSkillsSection,
                       EnhanciveSkillRanks, EnhanciveSkillBonus, EnhanciveResourcesSection, EnhanciveResource,
                       EnhanciveMartialSection, EnhanciveMartialSkill, EnhanciveSpellsSection, EnhanciveSpells,
                       EnhanciveStatisticsSection, EnhanciveStatistic, EnhanciveEnd, EnhanciveNone,
@@ -229,6 +233,18 @@ module Lich
             [EnhanciveStats, EnhanciveSkills, EnhanciveResources,
              EnhanciveMartial, EnhanciveSpells, EnhanciveStatistics].include?(@state)
           end
+        end
+
+        # Adjusts the shadow essence count from a game message. Does nothing
+        # once the game reports the count itself (XMLParser.parse_shadow_essence),
+        # which would otherwise count the same change twice.
+        #
+        # @param change [Integer] essence gained, or negative for spent
+        # @return [void]
+        def self.adjust_shadow_essence(change)
+          return if Infomon.shadow_essence_reported
+
+          Infomon.set('resources.shadow_essence', (Lich::Resources.shadow_essence.to_i + change).clamp(0, 5))
         end
 
         def self.find_cat(category)
@@ -549,7 +565,7 @@ module Lich
               Infomon.set('resources.shadow_essence', match[:essence].to_i.clamp(0, 5))
               :ok
             when Pattern::ShadowEssenceGain
-              Infomon.set('resources.shadow_essence', (Lich::Resources.shadow_essence.to_i + 1).clamp(0, 5))
+              adjust_shadow_essence(1)
               :ok
             when Pattern::ShadowEssenceCap
               Infomon.set('resources.shadow_essence', 5)
@@ -567,10 +583,11 @@ module Lich
 
               # Estimate of essences used
               essences_used = (((match[:amount].to_i - mana_per_essence) / (base_mana * 0.5))).round.clamp(1, 5)
-              Infomon.set('resources.shadow_essence', (Lich::Resources.shadow_essence.to_i - essences_used).clamp(0, 5))
+              adjust_shadow_essence(-essences_used)
               :ok
-            when Pattern::SacrificeChannel, Pattern::SacrificeInfest, Pattern::SacrificeFate, Pattern::SacrificeShift
-              Infomon.set('resources.shadow_essence', (Lich::Resources.shadow_essence.to_i - 1).clamp(0, 5))
+            when Pattern::SacrificeChannel, Pattern::SacrificeInfest, Pattern::SacrificeFate, Pattern::SacrificeShift,
+                 Pattern::SacrificeEmpower, Pattern::SummonMinion
+              adjust_shadow_essence(-1)
               :ok
             when Pattern::GigasArtifactFragments
               match = Regexp.last_match
