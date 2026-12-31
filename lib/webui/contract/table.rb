@@ -61,8 +61,8 @@ module Lich
         row_drop: event(record(source: property(CID, required: true), row: property(IDENT, required: true)), terminal: true),
         row_activate: event(record(row: property(IDENT, required: true), column: property(IDENT)), terminal: true),
         # Cursor and selection changes are already visible in the client. An
-        # automatic refresh would invalidate the following activation (including
-        # its one stale-generation retry). Callback-authored edits still refresh.
+        # automatic refresh would move the generation under the following
+        # activation for nothing. Callback-authored edits still refresh.
         cursor_change: event(record(row: property(IDENT, required: true), column: property(IDENT))),
         selection_change: event(record(rows: property(array(IDENT, max: BOUNDS[:table_rows]), required: true))),
         cell_edit: event(record(
