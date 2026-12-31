@@ -14,7 +14,7 @@
   witherable: nil,
   sympathy: nil,
   muggable: nil,
-  sleepable: true,
+  sleepable: nil,
   boss: false,
   boss_type: nil,
   otherclass: [],
@@ -123,9 +123,7 @@
     stand: [
       "A titanic stygian roc scrabbles at the ground with its huge talons as it struggles to get upright, hindered by its immense size."
     ],
-    ambient: [
-      "A titanic stygian roc is flying far out of your reach!"
-    ],
+    ambient: [],
     attacks: {
       claw: [
         "Swooping low on a current of air, a titanic stygian roc rakes at you from above with its immense claws!"
@@ -148,8 +146,9 @@
     },
     info: {
       general: [
-        "Measured from December 2026 session logs (one Empath, melee).",
-        "33 individuals all showed 750 hit points. Fewer rolls than the others: 10 attacks on the hunter, 38 swings and 9 casts against it."
+        "Measured from December 2026 session logs (one Empath, melee). The ranges include readings taken while the creature was stunned, prone or under a debuff, so the low end of each is below its normal value.",
+        "33 individuals all showed 750 hit points. Fewer rolls than the others: 10 attacks on the hunter, 38 swings and 9 casts against it.",
+        "While it flies, a melee attack on it is answered with \"A titanic stygian roc is flying far out of your reach!\" (678 times)."
       ],
       class_tips: {
         cleric: [],

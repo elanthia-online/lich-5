@@ -14,11 +14,11 @@
   witherable: nil,
   sympathy: nil,
   muggable: nil,
-  sleepable: true,
+  sleepable: nil,
   boss: false,
   boss_type: nil,
   otherclass: [
-    "Non-corporeal"
+    "Non-corporeal undead"
   ],
   bcs: nil,
   max_hp: 300,
@@ -181,7 +181,7 @@
     },
     info: {
       general: [
-        "Measured from December 2026 session logs (one Empath, melee).",
+        "Measured from December 2026 session logs (one Empath, melee). The ranges include readings taken while the creature was stunned, prone or under a debuff, so the low end of each is below its normal value.",
         "Takes hits on the non-corporeal critical table and is immune to punctures; no skin was ever offered. Undead: holy fire flares land on it. 266 individuals all showed 300 hit points."
       ],
       class_tips: {

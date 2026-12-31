@@ -161,8 +161,8 @@
     },
     info: {
       general: [
-        "Measured from December 2026 session logs (one Empath, melee).",
-        "Level is from the GSWiki Crystalhall page. 280 individuals all showed 325 hit points; none was ever seen asleep."
+        "Measured from December 2026 session logs (one Empath, melee). The ranges include readings taken while the creature was stunned, prone or under a debuff, so the low end of each is below its normal value.",
+        "Level is from the GSWiki Crystalhall page. 280 individuals all showed 325 hit points."
       ],
       class_tips: {
         cleric: [],

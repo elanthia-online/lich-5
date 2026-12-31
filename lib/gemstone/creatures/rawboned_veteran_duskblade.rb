@@ -14,7 +14,7 @@
   witherable: nil,
   sympathy: nil,
   muggable: nil,
-  sleepable: true,
+  sleepable: nil,
   boss: false,
   boss_type: nil,
   otherclass: [],
@@ -163,7 +163,7 @@
     },
     info: {
       general: [
-        "Measured from December 2026 session logs (one Empath, melee).",
+        "Measured from December 2026 session logs (one Empath, melee). The ranges include readings taken while the creature was stunned, prone or under a debuff, so the low end of each is below its normal value.",
         "286 individuals all showed 375 hit points."
       ],
       class_tips: {

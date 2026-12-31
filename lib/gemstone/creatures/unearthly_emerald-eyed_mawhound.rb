@@ -8,16 +8,18 @@
   family: "Canine",
   type: "Quadruped",
   undead: true,
-  blood: true,
+  blood: nil,
   bones: nil,
   limbs: nil,
   witherable: nil,
   sympathy: nil,
   muggable: nil,
-  sleepable: true,
+  sleepable: nil,
   boss: false,
   boss_type: nil,
-  otherclass: [],
+  otherclass: [
+    "Corporeal undead"
+  ],
   bcs: nil,
   max_hp: 500,
   speed: nil,
@@ -158,7 +160,7 @@
     },
     info: {
       general: [
-        "Measured from December 2026 session logs (one Empath, melee).",
+        "Measured from December 2026 session logs (one Empath, melee). The ranges include readings taken while the creature was stunned, prone or under a debuff, so the low end of each is below its normal value.",
         "Level is from the GSWiki Crystalhall page; 271 individuals all showed 500 hit points.",
         "Undead: holy fire flares land on it."
       ],

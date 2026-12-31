@@ -167,7 +167,7 @@
     },
     info: {
       general: [
-        "Measured from December 2026 session logs (one Empath, melee).",
+        "Measured from December 2026 session logs (one Empath, melee). The ranges include readings taken while the creature was stunned, prone or under a debuff, so the low end of each is below its normal value.",
         "Seven individuals, all at 6,250 hit points, in five Crystalhall rooms. Few rolls: 11 attacks on the hunter, 154 swings and 14 casts against it."
       ],
       class_tips: {
