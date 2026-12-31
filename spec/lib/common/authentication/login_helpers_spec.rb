@@ -37,11 +37,6 @@ module Lich
   end
 end unless defined?(Lich::Messaging)
 
-module GameConfig
-  DEFAULT_REALM = 'prime'
-  DEFAULT_GAME_NAME = 'Unknown Game'
-end unless defined?(GameConfig)
-
 require_relative '../../../../lib/common/authentication/login_helpers'
 require_relative '../../../../lib/main/help_text'
 
@@ -57,7 +52,7 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
     end
 
     it 'defines VALID_REALMS' do
-      expect(described_class::VALID_REALMS).to include('prime', 'platinum', 'shattered', 'test')
+      expect(described_class::VALID_REALMS).to eq(%w[prime shattered test])
     end
 
     it 'defines GEMSTONE_FLAGS' do
@@ -88,25 +83,14 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
     end
   end
 
-  describe '.realm_from_game_code' do
-    it 'returns platinum for GSX' do
-      expect(described_class.realm_from_game_code('GSX')).to eq('platinum')
-    end
-
-    it 'returns shattered for GSF' do
-      expect(described_class.realm_from_game_code('GSF')).to eq('shattered')
-    end
-
-    it 'returns test for GST' do
-      expect(described_class.realm_from_game_code('GST')).to eq('test')
-    end
-
-    it 'returns default realm for unknown codes' do
-      expect(described_class.realm_from_game_code('UNKNOWN')).to eq(GameConfig::DEFAULT_REALM)
-    end
-
-    it 'handles case insensitivity' do
-      expect(described_class.realm_from_game_code('gsx')).to eq('platinum')
+  # realm_from_game_code and game_name_from_game_code had no callers in Lich,
+  # gs-scripts or dr-scripts, and raised NameError on every call: their fetch
+  # default named a GameConfig constant that only this spec ever defined.
+  describe 'removed realm and name helpers' do
+    it 'no longer defines realm_from_game_code, game_name_from_game_code or GAME_CODE_TO_REALM' do
+      expect(described_class).not_to respond_to(:realm_from_game_code)
+      expect(described_class).not_to respond_to(:game_name_from_game_code)
+      expect(described_class.const_defined?(:GAME_CODE_TO_REALM, false)).to be(false)
     end
   end
 
@@ -115,8 +99,11 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
       expect(described_class.realm_to_game_code('prime')).to eq('GS3')
     end
 
-    it 'returns GSX for platinum' do
-      expect(described_class.realm_to_game_code('platinum')).to eq('GSX')
+    # gs-scripts elogin.lic calls this with CharSettings['realm']. GemStone
+    # Platinum is shut down, so 'platinum' resolves to no instance and elogin
+    # reports that no entry matches, as it already did for a GSX entry.
+    it 'returns nil for platinum' do
+      expect(described_class.realm_to_game_code('platinum')).to be_nil
     end
 
     it 'returns GSF for shattered' do
@@ -132,27 +119,13 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
     end
   end
 
-  describe '.game_name_from_game_code' do
-    it 'returns GemStone IV for GS3' do
-      expect(described_class.game_name_from_game_code('GS3')).to eq('GemStone IV')
-    end
-
-    it 'returns DragonRealms for DR' do
-      expect(described_class.game_name_from_game_code('DR')).to eq('DragonRealms')
-    end
-
-    it 'returns default name for unknown codes' do
-      expect(described_class.game_name_from_game_code('UNKNOWN')).to eq(GameConfig::DEFAULT_GAME_NAME)
-    end
-  end
-
   describe '.valid_realm?' do
     it 'returns true for prime' do
       expect(described_class.valid_realm?('prime')).to be true
     end
 
-    it 'returns true for platinum' do
-      expect(described_class.valid_realm?('platinum')).to be true
+    it 'returns false for platinum' do
+      expect(described_class.valid_realm?('platinum')).to be false
     end
 
     it 'returns false for unknown realm' do
@@ -772,16 +745,14 @@ RSpec.describe Lich::Common::Authentication::LoginHelpers do
       expect(described_class::GAME_NAMES).to be_frozen
     end
 
-    it 'keeps the legacy provider, retired GSX and Test labels separate from launcher overrides' do
+    it 'keeps the Test labels separate from launcher overrides and names no retired code' do
       expected = [
-        ['GS3', 'GemStone IV'], ['GSX', 'GemStone IV Platinum'], ['GSF', 'GemStone IV Shattered'],
+        ['GS3', 'GemStone IV'], ['GSF', 'GemStone IV Shattered'],
         ['GST', 'GemStone IV Test'], ['DR', 'DragonRealms'], ['DRX', 'DragonRealms Platinum'],
         ['DRF', 'DragonRealms Fallen'], ['DRT', 'DragonRealms Test'],
       ]
       expect(described_class::GAME_CODE_TO_NAME.to_a).to eq(expected)
       expect(described_class::GAME_CODE_TO_NAME).to be_frozen
-      expect(described_class.game_name_from_game_code('GSX')).to eq('GemStone IV Platinum')
-      expect(described_class.game_name_from_game_code('gs3')).to eq(GameConfig::DEFAULT_GAME_NAME)
       expect(described_class::GAME_NAMES.fetch('GSX', 'Unknown')).to eq('Unknown')
     end
   end
