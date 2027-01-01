@@ -35,7 +35,6 @@ end
 
 # Load the module under test (common.rb provides DRC.capture_reply)
 require File.join(LIB_DIR, 'dragonrealms', 'commons', 'common.rb')
-require_relative '../../../../lib/dragonrealms/drinfomon/drsymbiosis'
 require_relative '../../../../lib/dragonrealms/commons/common-arcana'
 
 DRCA = Lich::DragonRealms::DRCA unless defined?(DRCA)
@@ -812,7 +811,7 @@ RSpec.describe Lich::DragonRealms::DRCA do
       allow(Flags).to receive(:[]).with('spell-fail').and_return(['Something is interfering'])
       allow(DRC).to receive(:bput).with('cast', anything).and_return('You gesture')
       allow(DRC).to receive(:bput).with('release mana', anything, anything)
-      expect(DRC).to receive(:bput).with('release symbiosis', *DRCA::RELEASE_SYMBIOSIS_REPLIES).once
+      expect(DRC).to receive(:bput).with('release symbiosis', { 'no_resend' => true }, *DRCA::RELEASE_SYMBIOSIS_REPLIES).once
       DRCA.cast?('cast', true)
     end
   end
@@ -1616,6 +1615,7 @@ RSpec.describe Lich::DragonRealms::DRCA do
     def game(sent, replies)
       allow(DRC).to receive(:bput) do |cmd, *patterns|
         sent << cmd
+        patterns.shift if patterns.first.is_a?(Hash)
         line = replies.fetch(cmd, '')
         line = line.call if line.respond_to?(:call)
         Lich::DragonRealms::DRSymbiosis.observe(line) unless line.empty?
@@ -1676,6 +1676,26 @@ RSpec.describe Lich::DragonRealms::DRCA do
           expect(DRCA.release_symbiosis).to eq(outcome)
           expect(sent).to eq(['release symbiosis'])
         end
+      end
+
+      # Another script's release draws the forget prompt, or its cast uses the
+      # symbiosis, while this call waits out roundtime. The state is read
+      # after the wait, so the stale reading taken before it sends nothing.
+      it 'reads the state after the roundtime wait: sends nothing when a forget prompt arrived during it' do
+        allow(DRCA).to receive(:waitrt?) { Lich::DragonRealms::DRSymbiosis.observe(prompt_line) }
+        game(sent, 'release symbiosis' => release_replies[:wiped])
+        expect(DRCA.release_symbiosis).to eq(:wipe_armed)
+        expect(sent).to be_empty
+      end
+
+      it 'reads the state after the roundtime wait: sends nothing when a cast used the symbiosis during it' do
+        Lich::DragonRealms::DRSymbiosis.prepared = true
+        allow(DRCA).to receive(:waitrt?) do
+          Lich::DragonRealms::DRSymbiosis.observe('Familiar streams of magic blend with the weave of your Rage of the Clans spell and you feel your discipline increase.')
+        end
+        game(sent, 'release symbiosis' => prompt_line)
+        expect(DRCA.release_symbiosis).to eq(:not_prepared)
+        expect(sent).to be_empty
       end
 
       it 'returns :no_reply when nothing listed arrives' do

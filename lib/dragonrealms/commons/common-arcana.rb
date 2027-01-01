@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative '../drinfomon/drsymbiosis'
+
 module Lich
   module DragonRealms
     module DRCA
@@ -1579,6 +1581,13 @@ module Lich
       # the state is unknown (a new session) it is sent once; a forget prompt
       # then is recognised, not waited out, and arms the guard.
       #
+      # The state is read after the roundtime wait, so a forget prompt or a
+      # cast that arrives during the wait counts. The command is never resent:
+      # a type-ahead or wait refusal may belong to another command, and a
+      # resend after the first send drew the forget prompt would wipe the
+      # research. A refusal of this send therefore ends in +:no_reply+ and
+      # leaves the symbiosis prepared.
+      #
       # @return [Symbol] +:released+ (a prepared symbiosis was released),
       #   +:not_prepared+ (nothing sent: none is prepared), +:wipe_armed+
       #   (nothing sent: it would confirm a pending forget prompt), +:none+
@@ -1588,10 +1597,11 @@ module Lich
       #   research was wiped: a forget prompt this session did not see was
       #   pending) or +:no_reply+ (no listed reply before the bput timeout)
       def release_symbiosis
+        waitrt?
         return :wipe_armed if DRSymbiosis.wipe_armed?
         return :not_prepared if DRSymbiosis.prepared == false
 
-        case DRC.bput('release symbiosis', *RELEASE_SYMBIOSIS_REPLIES)
+        case DRC.bput('release symbiosis', { 'no_resend' => true }, *RELEASE_SYMBIOSIS_REPLIES)
         when /^You release/ then :released
         when /^But you haven't/ then :none
         when /^Are you sure/ then :confirm_prompt
