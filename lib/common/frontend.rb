@@ -783,6 +783,9 @@ module Lich
       #   and keeps, so that it can recognise its own file at cleanup even
       #   when +hostname+ is null or has changed. It means nothing to readers.
       #   Missing in files from a Lich older than this field.
+      # * +game_code+ -- the game instance, as a login code (GS3, GST, GSF, DR,
+      #   DRX, DRT, DRF; see Account.login_game_code), or null while it is not
+      #   known. Missing in files from a Lich older than this field.
       #
       # Reader rule: a file describes a running session only while its +pid+
       # is alive on the machine named by +hostname+. A Lich that exits without
@@ -824,7 +827,7 @@ module Lich
 
         path = File.join(@tmp_session_dir, "#{name.downcase.capitalize}#{SESSION_DESCRIPTOR_SUFFIX}")
         fields = { name: name, host: host, port: port, pid: Process.pid, hostname: session_hostname,
-                   writer_token: session_writer_token }
+                   writer_token: session_writer_token, game_code: session_game_code }
         session_descriptor = JSON.generate(fields)
         @session_file_mutex.synchronize do
           FileUtils.mkdir_p @tmp_session_dir
@@ -989,6 +992,20 @@ module Lich
         end
       end
       private_class_method :write_session_file
+
+      # The game instance for the descriptor's +game_code+ field.
+      #
+      # @return [String, nil] Account.login_game_code, or nil when Account is
+      #   not loaded or cannot answer (a descriptor without the code beats
+      #   no descriptor)
+      def self.session_game_code
+        return nil unless defined?(Lich::Common::Account) && Lich::Common::Account.respond_to?(:login_game_code)
+
+        Lich::Common::Account.login_game_code
+      rescue StandardError
+        nil
+      end
+      private_class_method :session_game_code
 
       # Parses a descriptor file.
       #

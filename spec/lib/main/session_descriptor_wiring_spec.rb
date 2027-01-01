@@ -41,14 +41,18 @@ RSpec.describe 'session descriptor wiring (main.rb)' do
   detachable_end = main_source.index('detachable_client_thread = nil')
   primary_accept = main_source.index('accepted_socket, = listener.accept')
   primary_wait = main_source.index("Lich.log 'info: waiting for client to connect...'")
-  primary_timeout = main_source.index('unless $_CLIENT_', primary_wait.to_i)
+  # The wait ends here: either the frontend connected or the 30 s loop ran out.
+  primary_wait_end = main_source.index('accept_thread.kill if accept_thread.status', primary_wait.to_i)
+  primary_timeout = main_source.index('unless $_CLIENT_', primary_wait_end.to_i)
   primary_connected = main_source.index("Lich.log 'info: connected'")
   primary_creates = creates.select { |offset| offset > primary_accept.to_i && offset < primary_wait.to_i }
 
   it 'finds the landmarks it checks against' do
-    expect([detachable_start, detachable_end, primary_accept, primary_wait, primary_timeout, primary_connected]).to all(be_an(Integer))
+    expect([detachable_start, detachable_end, primary_accept, primary_wait, primary_wait_end, primary_timeout, primary_connected])
+      .to all(be_an(Integer))
     expect(primary_accept).to be < primary_wait
-    expect(primary_wait).to be < primary_timeout
+    expect(primary_wait).to be < primary_wait_end
+    expect(primary_wait_end).to be < primary_timeout
     expect(primary_timeout).to be < primary_connected
     expect(detachable_start).to be < detachable_end
   end
@@ -69,10 +73,17 @@ RSpec.describe 'session descriptor wiring (main.rb)' do
     expect(lines).to be_empty, "create_session_file called at main.rb line(s) #{lines.join(', ')}"
   end
 
-  it 'removes the primary descriptor once the wait ends, before the timeout and connected paths close the listener (#2555)' do
-    removal = cleanups.find { |offset| offset > primary_wait && offset < primary_timeout }
-    expect(removal).not_to be_nil,
-                           "no cleanup_session_file between the wait (line #{line_of.call(primary_wait)}) " \
-                           "and the timeout branch (line #{line_of.call(primary_timeout)})"
+  # Removing it earlier, while the frontend may still be reading the port,
+  # would break the launch the descriptor is for; later would leave it behind
+  # on the timeout path.
+  it 'removes the primary descriptor only once the wait ends, before the timeout and connected paths close the listener (#2555)' do
+    removal = cleanups.find { |offset| offset > primary_creates.first.to_i }
+    expect(removal).not_to be_nil, 'no cleanup_session_file after the primary write'
+    expect(removal).to be > primary_wait_end,
+                       "first cleanup_session_file after the primary write (line #{line_of.call(removal)}) runs " \
+                       "before the wait ends (line #{line_of.call(primary_wait_end)})"
+    expect(removal).to be < primary_timeout,
+                       "first cleanup_session_file after the primary write (line #{line_of.call(removal)}) runs " \
+                       "after the timeout branch starts (line #{line_of.call(primary_timeout)})"
   end
 end
