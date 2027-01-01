@@ -199,6 +199,18 @@ RSpec.describe Lich::Main::LegacyLinkFlags do
           expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to be_nil
         end
       end
+
+      it 'only logs with --pipe, whose client waits on stdout, and the next interactive start shows the dialog' do
+        expect(described_class.notice_if_linked(sal.merge(pipe: true), argv: ['--pipe', sal[:sal]])).to be(true)
+
+        expect(logged).to eq([described_class.linked_message])
+        expect(dialogs).to be_empty
+        expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to be_nil
+
+        described_class.notice_if_linked(sal, argv: [sal[:sal]])
+        expect(dialogs.size).to eq(1)
+        expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to eq('5.27.0')
+      end
     end
 
     it 'stores the version before the dialog, so a Lich killed while it is up does not block the next start' do
@@ -247,6 +259,48 @@ RSpec.describe Lich::Main::LegacyLinkFlags do
           ]
         )
         expect(registry_reads).to be_empty
+      end
+    end
+
+    context 'under Wine, where a dialog may not be able to appear' do
+      let(:platform) { { windows: false } }
+
+      before do
+        wine = Module.new
+        wine.define_singleton_method(:registry_gets) do |key|
+          key.end_with?('RealCommand') ? '"C:\\Simu\\Launcher.exe" %1' : false
+        end
+        stub_const('Wine', wine)
+        hide_const('Gtk')
+      end
+
+      it 'only logs, and stores no version, with no GTK and no terminal (--no-gtk from a launcher)' do
+        allow($stdout).to receive(:isatty).and_return(false)
+
+        expect(described_class.notice_if_linked(sal, argv: ['--no-gtk', sal[:sal]])).to be(true)
+
+        expect(logged).to eq([described_class.linked_message])
+        expect(dialogs).to be_empty
+        expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to be_nil
+      end
+
+      it 'shows it, and stores the version, on a terminal that can print it' do
+        allow($stdout).to receive(:isatty).and_return(true)
+
+        described_class.notice_if_linked(sal, argv: ['--no-gtk', sal[:sal]])
+
+        expect(dialogs.size).to eq(1)
+        expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to eq('5.27.0')
+      end
+
+      it 'shows it, and stores the version, where GTK is loaded' do
+        allow($stdout).to receive(:isatty).and_return(false)
+        stub_const('Gtk', Module.new)
+
+        described_class.notice_if_linked(sal, argv: [sal[:sal]])
+
+        expect(dialogs.size).to eq(1)
+        expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to eq('5.27.0')
       end
     end
 

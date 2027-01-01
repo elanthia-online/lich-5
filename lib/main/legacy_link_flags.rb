@@ -78,15 +78,18 @@ module Lich
       # once per Lich version: a start from SGE or a .sal file has no
       # terminal, and a dialog on every start would get in the way.
       #
-      # A headless start (--without-frontend, or a detachable client port,
-      # as Saga's temporary .sal starts use) gets the log line only. The
-      # dialog is modal and comes before the detachable listener opens, so
-      # it would hold the start until someone clicked it. The version is
-      # stored before the dialog shows, so a Lich killed while it is up
-      # does not block the next start with it again.
+      # A headless start (--without-frontend, a detachable client port, as
+      # Saga's temporary .sal starts use, or --pipe) gets the log line only.
+      # The dialog is modal and comes before the detachable listener or the
+      # pipe starts, so it would hold the start until someone clicked it.
+      # So does a start where no dialog can appear (not Windows, no GTK and
+      # no terminal, as with --no-gtk under Wine): it stores no version, so
+      # the next start that can show the dialog still does. Otherwise the
+      # version is stored before the dialog shows, so a Lich killed while it
+      # is up does not block the next start with it again.
       #
-      # @param argv_options [Hash] parsed options; reads +:sal+ and
-      #   +:detachable_client_port+
+      # @param argv_options [Hash] parsed options; reads +:sal+,
+      #   +:detachable_client_port+ and +:pipe+
       # @param argv [Array<String>] the command line, for --without-frontend
       # @return [Boolean] whether a link was found and the notice written
       def self.notice_if_linked(argv_options, argv: ARGV)
@@ -95,7 +98,7 @@ module Lich
 
         message = linked_message
         Lich.log(message)
-        unless headless?(argv_options, argv) || notice_shown_for?(LICH_VERSION)
+        unless headless?(argv_options, argv) || !dialog_possible? || notice_shown_for?(LICH_VERSION)
           remember_notice(LICH_VERSION)
           Lich.msgbox(message: message, icon: :warning)
         end
@@ -108,12 +111,27 @@ module Lich
       # @param argv_options [Hash] parsed options
       # @param argv [Array<String>] the command line
       # @return [Boolean] whether nobody is there to click a dialog: no
-      #   frontend, or a detachable client port a launcher will connect to
+      #   frontend, a detachable client port a launcher will connect to, or
+      #   a pipe client waiting for the game stream
       # @api private
       def self.headless?(argv_options, argv)
-        argv.include?('--without-frontend') || !argv_options[:detachable_client_port].nil?
+        argv.include?('--without-frontend') ||
+          !argv_options[:detachable_client_port].nil? ||
+          argv_options[:pipe] == true
       end
       private_class_method :headless?
+
+      # Whether Lich.msgbox can show anything: it uses the native box on
+      # Windows, a GTK dialog where GTK is loaded, and stdout when that is a
+      # terminal, and shows nothing otherwise. Keep in step with Lich.msgbox.
+      #
+      # @param out [IO] the stdout Lich.msgbox would print to
+      # @return [Boolean]
+      # @api private
+      def self.dialog_possible?(out: $stdout)
+        Lich.windows? || !defined?(::Gtk).nil? || out.isatty
+      end
+      private_class_method :dialog_possible?
 
       # @return [Boolean] whether either link is in place
       def self.linked?
