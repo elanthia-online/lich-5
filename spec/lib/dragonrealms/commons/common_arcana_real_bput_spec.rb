@@ -50,10 +50,12 @@ RSpec.describe 'DRCA spell helpers through the real DRC.bput' do
     allow(drc).to receive(:get?) { buffer.shift }
   end
 
-  # A line arriving from the game: queue it for get? and set the Flags it
-  # matches, at arrival rather than when the script reads it.
+  # A line arriving from the game: queue it for get?, and set the Flags and
+  # the DRSymbiosis state it matches, at arrival rather than when the script
+  # reads it, as DRParser does.
   def arrive(*lines)
     lines.each do |line|
+      Lich::DragonRealms::DRSymbiosis.observe(line)
       Flags.matchers.each do |name, patterns|
         match = patterns.lazy.map { |pattern| line.match(pattern) }.find(&:itself)
         Flags[name] = match if match
@@ -218,6 +220,22 @@ RSpec.describe 'DRCA spell helpers through the real DRC.bput' do
       )
       expect(drca.cast?('cast', true)).to be false
       expect(sent).to eq(['cast', 'release mana', 'release symbiosis'])
+    end
+
+    # A type-ahead refusal for another script's command lands just before the
+    # forget prompt, with the state unknown (soon after login). bput used to
+    # resend on it, and the resend confirmed the prompt.
+    it 'sends release symbiosis once when a type-ahead refusal meant for another command arrives first' do
+      replies = [['Sorry, you may only type ahead 1 command.',
+                  "Are you sure you'd like to remove the Chaos symbiosis from your memory?  Repeat this command in 30 seconds to confirm."],
+                 ['You intentionally wipe the Chaos symbiosis from your memory.']]
+      allow(drc).to receive(:put) do |message|
+        sent << message
+        arrive(*(message == 'release symbiosis' ? replies.shift : []))
+      end
+      allow(drc).to receive(:get?) { buffer.shift }
+      expect(drca.release_symbiosis).to eq(:confirm_prompt)
+      expect(sent).to eq(['release symbiosis'])
     end
 
     it 'still returns true when the symbiosis took and no backlash line arrived' do

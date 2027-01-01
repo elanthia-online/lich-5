@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require File.join(LIB_DIR, 'common', 'xml_entities.rb')
+require_relative 'drsymbiosis'
 
 module Lich
   module DragonRealms
@@ -865,6 +866,7 @@ module Lich
         check_events(line)
         begin
           check_game_shutdown(line)
+          DRSymbiosis.observe(line)
           # A move starts a new room; its own room objs component follows.
           @@room_objs_cut = nil if @@room_objs_cut && Pattern::Nav.match?(line)
           if Pattern::InventoryListStart.match?(line)
