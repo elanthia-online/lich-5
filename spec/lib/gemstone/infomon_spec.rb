@@ -1089,6 +1089,65 @@ RSpec.describe Lich::Gemstone::Infomon::Parser, ".parse" do
       expect(Lich::Gemstone::Status.muckled?).to be(false)
     end
 
+    # One line per example, with a debuff bar live: a batch of lines, or a run
+    # without a bar, passes even when a pattern matches nothing.
+    {
+      "Your mind goes completely blank."                                                               => 'Sleep',
+      "That is impossible to do while unconscious!"                                                    => 'Sleep',
+      "You go limp as you are rendered unconscious!"                                                   => 'Sleep',
+      "The song soothes your spirit, making you feel drowsy.  You sink to the ground in a light daze." => 'Lullabye',
+      "You slip into a deep slumber."                                                                  => 'Lullabye',
+      "You fall to the ground in a deep slumber."                                                      => 'Lullabye',
+    }.each do |line, debuff|
+      it "is sleeping? after #{line.inspect} with the #{debuff} debuff" do
+        Lich::Gemstone::Infomon.set('status.sleeping', false)
+        XMLData.save_dialogs("Debuffs", { debuff => (Time.now + 30) })
+        expect(Lich::Gemstone::Infomon::Parser.parse(line)).to eq(:ok)
+        expect(Lich::Gemstone::Status.sleeping?).to be(true)
+        expect(Lich::Gemstone::Status.muckled?).to be(true)
+      end
+    end
+
+    # The debuff bar stays up for its full time after an early wake-up.
+    [
+      "Your thoughts slowly come back to you as you find yourself lying on the ground.  You must have been sleeping.",
+      "You wake up from your slumber.",
+      "You awake startled as a triton brawler attacks you!",
+      "You awake from a dream startled.  You are lying down.",
+      "You are awakened by a triton brawler's attack!",
+      "You are startled awake!",
+      "The screech disturbs your sleep, shocking you wide awake!",
+      "You slowly come back to alertness and realize you must have been sleeping.",
+      "You shake off the effects of the lullabye.",
+    ].each do |line|
+      it "is not sleeping? after #{line.inspect} while the debuff is still up" do
+        Lich::Gemstone::Infomon.set('status.sleeping', true)
+        XMLData.save_dialogs("Debuffs", { 'Sleep' => (Time.now + 30), 'Lullabye' => (Time.now + 30) })
+        expect(Lich::Gemstone::Status.sleeping?).to be(true)
+        expect(Lich::Gemstone::Infomon::Parser.parse(line)).to eq(:ok)
+        expect(Lich::Gemstone::Status.sleeping?).to be(false)
+        expect(Lich::Gemstone::Status.muckled?).to be(false)
+      end
+    end
+
+    ['Sleep', 501, 'Lullabye', 1005].each do |debuff|
+      it "needs both the sleeping flag and a live #{debuff.inspect} debuff" do
+        XMLData.save_dialogs("Debuffs", { debuff => (Time.now + 30) })
+        Lich::Gemstone::Infomon.set('status.sleeping', false)
+        expect(Lich::Gemstone::Status.sleeping?).to be(false)
+        Lich::Gemstone::Infomon.set('status.sleeping', true)
+        expect(Lich::Gemstone::Status.sleeping?).to be(true)
+        XMLData.save_dialogs("Debuffs", { debuff => (Time.now - 1) })
+        expect(Lich::Gemstone::Status.sleeping?).to be(false)
+      end
+    end
+
+    it "does not take a creature falling asleep for the character" do
+      Lich::Gemstone::Infomon.set('status.sleeping', false)
+      Lich::Gemstone::Infomon::Parser.parse("The rolton falls to the ground in a deep slumber.")
+      expect(Lich::Gemstone::Infomon.get_bool('status.sleeping')).to be(false)
+    end
+
     it "handles bound? boolean true" do
       output = <<~TESTINPUT
         An unseen force envelops you, restricting all movement.
