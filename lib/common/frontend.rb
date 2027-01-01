@@ -8,6 +8,8 @@ require 'fiddle/import'
 require 'open3'
 require 'os'
 require 'monitor'
+require 'socket'
+require 'securerandom'
 require 'set' # rubocop:disable Lint/RedundantRequireStatement -- needed when this file is loaded directly on Ruby < 3.2
 require_relative '../util/deep_freeze'
 
@@ -70,6 +72,9 @@ module Lich
   module Common
     module Frontend
       @session_file = nil
+      @session_file_mutex = Mutex.new
+      @session_hostname = nil
+      @session_writer_token = nil
       @tmp_session_dir = File.join Dir.tmpdir, "simutronics", "sessions"
       @frontend_pid = nil
       @launched_pid = nil
@@ -753,25 +758,273 @@ module Lich
         end
       end
 
+      # @!group Session descriptors
+      #
+      # A session descriptor is a small JSON file, +<Name>.session+ in
+      # +Dir.tmpdir/simutronics/sessions+, that tells other programs (frontends
+      # and players' own tools) where they can attach to a running Lich. Two
+      # listeners write one: the detachable listener, for the whole session,
+      # and the primary frontend listener, only while Lich waits for the
+      # frontend it launched to connect, so a frontend that cannot take the
+      # port on its command line (Mudlet) can find it. The primary listener's
+      # file is removed as soon as that wait ends.
+      #
+      # Fields (readers must ignore keys they do not know; fields are only ever
+      # added, never renamed):
+      # * +name+, +host+, +port+ -- the character and the listener.
+      # * +pid+ -- the Lich process that wrote the file. Missing in files from
+      #   a Lich older than this field.
+      # * +hostname+ -- the machine the writer runs on (Socket.gethostname,
+      #   read once per process, as UTF-8 with invalid bytes replaced by
+      #   U+FFFD), which is where +pid+ means something: a temp directory can
+      #   be shared with a container or another host whose pids are different.
+      #   Written together with +pid+; null when the OS would not say.
+      # * +writer_token+ -- a random value the writing process generates once
+      #   and keeps, so that it can recognise its own file at cleanup even
+      #   when +hostname+ is null or has changed. It means nothing to readers.
+      #   Missing in files from a Lich older than this field.
+      #
+      # Reader rule: a file describes a running session only while its +pid+
+      # is alive on the machine named by +hostname+. A Lich that exits without
+      # cleanup (the shutdown watchdog's forced exit, SIGKILL, a crash, a
+      # reboot that keeps the temp directory) leaves its file behind, and its
+      # port can later belong to another program. A reader that wants more certainty can also check that the
+      # port accepts a connection. Lich removes files it can prove stale (see
+      # {prune_stale_session_files}) each time it writes its own.
+      #
+      # Files are UTF-8 JSON, written and read as bytes whatever the locale's
+      # encodings are. They are written to a hidden temporary name in the same
+      # directory and renamed into place, so a reader never sees a half-written
+      # file.
+      # Removal by another process is best effort: Lich reads a file, decides
+      # it may delete it, then deletes it, with no lock between processes, so
+      # a second Lich rewriting the same name in that moment can lose its file.
+
+      # Largest descriptor file Lich will read. Real descriptors are well under
+      # 1 KiB; anything bigger is not one, and is left alone unread.
+      SESSION_DESCRIPTOR_MAX_BYTES = 64 * 1024
+
+      # File name suffix shared by every session descriptor.
+      SESSION_DESCRIPTOR_SUFFIX = '.session'
+
+      # Writes this process's session descriptor for +name+, replacing any
+      # earlier one this process wrote under another name, after removing
+      # descriptors left behind by Lich processes that are no longer running.
+      #
+      # @param name [String, nil] character name; nothing is written when nil
+      # @param host [String] address of the listener
+      # @param port [Integer] port of the listener
+      # @param display_session [Boolean] log the path and contents when true.
+      #   The logged contents escape non-ASCII characters (+\uXXXX+), so a
+      #   debug log opened in a locale encoding that cannot hold the host name
+      #   still takes the line; the file itself holds the UTF-8 characters.
+      # @return [String, nil] the descriptor path, or nil when +name+ is nil
       def self.create_session_file(name, host, port, display_session: true)
         return if name.nil?
-        FileUtils.mkdir_p @tmp_session_dir
-        @session_file = File.join(@tmp_session_dir, "%s.session" % name.downcase.capitalize)
-        session_descriptor = { name: name, host: host, port: port }.to_json
-        Lich.log "writing session descriptor to %s\n%s" % [@session_file, session_descriptor] if display_session
-        File.open(@session_file, "w") do |fd|
-          fd << session_descriptor
+
+        path = File.join(@tmp_session_dir, "#{name.downcase.capitalize}#{SESSION_DESCRIPTOR_SUFFIX}")
+        fields = { name: name, host: host, port: port, pid: Process.pid, hostname: session_hostname,
+                   writer_token: session_writer_token }
+        session_descriptor = JSON.generate(fields)
+        @session_file_mutex.synchronize do
+          FileUtils.mkdir_p @tmp_session_dir
+          prune_stale_session_files
+          remove_own_session_file(@session_file) if @session_file && @session_file != path
+          @session_file = path
+          Lich.log "writing session descriptor to %s\n%s" % [path, JSON.generate(fields, ascii_only: true)] if display_session
+          write_session_file(path, session_descriptor)
         end
+        path
       end
 
+      # @return [String, nil] path of the descriptor this process last wrote
       def self.session_file_location
         @session_file
       end
 
+      # Removes the descriptor this process wrote, unless another Lich has
+      # since rewritten that file (the same character name running in a second
+      # Lich), whose session is still live; best effort across processes (see
+      # above). Safe to call more than once and from any thread.
+      #
+      # @return [Boolean] true when a file was removed
       def self.cleanup_session_file
-        return if @session_file.nil?
-        File.delete(@session_file) if File.exist? @session_file
+        @session_file_mutex.synchronize do
+          return false if @session_file.nil?
+
+          remove_own_session_file(@session_file)
+        end
       end
+
+      # Removes descriptors in the session directory that belong to a Lich
+      # that is no longer running: the file is a regular file owned by the
+      # current user, written on this machine (+hostname+), and names a +pid+
+      # that is not this process and that the OS reports as gone. Everything
+      # else is left alone -- files without a +pid+ (an older Lich, which
+      # cannot be checked), files from another machine or container,
+      # unreadable or oversized files and invalid JSON, symlinks, and other
+      # users' files. The owner check applies on POSIX only: Ruby on Windows
+      # reports every file as owned, where %TEMP% is per user anyway.
+      #
+      # A pid the OS has since reused for another process keeps a stale file
+      # until that process exits too. Two pid namespaces that share both a
+      # temp directory and a host name (a container started with the host's
+      # UTS namespace but its own pid namespace) are not told apart.
+      #
+      # @return [Array<String>] paths of the files removed
+      def self.prune_stale_session_files
+        Dir.children(@tmp_session_dir).filter_map do |entry|
+          next unless entry.end_with?(SESSION_DESCRIPTOR_SUFFIX)
+
+          path = File.join(@tmp_session_dir, entry)
+          pid = stale_session_file_pid(path)
+          next if pid.nil?
+
+          File.delete(path)
+          Lich.log "info: removed stale session descriptor #{path} (pid #{pid} is no longer running)"
+          path
+        rescue SystemCallError
+          nil
+        end
+      rescue SystemCallError
+        []
+      end
+
+      # @param path [String] a descriptor file
+      # @return [Integer, nil] the dead pid that makes +path+ stale, or nil when
+      #   the file must be kept
+      def self.stale_session_file_pid(path)
+        stat = File.lstat(path)
+        return nil unless stat.file? && stat.owned?
+
+        descriptor = read_session_descriptor(path)
+        return nil unless descriptor && this_host?(descriptor)
+
+        pid = descriptor['pid']
+        return nil unless pid.is_a?(Integer) && pid.positive? && pid != Process.pid
+
+        session_process_alive?(pid) ? nil : pid
+      rescue SystemCallError
+        nil
+      end
+      private_class_method :stale_session_file_pid
+
+      # Whether +pid+ may still be running. Only an explicit "no such process"
+      # counts as gone: a process owned by another user (EPERM) and any other
+      # error count as running, so the sweep never deletes on doubt. This is
+      # stricter on purpose than ActiveSessions::Registry.process_alive?, which
+      # treats unknown errors as dead. On Windows, Ruby answers "no such
+      # process" only when no process has that pid; an exited process that
+      # another program still holds a handle to reads as running, which again
+      # only keeps a file.
+      #
+      # @param pid [Integer]
+      # @return [Boolean]
+      def self.session_process_alive?(pid)
+        Process.kill(0, pid)
+        true
+      rescue Errno::ESRCH
+        false
+      rescue StandardError
+        true
+      end
+      private_class_method :session_process_alive?
+
+      # This machine's host name, read once per process so that a process
+      # still recognises its own descriptor after the name changes (macOS and
+      # some Linux setups rename the host when the network changes). The OS
+      # returns bytes (a binary String), which JSON refuses to encode when one
+      # is not ASCII, so the name is taken as UTF-8 and any invalid byte is
+      # replaced: the same machine always produces the same string. A failed
+      # read is not remembered, so the next call asks again.
+      #
+      # @return [String, nil] the host name, or nil when the OS will not say
+      def self.session_hostname
+        @session_hostname ||= Socket.gethostname.dup.force_encoding(Encoding::UTF_8).scrub.freeze
+      rescue StandardError
+        nil
+      end
+      private_class_method :session_hostname
+
+      # The random value that marks this process's descriptors as its own (the
+      # +writer_token+ field). Generated once per process.
+      #
+      # @return [String] 32 hex characters
+      def self.session_writer_token
+        @session_writer_token ||= SecureRandom.hex(16).freeze
+      end
+      private_class_method :session_writer_token
+
+      # Whether +descriptor+ was written on this machine, so that its +pid+
+      # can be checked here. False when either host name is unknown.
+      #
+      # @param descriptor [Hash]
+      # @return [Boolean]
+      def self.this_host?(descriptor)
+        hostname = session_hostname
+        !hostname.nil? && descriptor['hostname'] == hostname
+      end
+      private_class_method :this_host?
+
+      # Writes +content+ to +path+ through a hidden temporary file in the same
+      # directory and a rename, so readers see the old file or the new one,
+      # never a truncated one. Thread#kill and other asynchronous interrupts
+      # are held off until the write is complete, so a killed name poller
+      # cannot leave a partial file. Where the rename is refused (Windows,
+      # while a reader holds the old file open), the file is written in place.
+      #
+      # @param path [String]
+      # @param content [String]
+      # @return [void]
+      # @raise [SystemCallError] when neither way can write the file
+      def self.write_session_file(path, content)
+        temporary = File.join(File.dirname(path), ".#{File.basename(path)}.#{Process.pid}.tmp")
+        Thread.handle_interrupt(Object => :never) do
+          File.binwrite(temporary, content)
+          File.rename(temporary, path)
+        rescue Errno::EACCES, Errno::EPERM, Errno::EEXIST
+          File.binwrite(path, content)
+        ensure
+          FileUtils.rm_f(temporary)
+        end
+      end
+      private_class_method :write_session_file
+
+      # Parses a descriptor file.
+      #
+      # @param path [String]
+      # @return [Hash, nil] the parsed object, or nil when the file is missing,
+      #   unreadable, larger than {SESSION_DESCRIPTOR_MAX_BYTES} or not a JSON object
+      def self.read_session_descriptor(path)
+        return nil if File.size(path) > SESSION_DESCRIPTOR_MAX_BYTES
+
+        parsed = JSON.parse(File.binread(path).force_encoding(Encoding::UTF_8))
+        parsed.is_a?(Hash) ? parsed : nil
+      rescue SystemCallError, IOError, JSON::ParserError, EncodingError
+        nil
+      end
+      private_class_method :read_session_descriptor
+
+      # Deletes +path+ when it still holds a descriptor this process wrote:
+      # this pid and this process's {session_writer_token}. The host name is
+      # not compared: it may be null on disk, and the token already tells this
+      # process's file apart from any other's.
+      #
+      # @param path [String]
+      # @return [Boolean] true when the file was removed
+      def self.remove_own_session_file(path)
+        descriptor = read_session_descriptor(path)
+        return false unless descriptor && descriptor['pid'] == Process.pid &&
+                            descriptor['writer_token'] == session_writer_token
+
+        File.delete(path)
+        true
+      rescue SystemCallError
+        false
+      end
+      private_class_method :remove_own_session_file
+
+      # @!endgroup
 
       # Frontend PID tracking functionality
 
