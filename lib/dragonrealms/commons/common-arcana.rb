@@ -667,6 +667,14 @@ module Lich
       # @param after [Array<Hash>] actions to bput after casting
       # @param custom_cast_message [String, nil] a per-spell cast message to also accept (see {#with_custom_messages})
       # @param retries [Integer] remaining retries for barrage-fallback / cyclic-too-recent / full-prep
+      # @param keep_on_target_dead [Boolean] when true, a cast answered "Your
+      #   target pattern dissipates because <creature> is dead, but the main
+      #   spell remains intact." releases nothing: the spell is still prepared
+      #   (a +release spell+ right after that line lets a spell's energies
+      #   dissipate), so a caller can TARGET another creature and cast it
+      #   instead of preparing it again. The result is still false, as no
+      #   spell went off. The default, false, releases the spell and mana as
+      #   before.
       # @return [Boolean] true if the spell cast without a failure flag being set,
       #   including when no cast message arrived before DRC.bput gave up, and
       #   when bput returned +''+ at once for a line that no built-in message
@@ -701,7 +709,7 @@ module Lich
       #   returns false, for a ritual spell, after a successful segue, and
       #   when the prep failed or {#prep_confirmed?} rejected it, in which
       #   case cast? is not called).
-      def cast?(cast_command = 'cast', symbiosis = false, before = [], after = [], custom_cast_message = nil, retries: CAST_MAX_RETRIES)
+      def cast?(cast_command = 'cast', symbiosis = false, before = [], after = [], custom_cast_message = nil, retries: CAST_MAX_RETRIES, keep_on_target_dead: false)
         before.each { |action| DRC.bput(action['message'], action['matches']) }
 
         Flags.add('unknown-command', "Please rephrase that command")
@@ -712,8 +720,16 @@ module Lich
         Flags.add('spell-backfired', /^Your spell .*backfires/)
 
         cast_messages = with_custom_messages(get_data('spells').cast_messages, custom_cast_message)
+        target_dead_kept = false
         case DRC.bput(cast_command || 'cast', cast_messages)
-        when /^Your target pattern dissipates/, /^You can't cast that at yourself/, /^You need to specify a body part to consume/, /^There is nothing else to face/
+        when /^Your target pattern dissipates/
+          if keep_on_target_dead
+            target_dead_kept = true
+          else
+            DRC.bput('release spell', 'You let your concentration lapse', "You aren't preparing a spell")
+            DRC.bput('release mana', 'You release all', "You aren't harnessing any mana")
+          end
+        when /^You can't cast that at yourself/, /^You need to specify a body part to consume/, /^There is nothing else to face/
           DRC.bput('release spell', 'You let your concentration lapse', "You aren't preparing a spell")
           DRC.bput('release mana', 'You release all', "You aren't harnessing any mana")
         when /You gesture/
@@ -723,7 +739,7 @@ module Lich
 
         # Warrior Mage failed to use (or doesn't know) barrage ability. Do regular cast instead.
         if cast_command =~ /\b(barrage)\b/i && (Flags['unknown-command'] || Flags['barrage-fail'])
-          return cast?('cast', symbiosis, [], after, custom_cast_message, retries: retries - 1) if retries > 0
+          return cast?('cast', symbiosis, [], after, custom_cast_message, retries: retries - 1, keep_on_target_dead: keep_on_target_dead) if retries > 0
 
           Lich::Messaging.msg("bold", "DRCA: cast? barrage fallback exhausted retries - giving up")
           return false
@@ -736,16 +752,16 @@ module Lich
           end
           pause 1
           Flags.delete('spell-full-prep')
-          return cast?(cast_command, symbiosis, [], after, custom_cast_message, retries: retries - 1)
+          return cast?(cast_command, symbiosis, [], after, custom_cast_message, retries: retries - 1, keep_on_target_dead: keep_on_target_dead)
         end
 
         after.each { |action| DRC.bput(action['message'], action['matches']) }
 
-        if symbiosis && Flags['spell-fail']
+        # A spell kept after the target-dead line is still prepared: its mana and
+        # any symbiosis stay with it.
+        if Flags['spell-fail'] && !target_dead_kept
           DRC.bput('release mana', 'You release all', "You aren't harnessing any mana")
-          release_symbiosis
-        elsif Flags['spell-fail']
-          DRC.bput('release mana', 'You release all', "You aren't harnessing any mana")
+          release_symbiosis if symbiosis
         end
 
         @backfired_status = Flags['spell-backfired']

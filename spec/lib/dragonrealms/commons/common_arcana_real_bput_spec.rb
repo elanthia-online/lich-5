@@ -188,6 +188,49 @@ RSpec.describe 'DRCA spell helpers through the real DRC.bput' do
     end
   end
 
+  # A cast at a target pattern whose creature has just died. The game keeps
+  # the spell prepared: a release right after this line lets the spell's
+  # energies dissipate ("You let your concentration lapse and feel the
+  # spell's energies dissipate."). Verbatim from DR logs, December 2026.
+  describe '.cast? at a pattern whose creature died' do
+    let(:target_dead) { 'Your target pattern dissipates because the jeol moradu is dead, but the main spell remains intact.' }
+
+    # Unchanged: the reply's own release, then the spell-fail release of mana.
+    it 'releases the spell and mana by default, as before' do
+      game(
+        'cast'          => [target_dead],
+        'release spell' => ["You let your concentration lapse and feel the spell's energies dissipate."],
+        'release mana'  => ["You aren't harnessing any mana."]
+      )
+      expect(drca.cast?).to be false
+      expect(sent).to eq(['cast', 'release spell', 'release mana', 'release mana'])
+    end
+
+    it 'keeps the prepared spell, its mana and its symbiosis with keep_on_target_dead' do
+      game('cast' => [target_dead])
+      expect(drca.cast?('cast', true, keep_on_target_dead: true)).to be false
+      expect(sent).to eq(['cast'])
+    end
+
+    it 'still releases on any other failure with keep_on_target_dead' do
+      game(
+        'cast'         => ['Something is interfering with the spell', 'You gesture.'],
+        'release mana' => ["You aren't harnessing any mana."]
+      )
+      expect(drca.cast?(keep_on_target_dead: true)).to be false
+      expect(sent).to eq(['cast', 'release mana'])
+    end
+
+    it 'keeps the spell when the barrage fallback cast meets the dead creature' do
+      game(
+        'barrage goblin' => ['That was an invalid attack choice.'],
+        'cast'           => [target_dead]
+      )
+      expect(drca.cast?('barrage goblin', keep_on_target_dead: true)).to be false
+      expect(sent).to eq(['barrage goblin', 'cast'])
+    end
+  end
+
   # A sorcerous backlash arrives on the line after "You gesture.", which ends
   # the cast bput, and the spell fails at every tier. The game names the mana
   # of the caster's guild, so only the Necromancer's "unfocused" wording used
