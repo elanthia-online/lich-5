@@ -509,7 +509,17 @@ reconnect_if_wanted = proc {
         accepted_socket, = listener.accept
         $_CLIENT_ = SynchronizedSocket.new(accepted_socket)
       }
-      Frontend.create_session_file(Lich::Common::Account.character, listener.local_address.ip_address, localport, display_session: false)
+      # A frontend that cannot take the port on its command line (Mudlet, or a
+      # custom launch command without %port%) finds it through this descriptor
+      # (#733). The descriptor is removed as soon as the wait below ends,
+      # whether the frontend connected or the wait timed out, so it never
+      # outlives the listener it names (#2555). A failed write is logged and
+      # the launch goes on: the frontend may not need the file.
+      begin
+        Frontend.create_session_file(Lich::Common::Account.character, listener.local_address.ip_address, localport, display_session: false)
+      rescue => e
+        Lich.log "warning: failed to create session file: #{e}\n\t#{e.backtrace.join("\n\t")}"
+      end
       begin
         unless custom_launch_dir.nil? || custom_launch_dir.empty?
           Dir.chdir(custom_launch_dir)
@@ -530,6 +540,13 @@ reconnect_if_wanted = proc {
       Lich.log 'info: waiting for client to connect...'
       300.times { sleep 0.1; break unless accept_thread.status }
       accept_thread.kill if accept_thread.status
+      # The launched frontend has connected or never will: stop advertising
+      # this listener before either path below closes it.
+      begin
+        Frontend.cleanup_session_file
+      rescue => e
+        Lich.log "warning: failed to cleanup session file: #{e}\n\t#{e.backtrace.join("\n\t")}"
+      end
       Dir.chdir(LICH_DIR)
       unless $_CLIENT_
         Lich.log "error: timeout waiting for client to connect"
@@ -912,6 +929,8 @@ reconnect_if_wanted = proc {
         sleep 0.2
         retry unless !$_CLIENT_.alive? or Game.closed? or !Game.thread.alive? or ($!.to_s =~ /invalid argument|A connection attempt failed|An existing connection was forcibly closed/i)
       ensure
+        # The primary client going away shuts Lich down (below), so stop
+        # advertising the detachable listener's session now.
         Frontend.cleanup_session_file
       end
       Lich::Common::ShutdownCoordinator.request(reason: :client_disconnect, source: :primary_frontend)
@@ -950,9 +969,7 @@ reconnect_if_wanted = proc {
 
               if resolved_char_name.nil?
                 # Reuses the same --login / Account.character / XMLData.name ladder
-                # session_name above was resolved from (the GUI single-launch path's
-                # own create_session_file call at line ~502 only checks
-                # Account.character, not this full ladder). The placeholder fallback
+                # session_name above was resolved from. The placeholder fallback
                 # means none of those three had an answer yet -- not a real name --
                 # so the poller below takes over.
                 resolved_char_name = Lich::InternalAPI::ActiveSessions::Lifecycle.resolve_session_name(
