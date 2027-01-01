@@ -99,7 +99,8 @@ RSpec.describe 'Lich registry lookups on a native Windows host', if: Gem.win_pla
     expect(result['launcher']).to be_nil.or(include('%1'))
   end
 
-  it 'finds no SGE launcher on the GitHub Actions runner, whose image has none', if: ENV['GITHUB_ACTIONS'] == 'true' do
+  it 'finds no SGE launcher on the GitHub Actions runner, whose image has none',
+     if: Gem.win_platform? && ENV['GITHUB_ACTIONS'] == 'true' do
     expect(result['launcher']).to be_nil
   end
 
