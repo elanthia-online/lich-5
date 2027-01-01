@@ -1417,10 +1417,11 @@ module Lich
       # script is resumed only while it is still in the pause made there
       # (Script#release_pause). One that something else has unpaused since is
       # skipped; one that was unpaused and paused again (the user's +;unpause+
-      # then +;pause+, or another script's pause), or that exited and was
-      # started again under the same name, stays paused, with a note naming
-      # it. A script with the same name that {#smart_pause_all} did not pause
-      # is left alone.
+      # then +;pause+, or another script's pause) stays paused, with a note
+      # naming it. One that exited is skipped quietly, because Lich clears a
+      # script's pause as it exits. A script with the same name that
+      # {#smart_pause_all} did not pause, including one started again under
+      # an exited script's name, is left alone, paused or not, with no note.
       #
       # A plain array of names, including a copy of the returned list made
       # with +map+ or +select+, carries no pauses. It is matched by name, best
@@ -1454,6 +1455,16 @@ module Lich
       # The caller is made immune to pause (+ignore_pause+) while it holds the
       # lock, so it cannot be paused while holding it and deadlock its peers.
       #
+      # The caller is resolved once, before the lock is taken, and kept for
+      # {#safe_unpause_list}. A killed caller can still be finishing here, or
+      # unpausing in an +ensure+, after Lich has dropped it from
+      # Script.running; Script.self is nil by then and must not be asked
+      # again.
+      #
+      # A kill can land between two pauses here, and the caller then never
+      # sees the list. Use {#with_scripts_paused} to make a kill at any point
+      # undo exactly the pauses made here.
+      #
       # @return [Array<Script>, false] the scripts paused here, to be handed
       #   to {#safe_unpause_list}; false when another caller holds the lock
       #
@@ -1466,7 +1477,9 @@ module Lich
       #   end
       #
       # @see #safe_unpause_list
+      # @see #with_scripts_paused
       def safe_pause_list
+        holder = Script.self
         return false unless $safe_pause_lock.try_lock
 
         # Pausing is cooperative: a paused script is a live thread that keeps
@@ -1477,7 +1490,7 @@ module Lich
         # it owns the lock, so this deadlock cannot form. Save the prior value
         # (and the holder itself) so we restore exactly what was there for a
         # caller that was already ignoring pauses, e.g. mid-travel.
-        @safe_pause_holder = Script.self
+        @safe_pause_holder = holder
         @safe_pause_prev_ignore_pause = @safe_pause_holder&.ignore_pause
         @safe_pause_holder&.ignore_pause = true
 
@@ -1494,9 +1507,9 @@ module Lich
         # the pause made here from one made after it (issue #2655). Only the
         # lock holder writes this, and safe_unpause_list clears it before
         # releasing the lock.
-        @safe_pause_tokens = acquire_pauses(pausable_scripts)
+        @safe_pause_tokens = acquire_pauses(pausable_scripts(holder))
         paused_scripts = @safe_pause_tokens.keys
-        Lich::Messaging.msg("plain", "DRC: Pausing #{paused_scripts.map(&:name)} to run #{Script.self.name}")
+        Lich::Messaging.msg("plain", "DRC: Pausing #{paused_scripts.map(&:name)} to run #{holder&.name}")
         return paused_scripts
       end
 
@@ -1510,9 +1523,23 @@ module Lich
       # stays paused, with a note naming it. A script on the list that
       # {#safe_pause_list} did not pause is left alone as well.
       #
+      # Messages name the caller {#safe_pause_list} recorded, not Script.self,
+      # so this also completes from the +ensure+ of a killed caller that Lich
+      # has already dropped from Script.running.
+      #
+      # It must run on the thread that holds the lock. A +before_dying+ block
+      # runs on Lich's cleanup thread, which does not hold it, so it gets
+      # false here. Lich does not wait for the killed thread to die before
+      # running +before_dying+, so the lock may still be held by that thread
+      # or already freed (Ruby frees a mutex when its owner dies) and taken
+      # by another caller. Undoing the pauses by hand from there can resume a
+      # script while another caller holds the lock; {#with_scripts_paused}
+      # releases on the pausing thread instead.
+      #
       # @param paused_scripts [Array<Script>] the list {#safe_pause_list}
       #   returned
       # @see #safe_pause_list
+      # @see #with_scripts_paused
       # @return [Thread::Mutex, false] the released +$safe_pause_lock+
       #   (truthy, which callers test to fall back to unpausing by hand); false,
       #   doing nothing, when the calling thread does not hold the lock
@@ -1525,7 +1552,8 @@ module Lich
         # the pause made here. One a peer already unpaused is skipped, so we
         # neither emit spurious "is not paused" noise nor fight another
         # coordinator (or the user) that has since paused it again.
-        announce_unpause(*release_pauses(paused_scripts.map { |s| [s, tokens[s]] }))
+        announce_unpause(*release_pauses(paused_scripts.map { |s| [s, tokens[s]] }),
+                         caller_name: @safe_pause_holder&.name)
         # Restore the holder's pre-lock pause immunity before releasing the lock,
         # so we never leave a script permanently unpausable.
         @safe_pause_holder&.ignore_pause = @safe_pause_prev_ignore_pause
@@ -1539,10 +1567,14 @@ module Lich
       # visible running script that is not paused, not +no_pause_all+ and not
       # named like the calling script.
       #
+      # @param caller_script [Script, nil] the calling script; defaults to
+      #   Script.self. {#safe_pause_list} passes the caller it resolved before
+      #   taking the lock, because Script.self is nil once Lich has dropped a
+      #   killed caller from Script.running.
       # @return [Array<Script>] in Script.running order
       # @api private
-      def pausable_scripts
-        caller_name = Script.self.name
+      def pausable_scripts(caller_script = Script.self)
+        caller_name = caller_script&.name
         Script.running.find_all { |s| !s.paused? && !s.no_pause_all && s.name != caller_name }
       end
 
@@ -1604,17 +1636,93 @@ module Lich
       #
       # @param resumed [Array<Script>] the scripts resumed
       # @param kept [Array<Script>] the scripts left in another pause
+      # @param caller_name [String, nil] the name to log as the calling
+      #   script; defaults to Script.self's. {#safe_unpause_list} passes the
+      #   caller {#safe_pause_list} recorded, so it can finish from the
+      #   +ensure+ of a killed caller, where Script.self is nil.
       # @return [void]
       # @api private
-      def announce_unpause(resumed, kept)
+      def announce_unpause(resumed, kept, caller_name: Script.self&.name)
         if resumed.empty?
-          Lich::Messaging.msg("plain", "DRC: #{Script.self.name} has finished.")
+          Lich::Messaging.msg("plain", "DRC: #{caller_name} has finished.")
         else
-          Lich::Messaging.msg("plain", "DRC: Unpausing #{resumed.map(&:name)}, #{Script.self.name} has finished.")
+          Lich::Messaging.msg("plain", "DRC: Unpausing #{resumed.map(&:name)}, #{caller_name} has finished.")
         end
         return if kept.empty?
 
-        Lich::Messaging.msg("plain", "DRC: Leaving #{kept.map(&:name)} paused; their pause is not the one #{Script.self.name} made.")
+        Lich::Messaging.msg("plain", "DRC: Leaving #{kept.map(&:name)} paused; their pause is not the one #{caller_name} made.")
+      end
+
+      # Pauses the other scripts with {#safe_pause_list}, yields the list, and
+      # always undoes those pauses with {#safe_unpause_list}, even when the
+      # calling script is killed at any point in between.
+      #
+      # A script killed with +;kill+ has its threads killed (Thread#kill),
+      # which runs their +ensure+ blocks on the dying thread. That thread
+      # still holds +$safe_pause_lock+ there, so {#safe_unpause_list} works
+      # and undoes only the pauses made here. +before_dying+ cannot do this:
+      # it runs on Lich's cleanup thread, which never holds the lock, so
+      # {#safe_unpause_list} returns false there. Lich asks the worker threads
+      # to die and runs +before_dying+ without waiting for them, so it can run
+      # while the killed thread still holds the lock or after that thread has
+      # died and Ruby has freed it. In the second case another caller can
+      # already hold the lock, and undoing the pauses by hand from
+      # +before_dying+ would resume scripts in the middle of that caller's
+      # operation.
+      #
+      # Interrupts (Thread#kill, Thread#raise) are held off while the scripts
+      # are paused and while they are resumed, and allowed only while the
+      # block runs. A kill that arrives inside {#safe_pause_list}, between a
+      # pause and the recording of its token (Script#acquire_pause), waits
+      # until the list is complete and then lands just before the block, so
+      # the +ensure+ always has the full list. The mask is +Object+, not
+      # +Exception+: Thread#kill is not an Exception and +Exception => :never+
+      # does not hold it off.
+      #
+      # Scripts the user (or another script) unpauses and pauses again during
+      # the block keep that newer pause, as with {#safe_unpause_list}.
+      #
+      # @note After a kill, the block's own +ensure+ runs on the killed thread,
+      #   which Lich may already have dropped from Script.running. Script.current
+      #   is nil there, so helpers that read the game through it (+get?+, and
+      #   so DRC.bput) do not work. Clean-up that sends game commands belongs
+      #   in +before_dying+, which runs as the script. Its order relative to
+      #   this +ensure+ is not fixed: the other scripts may be resumed before
+      #   or after it runs, so a step that must finish before they resume
+      #   (putting an item back, say) needs its own coordination.
+      #
+      # @yieldparam paused [Array<Script>] the scripts paused for the block: a
+      #   copy of the list {#safe_pause_list} returns. The scripts are resumed
+      #   from the original, so the block may +shift+, +map!+ or otherwise
+      #   change its copy.
+      # @return [Boolean] true once the block has run and the scripts are
+      #   resumed (an exception from the block is re-raised after they are);
+      #   false, without running the block, when another caller holds the lock
+      # @raise [ArgumentError] when no block is given
+      #
+      # @example Wait for the lock, then tend a wound with the others paused
+      #   pause 1 until DRC.with_scripts_paused do |paused|
+      #     DRC.bput('tend my right arm', 'You work', 'You fumble')
+      #   end
+      #
+      # @see #safe_pause_list
+      # @see #safe_unpause_list
+      def with_scripts_paused
+        raise ArgumentError, 'DRC.with_scripts_paused needs a block' unless block_given?
+
+        Thread.handle_interrupt(Object => :never) do
+          paused = safe_pause_list
+          return false unless paused
+
+          begin
+            # A copy, so the block may consume or rewrite its list without
+            # changing what the ensure releases.
+            Thread.handle_interrupt(Object => :immediate) { yield paused.dup }
+          ensure
+            safe_unpause_list(paused)
+          end
+        end
+        true
       end
 
       def set_stance(skill)

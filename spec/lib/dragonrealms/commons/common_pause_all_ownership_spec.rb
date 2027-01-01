@@ -291,7 +291,9 @@ RSpec.describe 'Pause ownership: DRC.pause_all/unpause_all and DRC.smart_pause_a
         results = Array.new(callers.size) { tried.pop(timeout: 5) }
         expect(peer).to be_paused
         callers.size.times { finish << true }
-        expect(threads.map { |thread| thread.join(5)&.value }).to eq(results)
+        # The queue holds the results in the order the callers finished
+        # trying, which need not be the order the threads were made in.
+        expect(threads.map { |thread| thread.join(5)&.value }).to match_array(results)
 
         expect(results.count(true)).to eq(1)
         expect(results.count(false)).to eq(1)
@@ -393,18 +395,24 @@ RSpec.describe 'Pause ownership: DRC.pause_all/unpause_all and DRC.smart_pause_a
     end
 
     # Issue #2786, fourth sequence.
-    it 'leaves paused a script that exited and started again under the same name, then was paused' do
+    # The exit goes through Script#kill, so Lich's exit cleanup clears the old
+    # script's pause and drops it from Script.running, as it does in play.
+    it 'leaves paused, with no note, a script that exited and started again under the same name, then was paused' do
       peer = build_script('peer')
       run_family(coordinator, peer)
       list = drc.smart_pause_all
 
-      stop_running(peer)
+      expect(peer.kill_sync(timeout: 2)).to be_truthy
+      expect(peer).not_to be_paused
+      expect(script_class.running).not_to include(peer)
       restarted = build_script('peer')
       start_running(restarted)
       restarted.pause
+      Lich::Messaging.clear_messages!
       drc.unpause_all_list(list)
 
       expect(restarted).to be_paused
+      expect(drc_messages).to eq(['DRC: pattern-hues has finished.'])
     end
 
     # Found by the maintainer while validating #2786: no action is needed
