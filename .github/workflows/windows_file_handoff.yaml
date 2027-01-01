@@ -37,7 +37,8 @@ on:
       - "lib/common/update/release_installer.rb"
       - "lib/common/update/branch_installer.rb"
       - "lib/init.rb"
-      - "spec/lib/init_win32_module_windows_spec.rb"
+      - "lib/common/legacy_win32.rb"
+      - "spec/lib/common/legacy_win32_spec.rb"
       - "lib/common/windows_native.rb"
       - "spec/lib/common/windows_native_spec.rb"
       - "lib/lich.rb"
@@ -81,7 +82,8 @@ on:
       - "lib/common/update/release_installer.rb"
       - "lib/common/update/branch_installer.rb"
       - "lib/init.rb"
-      - "spec/lib/init_win32_module_windows_spec.rb"
+      - "lib/common/legacy_win32.rb"
+      - "spec/lib/common/legacy_win32_spec.rb"
       - "lib/common/windows_native.rb"
       - "spec/lib/common/windows_native_spec.rb"
       - "lib/lich.rb"
@@ -124,11 +126,11 @@ jobs:
       - name: Run snapshot rename specs (lich5-update)
         if: ${{ !cancelled() }}
         run: bundle exec rspec spec/lib/common/update/snapshot_manager_windows_spec.rb spec/lib/common/update/tarball_spec.rb
-      # The legacy Win32 bindings, the native message box and the registry
-      # lookups (issue #2388) on a real Windows host.
+      # The deprecated Win32 module, the native message box and ShellExecute,
+      # and the registry lookups (issue #2388) on a real Windows host.
       - name: Run Win32 binding and registry specs
         if: ${{ !cancelled() }}
-        run: bundle exec rspec spec/lib/init_win32_module_windows_spec.rb spec/lib/common/windows_native_spec.rb spec/lib/lich_windows_spec.rb spec/lib/common/windows_registry_spec.rb spec/lib/lich_simu_launcher_spec.rb
+        run: bundle exec rspec spec/lib/common/legacy_win32_spec.rb spec/lib/common/windows_native_spec.rb spec/lib/lich_windows_spec.rb spec/lib/common/windows_registry_spec.rb spec/lib/lich_simu_launcher_spec.rb
       # Real GitHub downloads: the v5.24.2 release asset through ReleaseInstaller
       # and the main branch tarball through BranchInstaller, extracted on Windows
       # and stopped just before perform_update would install anything.

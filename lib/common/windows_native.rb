@@ -8,10 +8,9 @@ module Lich
     # launcher.
     #
     # Each binding loads on first use, so requiring this file on any
-    # platform is safe; only calling it needs Windows. They replace Lich's
-    # calls into the Lich 4 Win32 module in lib/init.rb, which issue #2388
-    # retires, and they do not depend on init.rb having run, so they also
-    # serve messages shown before init.rb defines that module.
+    # platform is safe; only calling it needs Windows. They replaced Lich's
+    # own calls into the Lich 4 Win32 module that lib/init.rb used to define
+    # (issue #2388), and they do not depend on init.rb having run.
     #
     # The bindings use the wide-character (W) functions, so text outside the
     # ANSI code page (an accented user name in a path, say) shows as written.
