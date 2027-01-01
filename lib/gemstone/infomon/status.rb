@@ -26,8 +26,17 @@ module Lich
         Infomon.get_bool("status.silenced") && Effects::Debuffs.active?('Silenced')
       end
 
+      # Whether the character is asleep or knocked unconscious: by Sleep (501), a
+      # knockout blow (which the game also shows as 501) or Lullabye (1005).
+      #
+      # Needs both the flag set from game text and a live debuff. The debuff alone
+      # is not enough: it runs its full time even when the character wakes early.
+      #
+      # @return [Boolean]
       def self.sleeping?
-        Infomon.get_bool("status.sleeping") && (Effects::Debuffs.active?('Sleep') || Effects::Debuffs.active?(501))
+        Infomon.get_bool("status.sleeping") &&
+          (Effects::Debuffs.active?('Sleep') || Effects::Debuffs.active?(501) ||
+           Effects::Debuffs.active?('Lullabye') || Effects::Debuffs.active?(1005))
       end
 
       # deprecate these in global_defs after warning, consider bringing other status maps over
