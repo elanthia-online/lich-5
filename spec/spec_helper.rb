@@ -796,6 +796,30 @@ class Script
 
   def unpause; end
 
+  # Mirrors Lich::Common::Script#acquire_pause: pauses through #pause (so a
+  # spec can stub it) and returns a fresh token, or nil when already paused.
+  #
+  # @return [Object, nil]
+  def acquire_pause
+    return nil if paused?
+
+    pause
+    @pause_token = Object.new
+  end
+
+  # Mirrors Lich::Common::Script#release_pause: unpauses through #unpause only
+  # while the script is paused under +token+.
+  #
+  # @param token [Object, nil]
+  # @return [Boolean]
+  def release_pause(token)
+    return false unless token && paused? && token.equal?(@pause_token)
+
+    unpause
+    @pause_token = nil
+    true
+  end
+
   class << self
     attr_accessor :current
 

@@ -1386,6 +1386,32 @@ module Lich
         end
       end
 
+      # Pauses every other visible script that is running, not already paused
+      # and not +no_pause_all+, and takes +$safe_pause_lock+ so no other
+      # caller can do the same until {#safe_unpause_list} gives it back.
+      #
+      # A parent paused here pauses its children too (see Script#pause); its
+      # unpause restores them, so they are left off the list. Each pause is
+      # taken with Script#acquire_pause and its token is kept, so
+      # {#safe_unpause_list} undoes only the pauses made here: a script the
+      # user (or another script) unpauses and pauses again meanwhile keeps
+      # that newer pause.
+      #
+      # The caller is made immune to pause (+ignore_pause+) while it holds the
+      # lock, so it cannot be paused while holding it and deadlock its peers.
+      #
+      # @return [Array<Script>, false] the scripts paused here, to be handed
+      #   to {#safe_unpause_list}; false when another caller holds the lock
+      #
+      # @example Pause the other scripts around a task, waiting for the lock
+      #   pause 1 until (paused = DRC.safe_pause_list)
+      #   begin
+      #     DRC.bput('tend my right arm', 'You work', 'You fumble')
+      #   ensure
+      #     DRC.safe_unpause_list(paused)
+      #   end
+      #
+      # @see #safe_unpause_list
       def safe_pause_list
         return false unless $safe_pause_lock.try_lock
 
@@ -1409,37 +1435,71 @@ module Lich
         # changed, stranding it paused forever while the log still claims it was
         # unpaused. Holding the objects makes the restore undo exactly what the
         # pause did.
+        #
+        # Keep each pause's token beside its script, so the restore can tell
+        # the pause made here from one made after it (issue #2655). Only the
+        # lock holder writes this, and safe_unpause_list clears it before
+        # releasing the lock.
+        @safe_pause_tokens = {}.compare_by_identity
         paused_scripts = []
         Script.running.find_all { |s| !s.paused? && !s.no_pause_all && s.name != Script.self.name }.each do |s|
-          # A parent paused earlier in this loop has paused its children too;
-          # its unpause restores them, so they stay off the list.
-          next if s.paused?
+          # nil when it is paused by now: a parent paused earlier in this loop
+          # paused it too (and its unpause restores it), or someone else did.
+          # Either way that pause is not ours to undo.
+          next unless (token = s.acquire_pause)
 
-          s.pause
+          @safe_pause_tokens[s] = token
           paused_scripts << s
         end
         Lich::Messaging.msg("plain", "DRC: Pausing #{paused_scripts.map(&:name)} to run #{Script.self.name}")
         return paused_scripts
       end
 
+      # Undoes the pauses {#safe_pause_list} made, restores the caller's
+      # +ignore_pause+ and releases +$safe_pause_lock+.
+      #
+      # Each script is resumed only while it is still in the pause
+      # {#safe_pause_list} made (Script#release_pause). One that something
+      # else has unpaused since is skipped; one that was unpaused and paused
+      # again (a user's +;unpause+ then +;pause+, or another script's pause)
+      # stays paused, with a note naming it. A script on the list that
+      # {#safe_pause_list} did not pause is left alone as well.
+      #
+      # @param paused_scripts [Array<Script>] the list {#safe_pause_list}
+      #   returned
+      # @see #safe_pause_list
+      # @return [Thread::Mutex, false] the released +$safe_pause_lock+
+      #   (truthy, which callers test to fall back to unpausing by hand); false,
+      #   doing nothing, when the calling thread does not hold the lock
       def safe_unpause_list(paused_scripts)
         return false unless $safe_pause_lock.owned?
 
         if paused_scripts.empty?
           Lich::Messaging.msg("plain", "DRC: #{Script.self.name} has finished.")
         else
-          Lich::Messaging.msg("plain", "DRC: Unpausing #{paused_scripts.map(&:name)}, #{Script.self.name} has finished.")
+          tokens = @safe_pause_tokens || {}
           # Unpause exactly the objects we paused, regardless of their current
-          # Script.running visibility or flags. Skip any a peer already unpaused
-          # so we neither emit spurious "is not paused" noise nor fight another
-          # coordinator that has since taken ownership of the pause.
-          paused_scripts.each { |s| s.unpause if s.paused? }
+          # Script.running visibility or flags, and only while each is still in
+          # the pause made here. One a peer already unpaused is skipped, so we
+          # neither emit spurious "is not paused" noise nor fight another
+          # coordinator (or the user) that has since paused it again.
+          resumed, skipped = paused_scripts.partition { |s| s.release_pause(tokens[s]) }
+          if resumed.empty?
+            Lich::Messaging.msg("plain", "DRC: #{Script.self.name} has finished.")
+          else
+            Lich::Messaging.msg("plain", "DRC: Unpausing #{resumed.map(&:name)}, #{Script.self.name} has finished.")
+          end
+          # A skipped script that is running again needs no note: someone else
+          # unpaused it. One still paused is in a pause that is not ours.
+          kept = skipped.select(&:paused?)
+          Lich::Messaging.msg("plain", "DRC: Leaving #{kept.map(&:name)} paused; their pause is not the one #{Script.self.name} made.") unless kept.empty?
         end
         # Restore the holder's pre-lock pause immunity before releasing the lock,
         # so we never leave a script permanently unpausable.
         @safe_pause_holder&.ignore_pause = @safe_pause_prev_ignore_pause
         @safe_pause_holder = nil
         @safe_pause_prev_ignore_pause = nil
+        @safe_pause_tokens = nil
         $safe_pause_lock.unlock
       end
 
