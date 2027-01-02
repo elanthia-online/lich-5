@@ -348,7 +348,16 @@ module Lich
               /(?<attacker>.+?) projects a thin spear of nacreous light at (?<target>[^!]+)!/,
               /A sudden burst of bright light emanates from (?<attacker>.+?) toward (?<target>[^!]+)!/,
               /(?<attacker>.+?) sends dripping tendrils of rust-colored ectoplasm (?:toward|at) (?<target>[^!]+)!/,
-              /(?<attacker>.+?) artfully plays #{MK_PRE}(?:his|her|its)#{MK_POST} .+?, sending .+? toward (?<target>[^!]+)!/
+              /(?<attacker>.+?) artfully plays #{MK_PRE}(?:his|her|its)#{MK_POST} .+?, sending .+? toward (?<target>[^!]+)!/,
+              # Round-10 (lich-5#2843), session logs 2026-01..2027-01: a
+              # CS/TD roll follows each of these directly. Siren, moor
+              # witch, triton sentry, Ithzir seer, kiramon strandweaver.
+              /(?<attacker>.+?) focuses a soothing melody towards (?<target>[^!]+)!/,
+              /(?<attacker>.+?) gazes upon .+? lovingly and blows a soft kiss toward (?<target>[^.]+)\./,
+              /(?<attacker>.+?) screams an angry torrent of curses and points at (?<target>[^!]+)!/,
+              /(?<attacker>.+?) points an ethereal, clawed finger toward (?<target>[^!]+)!/,
+              /(?<attacker>.+?) raises #{MK_PRE}(?:his|her|its)#{MK_POST} hand, then slowly lets it descend toward (?<target>[^!]+)!/,
+              /(?<attacker>.+?) spins a web of gleaming ethereal threads, which hurtle toward (?<target>.+?) in a coruscating wave!/
             ].freeze),
             # warding/bolt cast initiations (the spell itself names no verb);
             # the creature telegraph and rapid-cast forms open their own
@@ -395,7 +404,9 @@ module Lich
               # haste-repeat rounds emit the vortex with no cast line; when a
               # cast line IS present it opened the event with the same target,
               # so the re-open is benign
-              /(?<attacker>.+?) unleashes a compact swirling vortex at (?<target>[^!]+)!/
+              /(?<attacker>.+?) unleashes a compact swirling vortex at (?<target>[^!]+)!/,
+              # Hand of Tonis, players and Ithzir adepts (AS/DS follows)
+              /(?<attacker>.+?) unleashes a bolt of churning air at (?<target>[^!]+)!/
             ].freeze)
           ].freeze
         end

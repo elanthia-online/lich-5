@@ -517,7 +517,10 @@ module Lich
             AttackDef.new(:hamstring, [
               /(?<attacker>.+?) lunges forward and tries to hamstring (?<target>.+?) with #{MK_PRE}(?:his|her|its)#{MK_POST} .+?!/,
               # warg jaws form (hunt log 2026-09-07)
-              /With a quick lunge, (?<attacker>.+?) tries to hamstring (?<target>you|.+?) with #{MK_PRE}(?:his|her|its)#{MK_POST} jaws!/
+              /With a quick lunge, (?<attacker>.+?) tries to hamstring (?<target>you|.+?) with #{MK_PRE}(?:his|her|its)#{MK_POST} jaws!/,
+              # the same lunge with a claw, a pincer or a weapon (feyling
+              # fist-scythe, kiramon forearm)
+              /With a quick lunge, (?<attacker>.+?) tries to hamstring (?<target>you|.+?) with #{MK_PRE}(?:his|her|its)#{MK_POST} [^!]+!/
             ].freeze),
             AttackDef.new(:shield_bash, [
               /(?<attacker>.+?) lunges forward at (?<target>.+?) with #{MK_PRE}(?:his|her|its)#{MK_POST} .+? and attempts a shield bash!/,
@@ -533,6 +536,67 @@ module Lich
             AttackDef.new(:leg_sweep, [/(?<attacker>.+?) upends #{MK_PRE}(?:himself|herself)#{MK_POST} into a cartwheel and then, twisting #{MK_PRE}(?:his|her)#{MK_POST} lateral momentum into a spin, drops low and lashes out with one leg at (?<target>[^!]+)!/].freeze),
             AttackDef.new(:smite, [/(?<attacker>.+?) levels #{MK_PRE}(?:his|her)#{MK_POST} .+? at (?<target>.+?) and calls down excoriating power to smite/].freeze),
             AttackDef.new(:thrash, [/(?<attacker>.+?) rushes (?<target>.+?), raising #{MK_PRE}(?:his|her)#{MK_POST} .+? high to deliver a sound thrashing!/].freeze),
+            # Creature attacks mined from session logs 2026-01..2027-01
+            # (5,415 sessions). None matched a def, and each is followed by
+            # a roll of its own (AS unless noted) when it is aimed at the
+            # logging character; aimed at someone else it prints no roll.
+            # Kept apart from the :natural block above so that these only
+            # claim lines nothing earlier matched: the cannibal's ambush
+            # forms ("leaps from the shadows and ...") stay with :ambush and
+            # the shriek pattern above.
+            AttackDef.new(:natural, [
+              # halfling cannibal, the ambush swings without the ambush
+              /(?<attacker>.+?) hurtles at (?<target>[^,]+), swinging wildly with (?<weapon>[^!]+)!/,
+              /(?<attacker>.+?) throws #{MK_PRE}(?:his|her|its)#{MK_POST} wiry arms around (?<target>[^,]+), fueled by panicked hunger!/,
+              /(?<attacker>.+?) hammers blindly at (?<target>.+?) with grimy little fists!/,
+              # wendigo
+              /(?<attacker>.+?)'s#{MK_POST} jaw unhinges as #{MK_PRE}(?:he|she|it)#{MK_POST} tries to ravage (?<target>.+?) with #{MK_PRE}(?:his|her|its)#{MK_POST} shark-like teeth!/,
+              # war griffin, moor eagle
+              /(?<attacker>.+?) tries to spear (?<target>.+?) with #{MK_PRE}its#{MK_POST} beak!/,
+              /(?<attacker>.+?) tries to impale (?<target>.+?) on #{MK_PRE}its#{MK_POST} beak!/,
+              # hinterboar
+              /Murder in #{MK_PRE}its#{MK_POST} eyes, (?<attacker>.+?) tries to gore (?<target>.+?) with #{MK_PRE}its#{MK_POST} tusks!/,
+              /Rearing up on #{MK_PRE}its#{MK_POST} hind legs, (?<attacker>.+?) stomps at (?<target>.+?) with #{MK_PRE}its#{MK_POST} huge hooves!/,
+              # battle mastodon, greater construct
+              /(?<attacker>.+?) rears back and tries to stomp (?<target>.+?) with a great foot!/,
+              /(?<attacker>.+?) raises #{MK_PRE}its#{MK_POST} massive foot and attempts to smash (?<target>[^!]+)!/,
+              # coral golem
+              /(?<attacker>.+?) slowly raises a seaweed-tangled foot and tries to stomp down on (?<target>[^!]+)!/,
+              /(?<attacker>.+?) spreads mighty arms of jagged coral and tries to crush (?<target>.+?) in a jagged embrace!/,
+              # trenchling, lanternbearer
+              /Gurgling in a guttural, wet tongue, (?<attacker>.+?) flails with a webbed claw at (?<target>[^!]+)!/,
+              /Opening #{MK_PRE}(?:his|her|its)#{MK_POST} mouth wide to reveal countless rows of teeth, (?<attacker>.+?) gnashes at (?<target>[^!]+)!/,
+              # magna vereri (the leap is a maneuver: SMR follows), myling
+              /(?<attacker>.+?) gnashes at (?<target>.+?) with a mouth full of rotting teeth!/,
+              /(?<attacker>.+?) launches #{MK_PRE}(?:himself|herself|itself)#{MK_POST} at (?<target>.+?) with a desperate cry!/,
+              /(?<attacker>.+?)'s#{MK_POST} gash-like mouth belches otherworldly amber light as #{MK_PRE}(?:he|she|it)#{MK_POST} gnashes at (?<target>[^!]+)!/,
+              # kiramon broodtender; kiramon stalker (ambush form first, as above)
+              /(?<attacker>.+?)'s#{MK_POST} mandibles spread viciously wide as #{MK_PRE}(?:he|she|it)#{MK_POST} tries to savage (?<target>[^!]+)!/,
+              /Without warning, (?<attacker>.+?) glides from the shadows and twists fluidly to spear (?<target>.+?) with #{MK_PRE}(?:his|her|its)#{MK_POST} barbed stinger!/,
+              /(?<attacker>.+?) twists fluidly to spear (?<target>.+?) with #{MK_PRE}(?:his|her|its)#{MK_POST} barbed stinger!/,
+              # lightning whelk, kraken tentacle
+              /Gliding on a trail of shimmering mucus, (?<attacker>.+?) throbs forward and tries to engulf (?<target>[^!]+)!/,
+              /(?<attacker>.+?) whips toward (?:you|.+?) and tries to engulf (?<target>.+?) in #{MK_PRE}(?:his|her|its)#{MK_POST} powerful coils!/,
+              # mud wasp, frost-glazed vine
+              /(?<attacker>.+?) stabs at (?<target>.+?) with #{MK_PRE}its#{MK_POST} stinger!/,
+              # maneuvers (SMR follows): strandweaver web spray, berserker
+              # bellow (a player's war cry reads the same), triton
+              # executioner leg cut
+              /(?<attacker>.+?) sprays an intricate mesh of clinging gossamer at (?<target>[^!]+)!/,
+              /(?<attacker>.+?) glares at (?<target>.+?) and lets out a nerve-shattering bellow!/,
+              /(?<attacker>.+?) cuts #{MK_PRE}(?:his|her|its)#{MK_POST} leg swiftly through the water at (?<target>.+?) and connects!/
+            ].freeze),
+            # Room-wide like the howl and the trumpet (ROOM_TARGETED): the
+            # line names no target and the roll that follows is our own.
+            # Triton conch: three blasts, each with its own effect (CS/TD
+            # after the screech and the dirge, SMR after the rumble).
+            AttackDef.new(:conch_blast, [
+              /(?<attacker>.+?) draws forth a silver-spined dextral conch shell and brings it to #{MK_PRE}(?:his|her|its)#{MK_POST} bulbous lips\./
+            ].freeze),
+            # roa'ter, rift crawler (SMR follows)
+            AttackDef.new(:tail_slam, [
+              /(?<attacker>.+?) lifts up the end of #{MK_PRE}its#{MK_POST} huge tail and slams it into the floor, shaking everything violently!/
+            ].freeze),
             # Assault techniques by another player (a group member, or anyone
             # in the room), opener and rounds. Mined from session logs
             # 2026-10..2027-01 (2,140 sessions): none of these matched a def,
@@ -561,6 +625,13 @@ module Lich
             ].freeze),
             AttackDef.new(:guardant_thrust, [
               /(?<attacker>.+?) lunges at (?<target>.+?), guiding #{MK_PRE}(?:his|her)#{MK_POST} .+? with both hands in a powerful thrust!/
+            ].freeze),
+            # The opener and the repeat name no target; the strike that
+            # follows names it only in passing, so these stay targetless
+            # like the flurry reverse.
+            AttackDef.new(:barrage, [
+              /Drawing several (?:arrows|bolts) from #{MK_PRE}(?:his|her)#{MK_POST} .+?, (?<attacker>.+?) grips them loosely between #{MK_PRE}(?:his|her)#{MK_POST} fingers in preparation for a rapid barrage\./,
+              /Nocking another arrow to #{MK_PRE}(?:his|her)#{MK_POST} bowstring, (?<attacker>.+?) swiftly draws back and looses again!/
             ].freeze),
             # collateral pin when a mount goes down (rollless; damage follows)
             AttackDef.new(:mount_collapse, [/(?<target>.+?) (?:is|are) pinned beneath (?<mount>.+?) as #{MK_PRE}(?:it|he|she)#{MK_POST} falls!/].freeze)
@@ -693,7 +764,7 @@ module Lich
           # Creature maneuvers aimed at the whole room, us included: the line
           # names the attacker and no target, and the SSR that follows is
           # OUR save. The parser classifies these inbound.
-          ROOM_TARGETED = %i[howl trumpet shrapnel_spray rift_tentacles].freeze
+          ROOM_TARGETED = %i[howl trumpet shrapnel_spray rift_tentacles conch_blast tail_slam].freeze
 
           # The tracker's chunk gate only forwards chunks holding a bolded
           # creature link; an environmental tick names no creature, so its

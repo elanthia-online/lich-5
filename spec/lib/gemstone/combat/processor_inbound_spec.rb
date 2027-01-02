@@ -1923,4 +1923,37 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
       expect(foreign[:parent_uid]).to be_nil
     end
   end
+  # Wordings that matched no def before: the roll and the damage that follow
+  # now belong to an inbound event of the creature's.
+  describe 'creature attacks that had no def' do
+    def its(id, noun) = %(<pushBold/><a exist="#{id}" noun="#{noun}">its</a><popBold/>)
+
+    it 'files the roll and the damage of a natural swing under the creature' do
+      construct = bolded(350_767_993, 'construct', 'A greater construct')
+      chunk = ["#{construct} raises #{its(350_767_993, 'construct')} massive foot and attempts to smash you!",
+               '  AS: +478 vs DS: +354 with AvD: +27 + d100 roll: +72 = +223',
+               '   ... and hits for 31 points of damage!',
+               '<prompt time="1758161234">&gt;</prompt>']
+      event = described_class.parse_events(chunk).first
+      expect(event).to include(name: :natural, inbound: true)
+      expect(event[:attacker][:id]).to eq(350_767_993)
+      expect(event[:target][:id]).to be_nil
+      expect(event[:hits].map { |h| h[:damage] }).to eq([31])
+    end
+
+    it 'keeps a room-wide blast inbound and off the creature that blew it' do
+      combatant = bolded(261_534_940, 'combatant', 'A triton combatant')
+      chunk = ["#{combatant} draws forth a silver-spined dextral conch shell and brings it to " \
+               '<pushBold/><a exist="261534940" noun="combatant">her</a><popBold/> bulbous lips.  ' \
+               'A terrible, blaring force rumbles forth from the shell, rattling your frame to its very core!',
+               '[SMR result: 139 (Open d100: 36, Bonus: 20)]',
+               '   ... 4 points of damage!',
+               '<prompt time="1758161235">&gt;</prompt>']
+      events = described_class.parse_events(chunk)
+      expect(events.size).to eq(1)
+      expect(events.first).to include(name: :conch_blast, inbound: true)
+      expect(events.first[:attacker][:id]).to eq(261_534_940)
+      expect(events.first[:target][:id]).to be_nil
+    end
+  end
 end

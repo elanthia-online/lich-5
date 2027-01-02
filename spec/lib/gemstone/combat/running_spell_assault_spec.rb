@@ -99,6 +99,26 @@ RSpec.describe Lich::Gemstone::Combat::Processor do
     expect(other[:hits].map { |h| h[:damage] }).to eq([77])
   end
 
+  it "keeps another player's barrage out of our open barrage" do
+    ally = '<a exist="-12345" noun="Ally">Ally</a>'
+    his = '<a exist="-12345" noun="Ally">his</a>'
+    quiver = '<a exist="229759970" noun="quiver">quiver</a>'
+    events(["Drawing several arrows from your #{quiver}, you grip them loosely between your fingers in preparation for a rapid barrage.", prompt(100)])
+    theirs = events(["Drawing several arrows from #{his} #{quiver}, #{ally} grips them loosely between #{his} fingers in preparation for a rapid barrage.",
+                     "Nocking another arrow to #{his} bowstring, #{ally} swiftly draws back and looses again!",
+                     "#{combatant.capitalize}'s aura absorbs some of the damage!", '   ... 77 points of damage!', prompt(101)])
+             .select { |e| e[:name] == :barrage }
+    expect(theirs.map { |e| [e[:attacker][:id], e[:foreign_caster], e[:target]] }).to eq([[-12_345, true, {}], [-12_345, true, {}]])
+    # our bracket is still open, and their strike did not become its target
+    expect(described_class.instance_variable_get(:@active_assault)).to include(name: :barrage, target: nil)
+
+    ours = events(['Nocking another arrow to your bowstring, you swiftly draw back and loose again!',
+                   '  AS: +618 vs DS: +172 with AvD: -15 + d100 roll: +11 = +442', '   ... and hit for 44 points of damage!', prompt(102)])
+           .find { |e| e[:name] == :barrage }
+    expect(ours[:foreign_caster]).to be_falsey
+    expect(ours[:hits].map { |h| h[:damage] }).to eq([44])
+  end
+
   it 'still drops the bracket for a new attack of ours' do
     events([opener, prompt(100)])
     events(["You thrust with a slim short sword at #{myrmidon}!", '  AS: +618 vs DS: +172 with AvD: -15 + d100 roll: +11 = +442', prompt(101)])

@@ -141,4 +141,32 @@ RSpec.describe Lich::Gemstone::Combat::Parser do
       expect(relentless[:attacker]).to be_nil
     end
   end
+  # Mined from session logs 2026-01..2027-01: 48 openers (arrows and bolts,
+  # seven containers) and 136 repeats, none of which matched a def.
+  describe "another player's barrage" do
+    let(:his) { pc('his') }
+
+    it 'reads the opener with a bow or a crossbow, naming the archer and no target' do
+      %w[arrows bolts].each do |ammo|
+        line = "Drawing several #{ammo} from #{his} <a exist=\"229759970\" noun=\"quiver\">quiver</a>, #{pc} grips them loosely between #{his} fingers in preparation for a rapid barrage."
+        attack = described_class.parse_attack(line)
+        expect(attack).to include(name: :barrage)
+        expect(attack[:attacker]).to include(id: -10_966_483)
+        expect(attack[:target]).to eq({})
+        expect(described_class.parse_assault_start(line)).to be_nil
+      end
+    end
+
+    it 'reads the repeat' do
+      attack = described_class.parse_attack("Nocking another arrow to #{pc('her')} bowstring, #{pc} swiftly draws back and looses again!")
+      expect(attack).to include(name: :barrage)
+      expect(attack[:attacker]).to include(id: -10_966_483)
+      expect(attack[:target]).to eq({})
+    end
+
+    it 'leaves our own opener to the assault bracket' do
+      line = 'Drawing several arrows from your <a exist="229759970" noun="quiver">quiver</a>, you grip them loosely between your fingers in preparation for a rapid barrage.'
+      expect(described_class.parse_assault_start(line)).to include(name: :barrage)
+    end
+  end
 end
