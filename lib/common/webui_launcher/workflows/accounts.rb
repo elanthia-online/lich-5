@@ -11,7 +11,11 @@ module Lich
         @mutex.synchronize do
           # An account with no characters has a row of its own, keyed by the account.
           @draft_account_key = @accounts.any? { |account| Catalog.account_key(account) == row } ? row : nil
-          @draft_entry_key = @draft_account_key ? nil : row
+          entry_key = @draft_account_key ? nil : row
+          # A new edit starts from the saved values. One that is still open
+          # keeps its form, so a refresh or a refused save loses nothing.
+          @character_form += 1 unless entry_key == @draft_entry_key
+          @draft_entry_key = entry_key
         end
         refresh
       end
@@ -32,16 +36,53 @@ module Lich
         refresh
       end
 
-      # Refreshes the editor using the currently selected character.
+      # Opens the character form, which shows the selected character for editing.
+      # @param event [WebUI::Runtime::EventContext] originating viewer
       # @return [void]
-      def begin_edit = refresh
-
-      # Clears the character edit target without modifying catalog data.
-      # @return [void]
-      def cancel_edit
-        @mutex.synchronize { @draft_entry_key = @draft_account_key = nil }
+      def begin_edit(event)
+        set_viewer_property(event, @account_tabs_cid, :selected, ACCOUNT_TABS.index('Add Character'))
         refresh
       end
+
+      # Clears the edit target without modifying catalog data and returns to the account list.
+      # @param event [WebUI::Runtime::EventContext] originating viewer
+      # @return [void]
+      def cancel_edit(event)
+        @mutex.synchronize { @draft_entry_key = @draft_account_key = nil }
+        clear_accounts_selection(event)
+        set_viewer_property(event, @account_tabs_cid, :selected, ACCOUNT_TABS.index('Accounts'))
+        refresh
+      end
+
+      # Removes the acting viewer's row highlight along with the launcher's own
+      # selection. Left highlighted, the row could not be chosen again: clicking
+      # a selected row sends nothing.
+      # @param event [WebUI::Runtime::EventContext] originating viewer
+      # @return [void]
+      # @api private
+      def clear_accounts_selection(event)
+        set_viewer_property(event, @accounts_table_cid, :selected, [])
+      end
+      private :clear_accounts_selection
+
+      # Changes a tab or table selection for the acting viewer. A viewer keeps its
+      # own selection across renders, so rendering a different one is not enough.
+      # The caller refreshes. A refused write, such as for a disconnected viewer,
+      # is skipped.
+      # @param event [WebUI::Runtime::EventContext] originating viewer
+      # @param cid [String, nil] component ID recorded by the last render
+      # @param property [Symbol] viewer-scoped property
+      # @param value [Object] new value
+      # @return [void]
+      # @api private
+      def set_viewer_property(event, cid, property, value)
+        return unless @page && cid
+
+        @page.set(cid, property, value, viewer: event.viewer_id, refresh: false)
+      rescue Lich::WebUI::Error => error
+        log_diagnostic(:warning, "launcher selection change refused error=#{error.class}")
+      end
+      private :set_viewer_property
 
       # Requests confirmation for the selected character, if any.
       # @param event [WebUI::Runtime::EventContext] originating viewer payload and declared submission
@@ -164,6 +205,7 @@ module Lich
           success = entry_key ? @catalog.update_character(entry_key, character) : @catalog.add_character(account, character)
           raise 'character save failed' unless success
           @mutex.synchronize { @draft_entry_key = nil }
+          clear_accounts_selection(event) if entry_key
         end
       end
 
