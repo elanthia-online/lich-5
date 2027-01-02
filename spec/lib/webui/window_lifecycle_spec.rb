@@ -41,6 +41,16 @@ RSpec.describe 'WebUI script window lifecycle' do
     Lich::WebUI.reset!
   end
 
+  it 'opens a script window as one whose page moves itself back onto a display' do
+    launched = []
+    allow(Lich::WebUI::BrowserLauncher).to receive(:open) { |url, **options| launched << [url, options]; true }
+    geometry = { width: 640, height: 480, position: [-32_000, -32_000] }
+    window = Lich::WebUI::BrowserWindow.new(on_close: proc {})
+
+    expect(window.open('http://127.0.0.1/', geometry: geometry)).to be(true)
+    expect(launched).to match([['http://127.0.0.1/', include(geometry: geometry, self_placing: true)]])
+  end
+
   it 'routes rendered native and shim presentation through the owned window controller' do
     controller = instance_double(Lich::WebUI::WindowPresentation::Controller, start: nil, update: nil, close: nil)
     allow(Lich::WebUI::WindowPresentation).to receive(:available?).and_return(true)
