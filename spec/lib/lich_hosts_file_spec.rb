@@ -26,6 +26,7 @@ RSpec.describe 'Lich.find_hosts_file on Windows' do
       File.singleton_class.prepend(Module.new { def exist?(path) = EXISTING.include?(path) })
       LICH_VERSION = 'test'
       require ARGV[0]
+      def Lich.windows?(*) = true
       puts Lich.find_hosts_file.inspect
       puts Win32::CLOSED.inspect
     RUBY

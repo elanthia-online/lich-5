@@ -533,5 +533,15 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sal_launch' do
 
       expect(harness).to have_received(:system).with(launcher_cmd.sub('%1', @sal))
     end
+
+    it 'off Windows, runs the launcher command itself even when ::Win32 is defined' do
+      stub_win32
+      allow(harness).to receive(:system)
+
+      hand_off(windows: false)
+
+      expect(shell_calls).to be_empty
+      expect(harness).to have_received(:system).with(launcher_cmd.sub('%1', @sal))
+    end
   end
 end
