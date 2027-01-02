@@ -282,7 +282,7 @@ module Lich
           end
 
           # Single-target multi-round assault brackets (flurry, barrage,
-          # pummel, guardant thrusts, thrash) - see defs/assaults.rb
+          # pummel, guardant thrusts, thrash, fury) - see defs/assaults.rb
           def parse_assault_start(line)
             Definitions::Assaults.parse_start(line)
           end

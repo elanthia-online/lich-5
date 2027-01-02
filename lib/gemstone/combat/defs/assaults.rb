@@ -9,7 +9,7 @@ module Lich
         # Assault pattern definitions.
         #
         # An ASSAULT is a single-target multi-round attack (flurry, barrage,
-        # pummel, guardant thrusts, thrash): the assault_start line names the
+        # pummel, guardant thrusts, thrash, fury): the assault_start line names the
         # ONLY target the whole assault can strike, the rounds in between
         # usually name no target at all (only incidental flares/crits do), and
         # the assault_end line closes it - the attacker cannot perform other
@@ -38,7 +38,22 @@ module Lich
               /You rotate your wrists, your .+? and .+? executing a casual spin to establish your flow as you advance upon (?<target>[^!]+)!/
             ].freeze, [
               /The mesmerizing sway of body and blade glides to its inevitable end with one final twirl of (?:your|.+?'s) .+?\./,
-              /Distracted, you hesitate, and your assault is broken\.  You give your blades a quick, sweeping flick of annoyance as you lower them\./
+              /Distracted, you hesitate, and your assault is broken\.  You give your blades a quick, sweeping flick of annoyance as you lower them\./,
+              # one blade (session logs 2026-10..2027-01: 1,006 lines against
+              # 17 of the two-blade wording above)
+              /Distracted, you hesitate, and your assault is broken\.  You give the blade of your .+? a quick, sweeping flick of annoyance as you lower it\./
+            ].freeze),
+            # Fury's opener names its target and so does every round after
+            # it ("Relentless in your assault...", filed :relentless_assault
+            # in attacks.rb), so the bracket carries no target the rounds
+            # lack: it is here for its closing lines. With a weapon in hand
+            # the technique prints no opener of its own (a shield bash, then
+            # the rounds), and only the closing lines mark it.
+            AssaultDef.new(:fury, [
+              /With a percussive snap, you shake out your arms in quick succession and bear down on (?<target>.+?) in a fury!/
+            ].freeze, [
+              /You draw back and take a slow, steady breath, recentering yourself for the fight\./,
+              /Distracted, you hesitate, and in doing so lose the rhythm of your assault\.  You take a shaky breath and recenter yourself for the fight\./
             ].freeze),
             # Barrage's opener names no target; the processor backfills the
             # assault target from the first named line inside the bracket.

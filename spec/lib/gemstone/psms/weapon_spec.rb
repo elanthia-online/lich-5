@@ -56,13 +56,14 @@ RSpec.describe Lich::Gemstone::Weapon do
     # PSM short name => combat assault name
     combat_names = {
       'barrage' => :barrage, 'flurry' => :flurry, 'pummel' => :pummel,
-      'gthrusts' => :guardant_thrust, 'thrash' => :thrash, 'fury' => nil
+      'gthrusts' => :guardant_thrust, 'thrash' => :thrash, 'fury' => :fury
     }
 
     # Opening and closing lines written from combat's assault definitions.
     openers = {
       'flurry'   => ['You rotate your wrist, your steel longsword executing a casual spin to establish your flow as you advance upon a kobold!',
                      'You rotate your wrists, your steel longsword and steel main gauche executing a casual spin to establish your flow as you advance upon a kobold!'],
+      'fury'     => ['With a percussive snap, you shake out your arms in quick succession and bear down on a kobold in a fury!'],
       'barrage'  => ['Drawing several arrows from your quiver, you grip them loosely between your fingers in preparation for a rapid barrage.'],
       'pummel'   => ['You take a menacing step toward a kobold, sweeping your steel mace out low to your side in your advance.'],
       'gthrusts' => ['Retaining a defensive profile, you raise your steel spear in a hanging guard and prepare to unleash a barrage of guardant thrusts upon a kobold!'],
@@ -70,7 +71,10 @@ RSpec.describe Lich::Gemstone::Weapon do
     }
     endings = {
       'flurry'   => ['The mesmerizing sway of body and blade glides to its inevitable end with one final twirl of your steel longsword.',
+                     'Distracted, you hesitate, and your assault is broken.  You give the blade of your steel longsword a quick, sweeping flick of annoyance as you lower it.',
                      'Distracted, you hesitate, and your assault is broken.  You give your blades a quick, sweeping flick of annoyance as you lower them.'],
+      'fury'     => ['You draw back and take a slow, steady breath, recentering yourself for the fight.',
+                     'Distracted, you hesitate, and in doing so lose the rhythm of your assault.  You take a shaky breath and recenter yourself for the fight.'],
       'barrage'  => ['Upon firing your last arrow, you release a measured breath and lower your ruic longbow.',
                      'Distracted, you hesitate, and your assault is broken.  Frustrated, you return your remaining arrows.'],
       'pummel'   => ['With a final snap of your wrist, you sweep your steel mace back to the ready, your assault complete.',
