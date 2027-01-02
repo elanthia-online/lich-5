@@ -1091,7 +1091,7 @@ module Lich
             end
 
             # Assault brackets (single-target multi-round attacks: flurry,
-            # barrage, pummel, guardant thrusts, thrash). The opener names
+            # barrage, pummel, guardant thrusts, thrash, fury). The opener names
             # the ONLY target the whole assault can strike; the rounds in
             # between usually don't. MODULE state, not a local - the middle
             # rounds arrive in later chunks. The end line also prints when
@@ -1595,8 +1595,11 @@ module Lich
               # player's AoE inherit their ownership. An event is foreign when
               # its own def said so, OR when the latch is armed and this line
               # named no actor of its own (an anonymous AoE per-target swing).
-              our_2p = line.match?(/\AYou\b/) && attack[:attacker].nil? &&
-                       !attack[:foreign_caster]
+              # Our assault rounds can put "you" mid-sentence ("Flowing
+              # with deadly grace, you ..."). They reclaim ownership too.
+              assault_round = @active_assault && attack[:name] == @active_assault[:name]
+              our_2p = attack[:attacker].nil? && !attack[:foreign_caster] &&
+                       (assault_round || line.match?(/\AYou\b/))
               foreign_latch = nil if our_2p
               foreign_latch = attack[:attacker][:name] if attack[:foreign_caster] && attack[:attacker]
               eff_foreign = attack[:foreign_caster] ||
@@ -1841,8 +1844,10 @@ module Lich
               # outbound attack def is impossible during an assault, so it
               # means our bracket state is stale (missed end line, script
               # restart) - drop the context rather than misattribute.
-              if @active_assault && !current_event[:inbound] && !current_event[:foreign_target]
-                if current_event[:name] == @active_assault[:name] || current_event[:name] == :ambush
+              # Another player's round can have the same name as ours.
+              # It neither borrows our target nor changes the bracket.
+              if @active_assault && current_event[:attacker].nil? && !current_event[:inbound] && !current_event[:foreign_target]
+                if assault_round || current_event[:name] == :ambush
                   if current_target.nil? && @active_assault[:target] && @active_assault[:target][:id]
                     current_event[:target] = @active_assault[:target]
                     current_target = @active_assault[:target]
@@ -1852,8 +1857,7 @@ module Lich
                     # round inside the bracket backfills it
                     @active_assault[:target] = current_target
                   end
-                elsif current_event[:attacker].nil? &&
-                      !%i[unknown companion].include?(current_event[:name]) &&
+                elsif !%i[unknown companion].include?(current_event[:name]) &&
                       !Definitions::Attacks::RUNNING_SPELL_ROUNDS.include?(current_event[:name]) &&
                       !LATE_STRIKES_OFF_THE_LIST.include?(current_event[:name]) &&
                       !current_event[:_released]
@@ -1862,14 +1866,8 @@ module Lich
                   # caster's, not a new attack of ours: it leaves the bracket
                   # alone.
                   #
-                  # Only OUR OWN attacks are impossible mid-assault. A third
-                  # party's are normal and must not disturb the bracket:
-                  # :companion defs capture (?<companion>) not (?<attacker>)
-                  # so they parse attackerless, hence the explicit exemption;
-                  # creature-vs-groupmate defs carry :attacker and fall out
-                  # on the nil check. Those events keep their own captured
-                  # targets and attribute normally either way - this guard
-                  # only decides whether the assault context survives them.
+                  # :companion defs capture (?<companion>) instead of
+                  # (?<attacker>), so they need an explicit exemption.
                   respond "[Combat] Assault context dropped (unexpected attack: #{current_event[:name]})" if Tracker.debug?(:verbose)
                   @active_assault = nil
                 end
