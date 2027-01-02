@@ -71,11 +71,7 @@ async function runShimRepository({ page, expect, scenario, settle }) {
         expect(Math.abs((await fragments.boundingBox()).x - (await heading.boundingBox()).x)).toBeLessThan(2);
       }
       await widget('delay').fill('7');
-      await settle();
       await widget('echo_input').uncheck();
-      // Close right after a change can overtake the change's retry if it was
-      // refused as stale, and the toggle is lost (seen on main: 1 in 105).
-      await settle();
     }
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(page.locator('.webui-page')).toHaveCount(0);
@@ -98,7 +94,7 @@ async function runShimHuntplan({ page, expect }) {
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
 
-async function runShimEbounty({ page, expect, scenario, __dirname, settle }) {
+async function runShimEbounty({ page, expect, scenario, __dirname }) {
     const ids = JSON.parse(process.env.WEBUI_TEST_CONTROLS);
     const widget = name => page.locator(`[data-cid="${ids[name]}"]`);
     const reveal = async name => {
@@ -170,14 +166,9 @@ async function runShimEbounty({ page, expect, scenario, __dirname, settle }) {
       await widget('sell_exclude').getByText('fixture exclusion', { exact: true }).click();
       await widget('sell_exclude_delete').click();
       await expect(widget('sell_exclude').locator('tbody tr')).toHaveCount(0);
-      // Each toggle's callback renders; a render built before the next click's
-      // change arrives would flip that box back under check(). Settle between.
       await (await reveal('loot_types:alchemy')).locator('input').check();
-      await settle();
       await (await reveal('skin_enable')).locator('input').check();
-      await settle();
       await (await reveal('gem_horde')).locator('input').check();
-      await settle();
       await widget('gem_only_list').locator('input').check();
       await expect(widget('gem_everything_list').locator('input')).not.toBeChecked();
       await widget('gem_list_entry').locator('input').fill('ruby');
@@ -201,7 +192,6 @@ async function runShimEbounty({ page, expect, scenario, __dirname, settle }) {
       await expect(widget('new_bounty_on_exit').locator('input')).toBeDisabled();
       await expect(widget('new_bounty_on_exit').locator('input')).not.toBeChecked();
       await (await reveal('keep_hunting')).locator('input').check();
-      await settle(); // exp_pause clears keep_hunting through a callback
       await widget('exp_pause').locator('input').check();
       await expect(widget('keep_hunting').locator('input')).not.toBeChecked();
       await (await reveal('creature_exclude_entry')).locator('input').fill('fixture creature');
@@ -348,7 +338,7 @@ async function runShimEwaggle({ page, expect }) {
     await expect(page.locator('.webui-page')).toHaveCount(0);
 }
 
-async function runShimBuilder({ page, expect, settle }) {
+async function runShimBuilder({ page, expect }) {
     await expect(page.getByRole('tab', { name: 'General', exact: true })).toBeVisible();
     for (const viewport of [{ width: 650, height: 675 }, { width: 1000, height: 850 }]) {
       await page.setViewportSize(viewport);
@@ -391,7 +381,6 @@ async function runShimBuilder({ page, expect, settle }) {
     await expect(poison).toBeChecked();
     const stance = page.getByRole('checkbox', { name: 'Stunman Stance1', exact: true });
     await stance.check();
-    await settle(); // the stance callbacks clear each other; let the first land
     await page.getByRole('checkbox', { name: 'Stunman Flee', exact: true }).check();
     await expect(stance).not.toBeChecked();
     await expect(page.getByText('To save properly, exit with the close button and not the X window -->', { exact: true })).toHaveCSS('font-style', 'italic');
