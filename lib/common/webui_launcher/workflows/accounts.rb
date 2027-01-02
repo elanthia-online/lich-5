@@ -11,7 +11,11 @@ module Lich
         @mutex.synchronize do
           # An account with no characters has a row of its own, keyed by the account.
           @draft_account_key = @accounts.any? { |account| Catalog.account_key(account) == row } ? row : nil
-          @draft_entry_key = @draft_account_key ? nil : row
+          entry_key = @draft_account_key ? nil : row
+          # A new edit starts from the saved values. One that is still open
+          # keeps its form, so a refresh or a refused save loses nothing.
+          @character_form += 1 unless entry_key == @draft_entry_key
+          @draft_entry_key = entry_key
         end
         refresh
       end

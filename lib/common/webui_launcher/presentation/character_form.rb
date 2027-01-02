@@ -15,10 +15,11 @@ module Lich
         launcher = self
         options = state[:accounts].map { |account| { value: account, label: account } }
         draft = state[:entries].find { |entry| entry.key == state[:draft_entry_key] }
-        # A viewer keeps the values its fields already have, so each edited
-        # character needs fields of its own: under one key, the form would show,
-        # and save, the values left from the blank form or the last character.
-        form_key = draft ? "character-form-#{draft.key}" : 'character-form-section'
+        # A viewer keeps the values its fields already have and brings submitted
+        # ones back under a repeated key, so every edit gets fields of its own
+        # (#select_managed_entry). The entry's key would not do: changing its
+        # front end and back repeats it.
+        form_key = draft ? "character-form-#{state[:character_form]}" : 'character-form-section'
         ui.group(label: draft ? 'Edit Character' : 'Add Character', key: form_key) do
           account_props = { key: 'character-account', label: 'Account', options: options,
                             disabled: !draft.nil? || options.empty? }

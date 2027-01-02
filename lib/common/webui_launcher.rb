@@ -180,6 +180,7 @@ module Lich
           end
         end
         @draft_entry_key = nil
+        @character_form = 0
         @draft_account_key = nil
         reload_catalog
         refresh_capabilities
@@ -359,7 +360,7 @@ module Lich
             dark_theme: @dark_theme, settings_visible: @settings_visible,
             notice: @notice, notify: undelivered_notice_locked, modal: @modal&.dup, catalog_error: @catalog_error,
             manual: @manual.merge(characters: @manual[:characters].dup), active: @active.keys,
-            browser_path: @browser_path, draft_entry_key: @draft_entry_key, draft_account_key: @draft_account_key, window_geometry: @window_geometry.dup,
+            browser_path: @browser_path, draft_entry_key: @draft_entry_key, draft_account_key: @draft_account_key, character_form: @character_form, window_geometry: @window_geometry.dup,
             frontend_options: @frontend_options.map(&:dup), accounts_sort: @accounts_sort&.dup,
           }
         end
