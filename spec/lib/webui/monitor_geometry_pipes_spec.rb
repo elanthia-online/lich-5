@@ -19,8 +19,10 @@ RSpec.describe Lich::WebUI::MonitorGeometry do
       allow(Open3).to receive(:popen3).and_wrap_original do |original, *argv, &block|
         original.call(*argv) { |input, output, errors, waiter| process = waiter; block.call(input, output, errors, waiter) }
       end
+      allow(Process).to receive(:kill).and_call_original
       expect { geometry.send(:run, [RbConfig.ruby, '-e', "#{stream}.write('x' * 65_537); sleep 10"]) }
         .to raise_error(Lich::WebUI::Error, /output exceeds limit/)
+      expect(Process).to have_received(:kill).with('KILL', process.pid).once
       expect(process).not_to be_alive
     end
   end
@@ -32,7 +34,9 @@ RSpec.describe Lich::WebUI::MonitorGeometry do
     allow(Open3).to receive(:popen3).and_wrap_original do |original, *argv, &block|
       original.call(*argv) { |input, output, errors, waiter| process = waiter; block.call(input, output, errors, waiter) }
     end
+    allow(Process).to receive(:kill).and_call_original
     expect { geometry.send(:run, [RbConfig.ruby, '-e', 'sleep 10']) }.to raise_error(Timeout::Error)
+    expect(Process).to have_received(:kill).with('KILL', process.pid).once
     expect(process).not_to be_alive
   end
 
