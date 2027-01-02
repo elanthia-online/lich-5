@@ -98,9 +98,7 @@ before checking its contract, and both checks precede all asset writes.
 Release order: prepare the candidate lock, have an administrator select its
 full SHA in Ruby4Lich5, promote tested recovery and publish its matching tested
 installer, then rerun the lich-5 check before accepting/releasing the consumer.
-The effort-3 producer PR requires Ruby4Lich5 PR #47 to merge first. The consumer
-PR must wait for that producer's accepted recovery and installer. PR activity
-does not dispatch privileged producer work.
+PR activity does not dispatch privileged producer work.
 
 The producer validates the selected candidate SHA explicitly. Both producer and
 consumer compute `RuntimeGemContract#windows_contract_digest` with the
@@ -120,8 +118,8 @@ Schema 2 requires this semantic digest and retains the full candidate SHA and ra
 Gemfile/lock hashes for provenance. A normal merge or dev-only edit may change
 consumer bytes without changing eligibility. `--candidate-sha SHA` still requires
 the selected producer identity. Schema 1 contracts are rejected rather than
-silently reinterpreted: the paired Ruby4Lich5 #48 producer change must vendor this
-reader, emit schema 2 and its digest, and preserve provenance/installer binding.
+silently reinterpreted. Ruby4Lich5 vendors this reader, emits schema 2 and its
+digest, and preserves provenance/installer binding (Ruby4Lich5 PR 48).
 Publish matching accepted recovery and installer before clearing consumer gates.
 Do not add equality with the superseded main lock to producer promotion:
 supported consumers retain coverage/recovery gates while the selected candidate
@@ -333,10 +331,9 @@ compiled with `gem install` or `gem update`, also counts when its version is
 extension finished building. Startup keeps that newer gem instead of
 repairing it down to the accepted build. At `version` itself the R4L5 build is
 still required, because Ruby4Lich5 patches the GTK stack, unless the package
-carries `"self_build_equivalent": true`. The flag is meant for packages
-Ruby4Lich5 builds from unchanged upstream source (such as `ox` and `curses`);
-until Ruby4Lich5 emits it, no served package carries it and the strict rule
-applies everywhere. With the flag, a self-built copy at `version` counts too,
+carries `"self_build_equivalent": true`. The flag is for packages
+Ruby4Lich5 builds from unchanged upstream source; the served x64 manifest sets it
+on `ox` and `curses`. Packages without it follow the strict rule. With the flag, a self-built copy at `version` counts too,
 under the same conditions as a newer one (a loadable platform and a finished
 native extension), and only when no other package of its units depends on it,
 judged from the installed gemspecs. At `version` an exact pin no longer
@@ -459,8 +456,7 @@ Producer acceptance must exercise each supported revision's own startup-policy
 implementation with its declarations and the proposed manifest. Running all
 historical declarations through the newest reader is insufficient. Clients that
 predate online startup policy require their pinned legacy recovery checks rather
-than a claim that they implement the new policy. The paired producer enforcement
-belongs in Ruby4Lich5 #50; this consumer documentation does not establish that
+than a claim that they implement the new policy. The producer side is in Ruby4Lich5 (PR 50); this consumer documentation does not establish that
 those per-version acceptance runs have passed.
 
 ## Recovery transaction
@@ -684,6 +680,6 @@ the promotion rollback manifest. Historical release files are kept.
 
 GTK remains built and served under the current policy. Frozen GTK preparation
 copies the complete published, hash-verified Ruby 4.0 closure into an immutable
-standalone ZIP. Actual freeze waits for webUI go-live; the shim-retirement change
-sets the future support floor. The v5.19.0 compaction boundary is a compatibility
+standalone ZIP. WebUI went live in Lich 5.28.0; the freeze itself is a separate
+Ruby4Lich5 change. The shim-retirement change sets the future support floor. The v5.19.0 compaction boundary is a compatibility
 consideration for that decision, not a selected support cutoff.

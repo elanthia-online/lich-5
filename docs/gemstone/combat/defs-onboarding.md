@@ -1,14 +1,14 @@
 # Combat Defs: Onboarding
 
 How the combat definition grammar (`lib/gemstone/combat/defs/*`) gets
-extended from log evidence — the methods that worked, the traps that are
-documented in blood, and the current backlog with its evidence files.
+extended from log evidence: the methods that worked, the traps already hit,
+and the current backlog.
 
 ## The two projects (don't mix them)
 
 **Creature messaging** (the other project): per-creature flavor — arrivals,
-deaths, flees, lore — merged into the canonical creature files in
-`lich-5-creature-spawns` through numbered proposal rounds. Per-creature
+deaths, flees, lore — kept in the creature files
+(`lib/gemstone/creatures/*.rb`). Per-creature
 bespoke flavor is unbounded; the combat defs project deliberately does not
 chase it.
 
@@ -31,54 +31,43 @@ the def families in `defs/`:
 
 | Family | File | What it matches |
 |---|---|---|
-| Attack initiations | `attacks.rb` | ~115 named defs (`:attack`, `:cast`, `:mstrike` parts, cmans, spells-as-attacks). Third-person defs capture `attacker:`. |
+| Attack initiations | `attacks.rb`, `spells.rb` | About 135 named attacks (`:attack`, `:cast`, `:mstrike` parts, cmans, spells-as-attacks). Third-person defs capture `attacker:`. |
 | Damage | `damage.rb` | "...N points of damage!", inline tick damage |
-| Crits | `critranks` (separate module) | 2,389 crit descriptor patterns, first-word-indexed. Crit lines NEVER belong in combat defs. |
+| Crits | `lib/gemstone/critranks.rb` (separate module) | 2,389 crit descriptor patterns, first-word-indexed. Crit lines NEVER belong in combat defs. |
 | Resolutions | `outcomes.rb` (resolution section) | AS/DS, CS/TD, UAF/UDF, SMR/SSR, fear saves, activation rolls |
 | Outcomes | `outcomes.rb` | why nothing landed: evade/block/parry/warded/miss/fumble/resisted/hindrance |
 | Flares | `flares.rb` | weapon scripts, enchants, GEFs; carry weapon identity for attribution |
-| Sequences | `sequences.rb` | multi-part brackets: mstrike, flurry, volley, barrage, spawned casts |
+| Sequences | `sequences.rb` | multi-target brackets: mstrike, volley, earthen fury, sandstorm, meteor swarm, nature's fury |
+| Assaults | `assaults.rb` | single-target multi-round brackets: flurry, barrage, pummel, guardant thrust, thrash |
 | Statuses | `statuses.rb` | add/remove PAIRS per status (stunned, prone, kneeling, webbed, immobilized...) |
 | UCS | `ucs.rb` | position/tierup/smite |
-
-Layered on top for corpus work: the **lore layer**
-(`scripts/custom/forge/tools/speed_ledger.rb`) compiles the canonical
-creature files' messaging (~5,600 patterns) so creature flavor is
-"recognized" during replay without being combat-defs material.
+| Spell losses | `spell_losses.rb` | third-person spell wear-offs, keyed by spell number |
+| Messages | `messages.rb` | non-combat lines delivered as `combat.<event>` while subscribed |
+| Supplements | `supplements.rb` | the player's own `defs.yaml` additions |
 
 ## What is NOT parsed — the standing backlog
 
-The ledger's coverage channel records every line where a catalogued
-creature is the subject but neither the parser nor its lore file matched.
-After noise filtering, ~780k lines remain, already classified:
+These families are known from log audits. Each needs its own observed lines
+before a pattern ships.
 
-1. **Status onset/expiry candidates** — the biggest pile. 5,083 templates
-   in `{s}/{p}` form, cross-creature aggregated, volume-sorted, delivered
-   in round 11's proposal (combat-defs candidate list section). The task:
-   pair onsets with expiries and grow `statuses.rb`. The moonbeam hold
-   (75k lines) and `is unharmed by the impact!` (35k) were the first two
-   converted; thousands of smaller families remain.
-2. **AoE outcome families** — 283 templates (round-12 proposal, tracker
-   candidates section): "unable to avoid being injured by the
-   firestorm!", "dodges the effects of the raging tempest.",
-   "is unaffected." These are outcomes of OUR spells; `outcomes.rb`
-   material.
-3. **Player-spell noise** — wear-offs/dispels/sigil visuals, filtered at
-   ingest by `scripts/custom/forge/tools/spell_noise.rb`. New spells will
-   grow this list; patterns are curated and specific, never verb-broad.
-4. **708 Limb Disruption family** — one archived cast total (GSIV-Zoleta
-   2026-01). Known gaps: the limb-removal result line ("right hind leg
-   explodes!" — amputation-class, limb captured), the collapse/favors
-   prone follow-through, the "has no limbs left!" saturation outcome, and
-   "Nothing happens." Live sorcerer captures are being gathered now; the
-   forge sorcerer profile casts 708 per creature specifically to build
-   this corpus.
+1. **Status onsets and expiries** — the biggest pile. Pair each onset with its
+   expiry and grow `statuses.rb`. The moonbeam hold and "is unharmed by the
+   impact!" are done; thousands of smaller families remain.
+2. **AoE outcome families** — for example "unable to avoid being injured by the
+   firestorm!" and "dodges the effects of the raging tempest." These are
+   outcomes of OUR spells; `outcomes.rb` material. ("is unaffected." is done.)
+3. **Player-spell noise** — wear-offs, dispels and sigil visuals. Filter these
+   out of an audit before reading the residue, with specific patterns rather
+   than broad verbs.
+4. **708 Limb Disruption** — `:limb_disruption` (`defs/spells.rb`) matches
+   "right leg explodes!" but not multi-word limbs ("right hind leg"), and does
+   not capture the limb, so the creature's amputation state
+   (`CreatureInstance#amputate!`) is not updated from it. The collapse that
+   follows and the "has no limbs left!" outcome are also unmatched.
 5. **Known-pending from earlier rounds**: dazed-sway status; 3p
-   spirit-strike flare wordings; sweep-tool timestamp stripping +
-   Sequences awareness (false-family noise).
+   spirit-strike flare wordings.
 6. **Homeless line families** (reviewer-ruled skip-for-now):
    player-corpse taunts, enrage-on-ally-death, spell-absorb reactions.
-   Counted at ingest so recurrence is visible.
 
 ## Methods that work
 
@@ -120,20 +109,16 @@ scans big alternations linearly. At hundreds of patterns per family, the
 proven scale-up is a first-word bucket index (see CritRanks), not a
 bigger union.
 
-### 4. Validation loop (all of it, every change)
-- **Fixtures**: `logs/examples/*.txt` — real-feed captures, one per
-  attack/spell/mechanic; replayed by the fixture harness. The scoreboard
-  target is 0 unknown events / 0 damage-without-roll per fixture, with
-  understood residuals documented.
-- **Per-attack corpus**: `C:\Gemstone\dev\combat_corpus\by_attack\`
-  (stripped) + `by_attack_xml\` (synthesized live-feed XML) — pure
-  trimmed exchanges with `# expect:` headers. `tools/` holds the
-  pipeline (attack_corpus.rb → xmlify.rb, replay_harness.rb).
-- **Replay**: the deduplicated blob corpus (257,568 signatures) replays
-  through the real `Processor.parse_events`; the fully-matching rate is
-  the regression metric (92.7% at last full run).
-- Widen strictly: markup-tolerance changes are validated against the
-  real failing lines they were written for (392/392 at the last sweep).
+### 4. Validation loop (every change)
+- **Replay fixtures**: `spec/fixtures/replay/<def>.txt` holds real feed chunks,
+  each with an `# expect:` header. `spec/lib/gemstone/combat/replay_spec.rb`
+  runs them through the real `Processor.parse_events`. Add a chunk for each new
+  pattern, with character names replaced by placeholders.
+- **Def specs**: `spec/lib/gemstone/combat/*_spec.rb`.
+- Run both with `bundle exec rspec spec/lib/gemstone/combat`.
+- To try a pattern in play without editing Lich, put it in
+  `<Lich data directory>/combat/defs.yaml`; see
+  `lib/gemstone/combat/defs/supplements.example.yaml`.
 
 ### 5. Processor routing rules (hard-won; don't rediscover)
 - Maneuver-class rolls (SMR/SSR/fear) PRECEDE their per-target line;
@@ -148,42 +133,33 @@ bigger union.
   must never adopt one from a later link (emotes handed creatures their
   own damage). Same for foreign targets (players).
 - No death defs, ever: death STATE is owned by `<crtrStatus dead="1">`;
-  death MESSAGES are catalogued (`combat_corpus/deaths_catalog.txt`) but
-  never pattern-matched into events.
-
-### 6. Timing tap (if you touch the speed pipeline)
-`parse_events` deliberately DROPS inbound events (no damage target), so
-timing tools tap `Parser.parse_attack`/`Statuses.parse` per line instead.
-Cost model and measurement rules live in
-`scripts/custom/forge/tools/speed_report.rb` and are corpus-verified:
-casts are half-actions whatever def matched them, movement costs a full
-action, BCS tiers shift the timer −2..+2 (+4 grizzled, −4 AG-dangerous).
+  death MESSAGES are never pattern-matched into events. The processor turns
+  the flag into one `combat.status` event (`status: 'dead'`) for a creature an
+  attack touched.
+- `parse_events` keeps inbound events only when attack events are requested
+  (the `emit_attacks` setting, a `combat.attack` subscriber, or
+  `include_attack_events: true`).
 
 ## Where everything lives
 
 | Thing | Path |
 |---|---|
 | Def families | `lib/gemstone/combat/defs/*.rb` |
+| Player supplements (example) | `lib/gemstone/combat/defs/supplements.example.yaml` |
 | Parser / processor | `lib/gemstone/combat/{parser,processor}.rb` (events go out on `Events` as `combat.<type>`) |
-| Ledger (coverage channel source) | `scripts/custom/forge/tools/speed_ledger.rb` → `data/speed_ledger/ledger.jsonl` |
-| Noise filter | `scripts/custom/forge/tools/spell_noise.rb` |
-| Status/defs candidate lists | `data/forge_reports/PROPOSAL11.md` (status candidates, 5,083 templates) + `data/forge_reports/PROPOSAL12.md` (tracker candidates, 283 templates) |
-| Fixtures | `logs/examples/` (user adds captures continuously — rerun the fixture replay when new files appear) |
-| Corpus + replay tooling | `C:\Gemstone\dev\combat_corpus\` |
-| Deaths catalog | `combat_corpus/deaths_catalog.txt` (miner: `combat_corpus/tools/death_miner.rb`) |
-| Prior proposals/catalogs | `docs/gemstone/combat/` |
+| Message events | `lib/gemstone/combat/messages.rb`, `defs/messages.rb` |
+| Recorder | `lib/gemstone/combat/recorder.rb` |
+| Crit tables | `lib/gemstone/critranks.rb`, `lib/gemstone/critranks/` |
+| Creature files | `lib/gemstone/creatures/*.rb` (template: `_creature_template.rb`) |
+| Replay fixtures and spec | `spec/fixtures/replay/`, `spec/lib/gemstone/combat/replay_spec.rb` |
 
 ## Suggested first tasks (increasing difficulty)
 
-1. **AoE outcome families** (283 templates, evidence attached): mostly
-   mechanical additions to `outcomes.rb` — good first exposure to the
-   evidence-and-validation loop.
-2. **Status onset/expiry pairing** from the 5,083-template candidate
-   list: start with the highest-volume families; each needs an add
-   pattern, a remove pattern where observed, and a decision about which
-   status name it maps to.
-3. **708 limb family** once the sorcerer captures land: one new
-   result-line def with limb capture, one prone pattern, one outcome —
-   plus the open design question of per-limb tracker state.
-4. **Sweep-tool hardening** (round-7 pending): timestamp stripping and
-   Sequences.parse_* awareness in the audit tooling.
+1. **AoE outcome families**: mostly mechanical additions to `outcomes.rb`, and a
+   good first exposure to the evidence-and-validation loop.
+2. **Status onset/expiry pairing**: start with the highest-volume families. Each
+   needs an add pattern, a remove pattern where observed, and a decision about
+   which status name it maps to.
+3. **708 limb family**: widen the limb pattern, capture the limb and feed it to
+   `amputate!`, then add the prone follow-through and the "no limbs left!"
+   outcome.
