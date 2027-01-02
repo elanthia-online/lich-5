@@ -1,5 +1,90 @@
 # Changelog
 
+## [5.28.0](https://github.com/elanthia-online/lich-5/compare/v5.27.0...v5.28.0) (2027-01-02)
+
+
+### Features
+
+* **all:** Activate WebUI and retire GTK startup ([#1853](https://github.com/elanthia-online/lich-5/issues/1853)) ([732fd15](https://github.com/elanthia-online/lich-5/commit/732fd15a7d77b512fb203c019492e4310bdf0510))
+* **all:** add a story component to the WebUI contract ([#2677](https://github.com/elanthia-online/lich-5/issues/2677)) ([1de92c0](https://github.com/elanthia-online/lich-5/commit/1de92c08dfa537aa5c21fb1649b21c27ee30ac08))
+* **all:** add the game instance's login code to session descriptors ([#2774](https://github.com/elanthia-online/lich-5/issues/2774)) ([fddffbb](https://github.com/elanthia-online/lich-5/commit/fddffbbbf3c93f67088bd8bb4a16f37e6ca1d5fa)), refs [#2553](https://github.com/elanthia-online/lich-5/issues/2553)
+* **all:** Create Character and Refresh Characters in the WebUI launcher ([#2691](https://github.com/elanthia-online/lich-5/issues/2691)) ([2af8d51](https://github.com/elanthia-online/lich-5/commit/2af8d511e3941b62dd0dbfb23ca0d7b2380b8690))
+* **all:** let a WebUI page name a text box a click returns to ([#2681](https://github.com/elanthia-online/lich-5/issues/2681)) ([7b04529](https://github.com/elanthia-online/lich-5/commit/7b045296e946192a1c244d1d82a1fd036d64c6b4))
+* **all:** let WebUI pages take keys through a keymap facility ([#2667](https://github.com/elanthia-online/lich-5/issues/2667)) ([772ddc8](https://github.com/elanthia-online/lich-5/commit/772ddc88233a4e33c73fc304c88c7763981b11c4))
+* **all:** remove, replace or rename GameObj categories from the custom data file ([#2755](https://github.com/elanthia-online/lich-5/issues/2755)) ([88dd024](https://github.com/elanthia-online/lich-5/commit/88dd02420660618fe7b9e35a0c9abe74f494746e))
+* **all:** serve SVG images in WebUI ([#2715](https://github.com/elanthia-online/lich-5/issues/2715)) ([d87e0ea](https://github.com/elanthia-online/lich-5/commit/d87e0ea048a8c132139a6b0e99c2314fac63a6fc))
+* **all:** share account character rules and spawn generator sessions ([#2690](https://github.com/elanthia-online/lich-5/issues/2690)) ([e5ab653](https://github.com/elanthia-online/lich-5/commit/e5ab6533908ace6748bf9f53f8f388f3dfb3a0d4))
+* **all:** suppress the browser context menu on WebUI pages ([#2676](https://github.com/elanthia-online/lich-5/issues/2676)) ([1a10f25](https://github.com/elanthia-online/lich-5/commit/1a10f25e4f84646350430454d7683cdda82ef341))
+* **all:** sync multi.lic by default, as go2.lic and map.lic ([#2808](https://github.com/elanthia-online/lich-5/issues/2808)) ([b8d76c8](https://github.com/elanthia-online/lich-5/commit/b8d76c8e844be19fb593753b697439b23f2dab5c))
+* **all:** time-driven composite layers (sweep, countdown, shown_from/until) for WebUI ([#2678](https://github.com/elanthia-online/lich-5/issues/2678)) ([7730ab8](https://github.com/elanthia-online/lich-5/commit/7730ab8c300af291e6ca0ce4a89a619cb4737300))
+* **dr:** cast? keeps a spell whose target pattern's creature died, with keep_on_target_dead ([#2830](https://github.com/elanthia-online/lich-5/issues/2830)) ([a298c44](https://github.com/elanthia-online/lich-5/commit/a298c44a4907d97387f46a6a34be73b42d474d2c))
+
+
+### Bug Fixes
+
+* **all:** apply a stale table event or choice to the current tree when its rows are still there ([#2789](https://github.com/elanthia-online/lich-5/issues/2789)) ([b1571d6](https://github.com/elanthia-online/lich-5/commit/b1571d69ce9b2bbded5cb4004e6543efdb1bbeeb))
+* **all:** DRC.safe_unpause_list keeps a pause made after its own ([#2800](https://github.com/elanthia-online/lich-5/issues/2800)) ([a605ae9](https://github.com/elanthia-online/lich-5/commit/a605ae9ebc6717968b4ae345edac138ed8891e36))
+* **all:** drop detachable-client connections that open with an HTTP request line ([#2750](https://github.com/elanthia-online/lich-5/issues/2750)) ([5cf5b97](https://github.com/elanthia-online/lich-5/commit/5cf5b97ebd42e23a1b35fe06c887795166cd8890))
+* **all:** explain refused GemStone Platinum logins ([#2781](https://github.com/elanthia-online/lich-5/issues/2781)) ([39c2df6](https://github.com/elanthia-online/lich-5/commit/39c2df6699d9a0d34fd5ce1957c924f0ceb511b5))
+* **all:** glide the wheel and keep the place in WebUI menus and scrolling lists ([#2671](https://github.com/elanthia-online/lich-5/issues/2671)) ([c7fa574](https://github.com/elanthia-online/lich-5/commit/c7fa574046f2c2d928130c83474b9c381e2dce80))
+* **all:** GTK shim parity for legacy scripts ([#2424](https://github.com/elanthia-online/lich-5/issues/2424)) ([49e262a](https://github.com/elanthia-online/lich-5/commit/49e262acc9921f22f3f97b86796697ea29f991f4))
+* **all:** ignore Gemfile plugins in gem check ([#2761](https://github.com/elanthia-online/lich-5/issues/2761)) ([2a79552](https://github.com/elanthia-online/lich-5/commit/2a795528a715e4e679e4e11e6f4ae5ab44307974))
+* **all:** keep a positioned WebUI overlay's size across renders ([#2679](https://github.com/elanthia-online/lich-5/issues/2679)) ([74beea6](https://github.com/elanthia-online/lich-5/commit/74beea69157ed978a8e62bcff9a1a0e97c029908))
+* **all:** keep a sent table selection, cursor or checkbox cell through a redraw built before the server applied it ([#2790](https://github.com/elanthia-online/lich-5/issues/2790)) ([6c6188c](https://github.com/elanthia-online/lich-5/commit/6c6188cbd7fc747b1b6c5cf04ce855b4934703f7))
+* **all:** keep entry.yaml.bak on WebUI saves ([#2703](https://github.com/elanthia-online/lich-5/issues/2703)) ([bfc6c17](https://github.com/elanthia-online/lich-5/commit/bfc6c1713004721a6584c7066573b9055bea8fd9))
+* **all:** keep launcher title bar on a display ([#2733](https://github.com/elanthia-online/lich-5/issues/2733)) ([c26e19b](https://github.com/elanthia-online/lich-5/commit/c26e19b4f1bf3ac59a24329653004b2270282163))
+* **all:** keep old picture until new one paints ([#2719](https://github.com/elanthia-online/lich-5/issues/2719)) ([566da40](https://github.com/elanthia-online/lich-5/commit/566da4097650d3956fd079bad21514361ecf4add))
+* **all:** keep passwords out of the gem-repair relaunch payload ([#2777](https://github.com/elanthia-online/lich-5/issues/2777)) ([4ce8c6a](https://github.com/elanthia-online/lich-5/commit/4ce8c6a3b7c327a4ec838bea7a8661b447fe3933)), refs [#2408](https://github.com/elanthia-online/lich-5/issues/2408)
+* **all:** keep positions of minimized windows ([#2766](https://github.com/elanthia-online/lich-5/issues/2766)) ([a455e3c](https://github.com/elanthia-online/lich-5/commit/a455e3c1cd1eff3145daef90bcb5c5562b713caf))
+* **all:** keep WebUI hover tips up through page redraws ([#2675](https://github.com/elanthia-online/lich-5/issues/2675)) ([dec5c34](https://github.com/elanthia-online/lich-5/commit/dec5c34ffb633a4cbd2eea08c2c798fbfe0b9743))
+* **all:** keep WebUI wheel notches through redraws ([#2670](https://github.com/elanthia-online/lich-5/issues/2670)) ([d5a243a](https://github.com/elanthia-online/lich-5/commit/d5a243a1dbe8174ac92f1915b79bea7e681fae8c))
+* **all:** mark session descriptors with their pid and remove stale ones ([#2773](https://github.com/elanthia-online/lich-5/issues/2773)) ([4a5def6](https://github.com/elanthia-online/lich-5/commit/4a5def6369cbc7e751087c9a7e360935c8fb80e1)), refs [#2552](https://github.com/elanthia-online/lich-5/issues/2552)
+* **all:** print command-line startup errors to the terminal ([#2806](https://github.com/elanthia-online/lich-5/issues/2806)) ([b61d933](https://github.com/elanthia-online/lich-5/commit/b61d933b526416db414a15d8c2bca335a6e918f2))
+* **all:** rebuild settings-backed UserDefs memos when the YAML changes ([#2763](https://github.com/elanthia-online/lich-5/issues/2763)) ([c17a7c3](https://github.com/elanthia-online/lich-5/commit/c17a7c3b25dbc77a838d774b65ddcc90654c11eb))
+* **all:** remove the primary listener's session descriptor when the launch wait ends ([#2772](https://github.com/elanthia-online/lich-5/issues/2772)) ([5bbb5be](https://github.com/elanthia-online/lich-5/commit/5bbb5bef7b663b274072d27a724d27ea16aeeddb)), refs [#2555](https://github.com/elanthia-online/lich-5/issues/2555)
+* **all:** reset the interrupt mask on the Script#kill cleanup thread ([#2809](https://github.com/elanthia-online/lich-5/issues/2809)) ([ca0b7ad](https://github.com/elanthia-online/lich-5/commit/ca0b7ad2b4e6141a439a0a226d761a3a77ed4546))
+* **all:** restore Accounts table sorting ([#2704](https://github.com/elanthia-online/lich-5/issues/2704)) ([216d1c2](https://github.com/elanthia-online/lich-5/commit/216d1c2854461099c3fec3936b0ce7da85fe60b9))
+* **all:** save WebUI launcher window position ([#2711](https://github.com/elanthia-online/lich-5/issues/2711)) ([2b2801f](https://github.com/elanthia-online/lich-5/commit/2b2801f47aed6310208570311f9cc3c43a5eed05))
+* **all:** verify the EAccess certificate against a built-in copy ([#2751](https://github.com/elanthia-online/lich-5/issues/2751)) ([ff3b75a](https://github.com/elanthia-online/lich-5/commit/ff3b75a31103eaa2a23d5be538f1a69dac5b9149))
+* **all:** WebUI runtime gaps for legacy scripts ([#2423](https://github.com/elanthia-online/lich-5/issues/2423)) ([a98b339](https://github.com/elanthia-online/lich-5/commit/a98b33994d448684a20cf6a9729978f29510b3b8))
+* **all:** WebUI token-safe inspect and render log ([#2426](https://github.com/elanthia-online/lich-5/issues/2426)) ([fe3017d](https://github.com/elanthia-online/lich-5/commit/fe3017da5115bc72abb31a6fd9e8c7f4310846ac))
+* **dr:** a bare TIE no longer reads a late WEAR "You attach" reply as tied ([#2759](https://github.com/elanthia-online/lich-5/issues/2759)) ([635df6b](https://github.com/elanthia-online/lich-5/commit/635df6bb680bf05a6d7184f9af56ce410fc16046))
+* **dr:** check_consumables counts a consumable that reached the hand before the belt untie retry got "Untie what?" ([#2748](https://github.com/elanthia-online/lich-5/issues/2748)) ([9efc99b](https://github.com/elanthia-online/lich-5/commit/9efc99b4094c23b3c12094ac5cd1695e60c86378))
+* **dr:** DRC.unpause_all and unpause_all_list keep a pause made after their own ([#2801](https://github.com/elanthia-online/lich-5/issues/2801)) ([bb12c63](https://github.com/elanthia-online/lich-5/commit/bb12c63dc7f5f24e7ce0e786dfc581ac5f0babb1))
+* **dr:** DRC.with_scripts_paused undoes its pauses when the caller is killed ([#2802](https://github.com/elanthia-online/lich-5/issues/2802)) ([e4ebf7e](https://github.com/elanthia-online/lich-5/commit/e4ebf7eb6da107aa5edd3489192ccdcdcdc02a2c))
+* **dr:** DRCA.cast? treats every sorcerous backlash as a failed cast ([#2814](https://github.com/elanthia-online/lich-5/issues/2814)) ([a608fd1](https://github.com/elanthia-online/lich-5/commit/a608fd17d2df1259604f814348519150c6cfa52d))
+* **dr:** DRCC.check_consumables unties a consumable the crafting belt lists instead of buying another ([#2746](https://github.com/elanthia-online/lich-5/issues/2746)) ([cc63af6](https://github.com/elanthia-online/lich-5/commit/cc63af6b7a8a35c8a8219a23a2f469702be9178b))
+* **dr:** DRCC.find_recipe2 stops after the read when the chapter lists no such recipe ([#2753](https://github.com/elanthia-online/lich-5/issues/2753)) ([d69a9e7](https://github.com/elanthia-online/lich-5/commit/d69a9e7f2691c48c4c05b85b56389d1c74888fbe))
+* **dr:** DRCI.reachable_feed_item? checks every container around the item ([#2770](https://github.com/elanthia-online/lich-5/issues/2770)) ([99f5322](https://github.com/elanthia-online/lich-5/commit/99f5322887c3044711d4a4f90f9bfa032e254688)), refs [#2756](https://github.com/elanthia-online/lich-5/issues/2756)
+* **dr:** DRSpells.known_spells lists the apprenticeship spells when SPELLS has no header ([#2765](https://github.com/elanthia-online/lich-5/issues/2765)) ([6a93407](https://github.com/elanthia-online/lich-5/commit/6a9340733418cce9d7f8937ba78e6b11054da821))
+* **dr:** gem pouch fill ties after "too valuable to leave untied" ([#2752](https://github.com/elanthia-online/lich-5/issues/2752)) ([240fd8d](https://github.com/elanthia-online/lich-5/commit/240fd8d143c0330208f2951a27d9e465021e4b62))
+* **dr:** keep DRCT.walk_to from restarting go2 after the player kills it ([#2779](https://github.com/elanthia-online/lich-5/issues/2779)) ([6273110](https://github.com/elanthia-online/lich-5/commit/627311067e5d43c965964ca4e786fb612eb78979))
+* **dr:** release symbiosis only while one is prepared, never confirming a wipe ([#2819](https://github.com/elanthia-online/lich-5/issues/2819)) ([cd040b0](https://github.com/elanthia-online/lich-5/commit/cd040b007110ddb9011e9936b9e40e4814690a49))
+* **dr:** wear_item? counts a success reply only once the item is worn ([#2760](https://github.com/elanthia-online/lich-5/issues/2760)) ([1fe3872](https://github.com/elanthia-online/lich-5/commit/1fe387278e6c67b84fa9e2ae22f8a3f842b179f1))
+* **gs:** creature profiles for the Giantroad and Crystalhall ([#2817](https://github.com/elanthia-online/lich-5/issues/2817)) ([2e59458](https://github.com/elanthia-online/lich-5/commit/2e594582074b7c07deca572443ed847d1d1dd2b0))
+* **gs:** detect Lullabye and knockouts in Status.sleeping? ([#2827](https://github.com/elanthia-online/lich-5/issues/2827)) ([ed7baae](https://github.com/elanthia-online/lich-5/commit/ed7baae87eb64caa8b5474feb1565fd04a4f73a0))
+* **gs:** handle ooze engulfment in Spell.cast ([#2757](https://github.com/elanthia-online/lich-5/issues/2757)) ([f5ce12c](https://github.com/elanthia-online/lich-5/commit/f5ce12c90087eb57e996c5faa2701569b8ee1f32))
+* **gs:** Stance.change confirms from the stance bar instead of waiting out unknown replies ([#2811](https://github.com/elanthia-online/lich-5/issues/2811)) ([2dd272f](https://github.com/elanthia-online/lich-5/commit/2dd272fad922e69ee0852bb6d05d0d47a25a080f))
+* **gs:** support the sorcerer update (minion targets, cursed rolls, 730 combat, resource tracking) ([#2816](https://github.com/elanthia-online/lich-5/issues/2816)) ([eda346e](https://github.com/elanthia-online/lich-5/commit/eda346e06bb6b78e12589a16ffbcf1e063421bbf))
+* **gs:** track a group join that also wakes or reveals you ([#2832](https://github.com/elanthia-online/lich-5/issues/2832)) ([4cab32d](https://github.com/elanthia-online/lich-5/commit/4cab32d81f7db5785638333895ce3814711678b4))
+
+
+### Performance
+
+* **all:** skip repeated WebUI render checks ([#2698](https://github.com/elanthia-online/lich-5/issues/2698)) ([3045f61](https://github.com/elanthia-online/lich-5/commit/3045f6139fe78d379b98ec18bf8e499d05771dcc))
+
+
+### Refactoring
+
+* **all:** deprecate the SGE/SAL link and install flags ([#2797](https://github.com/elanthia-online/lich-5/issues/2797)) ([1960de3](https://github.com/elanthia-online/lich-5/commit/1960de38af36101856439dfc47b5635417ce5d41))
+* **all:** drop the Windows XP branches from the Win32 startup code ([#2793](https://github.com/elanthia-online/lich-5/issues/2793)) ([7653472](https://github.com/elanthia-online/lich-5/commit/765347233c89da80311893efedf341b98f8e0b5e))
+* **all:** gate Windows code on Lich.windows?, not defined?(Win32) ([#2795](https://github.com/elanthia-online/lich-5/issues/2795)) ([2020c26](https://github.com/elanthia-online/lich-5/commit/2020c2651a4ede96eba9cb57b234f9f5095e2286))
+* **all:** give Lich.msgbox its own Windows MessageBox binding ([#2794](https://github.com/elanthia-online/lich-5/issues/2794)) ([d83da6b](https://github.com/elanthia-online/lich-5/commit/d83da6bc008eecdb0a4d7750b6f4153ca7b3f898))
+* **all:** read the SGE launcher and hosts file through win32/registry ([#2796](https://github.com/elanthia-online/lich-5/issues/2796)) ([0251130](https://github.com/elanthia-online/lich-5/commit/02511308394b6ca4d995e591f99ce6083e450aae))
+* **all:** Remove retired GTK launcher and account views ([#1855](https://github.com/elanthia-online/lich-5/issues/1855)) ([26d69c5](https://github.com/elanthia-online/lich-5/commit/26d69c506d5045beb0e20fa408e8328a6c280902))
+* **all:** Remove retired GTK runtime and credential dialogs ([#1854](https://github.com/elanthia-online/lich-5/issues/1854)) ([940cad6](https://github.com/elanthia-online/lich-5/commit/940cad611450e9847da5a6040b44bf8c5c2e600c))
+* **all:** remove the SGE/SAL link flags and retire init.rb's Win32 module ([#2798](https://github.com/elanthia-online/lich-5/issues/2798)) ([0019b96](https://github.com/elanthia-online/lich-5/commit/0019b968d39232b151c45ff7e1c1536a013b7406))
+
 ## [5.27.0](https://github.com/elanthia-online/lich-5/compare/v5.26.0...v5.27.0) (2026-12-24)
 
 
