@@ -50,7 +50,7 @@ module Lich
                 cols: property(integer(min: 1, max: BOUNDS[:grid_columns]), required: true),
                 homogeneous: property(BOOL, default: true), equal_rows: property(BOOL, default: false),
                 expand_columns: property(array(integer(min: 1, max: BOUNDS[:grid_columns]), max: BOUNDS[:grid_columns])),
-                row_sizing: property(enum(:auto, :spread), default: :auto),
+                row_sizing: property(enum(:auto, :spread), default: 'auto'),
                 cells: property(integer(min: 0, max: BOUNDS[:children])),
                 gap: property(integer(min: 0, max: 64), default: 8),
                 row_gap: property(integer(min: 0, max: 64)), column_gap: property(integer(min: 0, max: 64)),
