@@ -55,7 +55,7 @@ module Lich
         ['Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command', 'RealCommand']
       ].freeze
       # The lich_settings row holding the Lich version that last showed the
-      # link notice in a dialog.
+      # link notice in a dialog or on the terminal.
       NOTICE_SETTING = 'legacy_link_notice_version'
 
       # The notice for someone whose SGE or .sal files still start Lich.
@@ -74,17 +74,18 @@ module Lich
       # flags, to unlink while --uninstall still exists. Runs only when Lich
       # was started from a launch file, the one way a link starts Lich.
       #
-      # The notice goes to the Lich log on every such start, and to a dialog
-      # once per Lich version: a start from SGE or a .sal file has no
-      # terminal, and a dialog on every start would get in the way.
+      # The notice goes to the Lich log on every such start, and once per
+      # Lich version to a dialog on Windows, or to the terminal elsewhere: a
+      # start from SGE or a .sal file has no terminal, and a dialog on every
+      # start would get in the way.
       #
       # A headless start (--without-frontend, a detachable client port, as
       # Saga's temporary .sal starts use, or --pipe) gets the log line only.
       # The dialog is modal and comes before the detachable listener or the
       # pipe starts, so it would hold the start until someone clicked it.
-      # So does a start where no dialog can appear (not Windows, no GTK and
-      # no terminal, as with --no-gtk under Wine): it stores no version, so
-      # the next start that can show the dialog still does. Otherwise the
+      # So does a start where the notice cannot appear (not Windows and no
+      # terminal, as with a launcher start under Wine): it stores no version,
+      # so the next start that can show it still does. Otherwise the
       # version is stored before the dialog shows, so a Lich killed while it
       # is up does not block the next start with it again.
       #
@@ -100,7 +101,7 @@ module Lich
         Lich.log(message)
         unless headless?(argv_options, argv) || !dialog_possible? || notice_shown_for?(LICH_VERSION)
           remember_notice(LICH_VERSION)
-          Lich.msgbox(message: message, icon: :warning)
+          show_notice(message)
         end
         true
       rescue StandardError => e
@@ -121,17 +122,34 @@ module Lich
       end
       private_class_method :headless?
 
-      # Whether Lich.msgbox can show anything: it uses the native box on
-      # Windows, a GTK dialog where GTK is loaded, and stdout when that is a
-      # terminal, and shows nothing otherwise. Keep in step with Lich.msgbox.
+      # Whether the notice can reach someone: the native box on Windows, or
+      # stdout when that is a terminal. Off Windows, Lich.msgbox writes a
+      # warning to stderr only, which init.rb sends to the debug log, so it
+      # cannot show the notice there. Keep in step with show_notice.
       #
-      # @param out [IO] the stdout Lich.msgbox would print to
+      # @param out [IO] the stdout show_notice would print to
       # @return [Boolean]
       # @api private
       def self.dialog_possible?(out: $stdout)
-        Lich.windows? || !defined?(::Gtk).nil? || out.isatty
+        Lich.windows? || out.isatty
       end
       private_class_method :dialog_possible?
+
+      # Shows the notice: the native message box on Windows, and stdout off
+      # Windows (dialog_possible? has checked that it is a terminal).
+      #
+      # @param message [String]
+      # @param out [IO]
+      # @return [void]
+      # @api private
+      def self.show_notice(message, out: $stdout)
+        if Lich.windows?
+          Lich.msgbox(message: message, icon: :warning)
+        else
+          out.puts(message)
+        end
+      end
+      private_class_method :show_notice
 
       # @return [Boolean] whether either link is in place
       def self.linked?

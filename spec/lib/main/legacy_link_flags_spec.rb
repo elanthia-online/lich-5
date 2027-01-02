@@ -274,7 +274,7 @@ RSpec.describe Lich::Main::LegacyLinkFlags do
         hide_const('Gtk')
       end
 
-      it 'only logs, and stores no version, with no GTK and no terminal (--no-gtk from a launcher)' do
+      it 'only logs, and stores no version, with no terminal (a launcher start)' do
         allow($stdout).to receive(:isatty).and_return(false)
 
         expect(described_class.notice_if_linked(sal, argv: ['--no-gtk', sal[:sal]])).to be(true)
@@ -284,23 +284,30 @@ RSpec.describe Lich::Main::LegacyLinkFlags do
         expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to be_nil
       end
 
-      it 'shows it, and stores the version, on a terminal that can print it' do
-        allow($stdout).to receive(:isatty).and_return(true)
+      it 'prints it on the terminal, not through Lich.msgbox, and stores the version' do
+        terminal = StringIO.new
+        terminal.define_singleton_method(:isatty) { true }
+        original = $stdout
+        begin
+          $stdout = terminal
+          described_class.notice_if_linked(sal, argv: ['--no-gtk', sal[:sal]])
+        ensure
+          $stdout = original
+        end
 
-        described_class.notice_if_linked(sal, argv: ['--no-gtk', sal[:sal]])
-
-        expect(dialogs.size).to eq(1)
+        expect(terminal.string).to eq("#{described_class.linked_message}\n")
+        expect(dialogs).to be_empty
         expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to eq('5.27.0')
       end
 
-      it 'shows it, and stores the version, where GTK is loaded' do
+      it 'does not count a loaded Gtk as a way to show it, since Lich.msgbox has no GTK dialog' do
         allow($stdout).to receive(:isatty).and_return(false)
         stub_const('Gtk', Module.new)
 
         described_class.notice_if_linked(sal, argv: [sal[:sal]])
 
-        expect(dialogs.size).to eq(1)
-        expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to eq('5.27.0')
+        expect(dialogs).to be_empty
+        expect(db.get_first_value("SELECT value FROM lich_settings WHERE name='legacy_link_notice_version';")).to be_nil
       end
     end
 
