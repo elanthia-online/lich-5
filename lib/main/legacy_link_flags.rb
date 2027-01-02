@@ -7,9 +7,9 @@ module Lich
     # #2388). Logging in from Lich, or launching Lich from Saga, made the
     # linking unnecessary.
     #
-    # - The link flags (--link-to-sge, --link-to-sal, --install) were
-    #   deprecated for one release and are now removed. The parser ignores
-    #   them like any other unknown argument; this module only says so.
+    # - The link flags (--link-to-sge, --link-to-sal, --install) are
+    #   removed, with no release of warnings first. The parser ignores them
+    #   like any other unknown argument; this module only says so.
     # - The unlink flags (--unlink-from-sge, --unlink-from-sal, --uninstall)
     #   stay, deprecated, so that a player who linked Lich long ago can still
     #   undo it. They work through win32/registry and the shell's runas

@@ -5,9 +5,9 @@ require 'open3'
 require 'json'
 require 'rbconfig'
 
-# lib/common/legacy_win32.rb is the Lich 4 Win32 module, deprecated a
-# release ago and kept for one more (issue #2388): a call from a script logs
-# a deprecation, and the methods only the removed link code used are gone.
+# lib/common/legacy_win32.rb is the Lich 4 Win32 module, deprecated and
+# kept until a later release (issue #2388): a call from a script logs a
+# deprecation, and the methods only the removed link code used are gone.
 # It binds Windows DLLs as it loads, so each example loads the real file in
 # a child process with Lich.deprecated recorded.
 RSpec.describe 'the deprecated Win32 module (lib/common/legacy_win32.rb)' do

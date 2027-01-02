@@ -1,9 +1,9 @@
 require 'fiddle'
 require 'fiddle/import'
 
-# The Lich 4 Win32 module, deprecated since the previous release (issue
-# #2388) and kept for one more so that private scripts which call it keep
-# working. Lich itself no longer uses it: Lich.msgbox and the SGE.sal
+# The Lich 4 Win32 module, moved out of init.rb and deprecated (issue
+# #2388). It stays until a later release removes it, so that private
+# scripts which call it keep working. Lich itself no longer uses it: Lich.msgbox and the SGE.sal
 # handoff use Lich::Common::WindowsNative, the registry lookups and the
 # unlink flags use Lich::Common::WindowsRegistry.
 #
@@ -11,11 +11,12 @@ require 'fiddle/import'
 # a script calls it (DEPRECATED_METHODS names the replacement for each),
 # then behaves as it did. The constants stay without a warning.
 #
-# The methods only the removed SGE/SAL link code used, which warned for a
-# release, are gone: admin?, OpenProcessToken, GetTokenInformation,
-# GetExitCodeProcess, RegSetValueEx and RegDeleteValue (and earlier, isXP?
-# and GetVersionEx). GetModuleFileName and ShellExecuteEx stay, warned,
-# through this release: published scripts call them. Apart from those
+# The methods only the removed SGE/SAL link code used are gone, in the same
+# release that deprecated the rest, with no release of warnings first:
+# admin?, OpenProcessToken, GetTokenInformation, GetExitCodeProcess,
+# RegSetValueEx and RegDeleteValue (and, with the Windows XP code, isXP?
+# and GetVersionEx). GetModuleFileName and ShellExecuteEx stay, warned:
+# published scripts call them. Apart from those
 # removals and the wrapper, the code is the Lich 4 module as init.rb had
 # it, except that RegOpenKeyEx now reads the key handle into a
 # pointer-sized buffer.
