@@ -1,4 +1,6 @@
 // Scenario callbacks are inert until the Ruby-owned browser run selects one.
+// A tooltip is the part's title, or data-tip while the pointer is on it (the renderer then draws the tip).
+const byTip = (page, text) => page.locator(`[title="${text}"], [data-tip="${text}"]`);
 
 async function runPriority16ComboRebuild({ page, expect }) {
     const combo = page.getByRole('combobox');
@@ -13,8 +15,8 @@ async function runPriority16ComboRebuild({ page, expect }) {
 }
 
 async function runPriority16SuccessorColumns({ page, expect }) {
-    const table = page.getByTitle('Selective expansion', { exact: true });
-    const shared = page.getByTitle('Shared expansion', { exact: true });
+    const table = byTip(page, 'Selective expansion');
+    const shared = byTip(page, 'Shared expansion');
     const measure = target => target.locator('thead th').evaluateAll(cells => cells.map(cell => cell.getBoundingClientRect().width));
     const widths = () => measure(table);
     await expect.poll(async () => (await widths())[0]).toBeGreaterThan(300);
@@ -46,7 +48,7 @@ async function runPriority16SuccessorColumns({ page, expect }) {
 }
 
 async function runPriority15TreeText({ page, expect }) {
-    const table = page.getByTitle('Inventory help', { exact: true }).locator('table');
+    const table = byTip(page, 'Inventory help').locator('table');
     const header = table.getByRole('columnheader');
     const resize = table.getByRole('separator', { name: 'Resize Custom order' });
     const literal = table.getByRole('cell', { name: '<b>Alpha</b>', exact: true });
