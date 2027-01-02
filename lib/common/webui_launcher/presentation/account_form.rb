@@ -22,7 +22,7 @@ module Lich
           frontend_props[:value] = state[:frontend_options].first[:value] unless state[:frontend_options].empty?
           frontend = select(**frontend_props)
           columns(count: 2, weights: [1, 1]) do
-            button(slot: '0', key: 'account-back', label: 'Back to Accounts', on: { activate: ->(_event) { launcher.cancel_edit } })
+            button(slot: '0', key: 'account-back', label: 'Back to Accounts', on: { activate: ->(event) { launcher.cancel_edit(event) } })
             button(slot: '1', key: 'account-add', label: 'Add Account', variant: :primary,
                    disabled: state[:frontend_options].empty?,
                    submit: [account, password, frontend],

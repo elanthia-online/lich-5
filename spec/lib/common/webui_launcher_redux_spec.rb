@@ -131,6 +131,84 @@ RSpec.describe Lich::Common::WebUILauncher do
     expect(geometry_store).to have_received(:save).once
   end
 
+  it 'moves the acting viewer to the character form on Edit Character and back to the list' do
+    connection = Class.new do
+      attr_reader :viewer_id, :sent
+
+      def initialize
+        @viewer_id = 'launcher-viewer'
+        @sent = Queue.new
+      end
+
+      def send_text(payload, **)
+        message = JSON.parse(payload)
+        @sent << message if message['type'] == 'render'
+        true
+      end
+
+      def close = nil
+      def alive? = true
+    end.new
+    service = Lich::WebUI::Service.new
+    edit_launcher = described_class.new(
+      data_dir: '/fixture', catalog: catalog, service: service, on_launch: proc {}, browser_open: proc { true },
+      frontend_locator: WebUISpecSupport::Launcher::ReduxFrontendLocator
+    )
+    edit_launcher.start
+    page = service.registry.pages_for(edit_launcher).fetch(0)
+    address = service.registry.address_for(page)
+    service.runtime.handle(connection, type: 'attach', page: address, version: Lich::WebUI::Contract::VERSION)
+    render = connection.sent.pop(timeout: 2)
+    find_sent = lambda do |node, suffix|
+      next node if node['cid'].end_with?(suffix)
+
+      node['children'].each do |child|
+        found = find_sent.call(child, suffix)
+        break found if found
+      end.then { |found| found.is_a?(Hash) ? found : nil }
+    end
+    dispatch = lambda do |suffix, event, payload|
+      service.runtime.handle(connection, type: 'event', page: address, generation: render['generation'],
+                                         cid: find_sent.call(render['tree'], suffix)['cid'], event: event, payload: payload)
+    end
+    # Sends one event and keeps the first later render the block accepts.
+    act = lambda do |suffix, event, payload = {}, &accepted|
+      dispatch.call(suffix, event, payload)
+      loop do
+        render = connection.sent.pop(timeout: 2) or raise "no render after #{suffix} #{event}"
+        break if accepted.call(render['tree'])
+      end
+    end
+    selected_tab = ->(root) { find_sent.call(root, 'tabs:account-management-tabs')['props']['selected'] }
+
+    act.call('table:accounts-table', 'selection_change', { rows: ['entry-0'] }) do |root|
+      !find_sent.call(root, 'button:accounts-edit')['props']['disabled']
+    end
+    expect(selected_tab.call(render['tree'])).to eq(0)
+
+    act.call('button:accounts-edit', 'activate') { |root| selected_tab.call(root) == 1 }
+    field = ->(suffix) { find_sent.call(render['tree'], suffix)['props']['value'] }
+    saved_values = -> { %w[text_input:character-name select:character-game select:character-frontend].map(&field) }
+    expect(saved_values.call).to eq(%w[Aldor GS3 stormfront])
+
+    act.call('button:character-back', 'activate') { |root| selected_tab.call(root).zero? }
+    expect(find_sent.call(render['tree'], 'button:accounts-edit')['props']['disabled']).to be(true)
+    # A row left highlighted could not be chosen again: clicking it sends nothing.
+    expect(find_sent.call(render['tree'], 'table:accounts-table')['props']['selected']).to eq([])
+
+    [['entry-1', %w[Bera DR wizard]], ['entry-0', %w[Aldor GS3 stormfront]]].each do |key, expected|
+      act.call('table:accounts-table', 'selection_change', { rows: [key] }) do |root|
+        !find_sent.call(root, 'button:accounts-edit')['props']['disabled']
+      end
+      act.call('button:accounts-edit', 'activate') { |root| selected_tab.call(root) == 1 }
+      expect(saved_values.call).to eq(expected)
+      act.call('button:character-back', 'activate') { |root| selected_tab.call(root).zero? }
+    end
+  ensure
+    edit_launcher&.close
+    service&.stop
+  end
+
   it 'saves the geometry the browser reports through the runtime' do
     connection_class = Class.new do
       attr_reader :viewer_id, :sent

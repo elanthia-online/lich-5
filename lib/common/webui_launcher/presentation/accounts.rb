@@ -12,13 +12,14 @@ module Lich
       # @api private
       def render_accounts(ui, state)
         launcher = self
-        ui.tabs(key: 'account-management-tabs', names: ACCOUNT_TABS, selected: 0, presentation_role: :inset,
-                on: { select: ->(_event) {} }) do
+        tabs = ui.tabs(key: 'account-management-tabs', names: ACCOUNT_TABS, selected: 0, presentation_role: :inset,
+                       on: { select: ->(_event) {} }) do
           stack(slot: 'Accounts', key: 'accounts-list-panel') { launcher.__send__(:render_accounts_list, self, state) }
           stack(slot: 'Add Character', key: 'add-character-panel') { launcher.__send__(:render_character_form, self, state) }
           stack(slot: 'Add Account', key: 'add-account-panel') { launcher.__send__(:render_account_form, self, state) }
           stack(slot: 'Encryption Management', key: 'encryption-panel') { launcher.__send__(:render_encryption, self, state) }
         end
+        @account_tabs_cid = tabs.cid
       end
 
       # Orders Accounts rows for a chosen sort. Every account's rows stay together:
@@ -75,12 +76,13 @@ module Lich
                         on: { selection_change: ->(event) { launcher.select_managed_entry(event) },
                               sort_change: ->(event) { launcher.accounts_sort_changed(event) } } }
         table_props[:sort] = { column: sort[:column], direction: sort[:direction].to_sym } if sort
+        accounts_table = nil
         ui.group(label: 'Saved Accounts and Characters', key: 'accounts-table-section') do
-          table(**table_props)
+          accounts_table = table(**table_props)
           columns(count: 5, weights: [1, 1, 1, 1, 1]) do
             button(slot: '0', key: 'accounts-refresh', label: 'Refresh', on: { activate: ->(_event) { launcher.refresh_catalog } })
             button(slot: '1', key: 'accounts-edit', label: 'Edit Character', disabled: state[:draft_entry_key].nil?,
-                   on: { activate: ->(_event) { launcher.begin_edit } })
+                   on: { activate: ->(event) { launcher.begin_edit(event) } })
             button(slot: '2', key: 'accounts-remove-character', label: 'Remove Character', variant: :danger,
                    disabled: state[:draft_entry_key].nil?, on: { activate: ->(event) { launcher.remove_selected_entry(event) } })
             button(slot: '3', key: 'accounts-remove-account', label: 'Remove Account', variant: :danger,
@@ -96,6 +98,7 @@ module Lich
                    disabled: !account_selected || busy, on: { activate: ->(event) { launcher.begin_refresh_characters(event) } })
           end
         end
+        @accounts_table_cid = accounts_table.cid
       end
     end
   end
