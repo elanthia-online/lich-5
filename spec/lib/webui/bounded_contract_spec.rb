@@ -103,7 +103,7 @@ RSpec.describe 'bounded compatibility contract additions' do
   end
 
   it 'includes independent radio options while keeping sensitive input event vocabulary unchanged' do
-    expect(Lich::WebUI::Contract::TYPES.length).to eq(30)
+    expect(Lich::WebUI::Contract::TYPES.length).to eq(31)
     expect(Lich::WebUI::Contract.schema(:password_input)[:events].keys).to eq([:submit])
   end
 

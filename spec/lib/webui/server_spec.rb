@@ -185,7 +185,7 @@ RSpec.describe Lich::WebUI::Server do
     assets = File.expand_path('../../../lib/webui/assets', __dir__)
     html = File.read(File.join(assets, 'index.html'))
     names = html.scan(%r{<script src="/assets/([a-z_]+\.js)" defer></script>}).flatten
-    expect(names.size).to eq(6)
+    expect(names.size).to eq(7)
     expect(described_class::ASSET_ROUTES.keys).to match_array(['/', '/assets/app.css', *names.map { |name| "/assets/#{name}" }])
     server = build_server(assets).start
     _uri, _response, cookie = authenticate(server)
@@ -405,7 +405,7 @@ RSpec.describe Lich::WebUI::Server do
     viewer_id, message = Timeout.timeout(2) { delivered.pop }
 
     expect(response_head).to start_with('HTTP/1.1 101 Switching Protocols')
-    expect(JSON.parse(hello.payload)).to include('type' => 'hello', 'contract_version' => '2.54.0')
+    expect(JSON.parse(hello.payload)).to include('type' => 'hello', 'contract_version' => '2.55.0')
     expect(viewer_id).to start_with('viewer-')
     expect(message).to eq(type: 'attach', page: 'page-abc', version: '2.5.0')
     socket.write(Lich::WebUI::WebSocket.encode_client_frame([1000].pack('n'), opcode: Lich::WebUI::WebSocket::OPCODE_CLOSE))
