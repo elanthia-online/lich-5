@@ -14,6 +14,8 @@ the real subsystems and drives them directly. No production code is modified.
 | `memory_sampler.rb` | Reusable, stdlib-only `MemorySampler`: records RSS + GC/heap/objectspace stats at named checkpoints and prints a delta report. |
 | `lich_env.rb` | Headless bootstrap. Requires the real subsystems in `lich.rbw` order up to the parse/script/hook pipeline, points data/log/script dirs at a throwaway temp sandbox, and stubs the front-end client. **Does not** require `lib/main/main.rb` (it spawns the live login/socket thread at require time). |
 | `memory_profile.rb` | The run harness. Boots, loads the GS trackers, then drives a synthetic GS server stream and real `Script` thread churn, sampling at each phase. |
+| `webui_render_cpu.rb` | CPU cost of one WebUI page refresh (`REFRESHES`, default 40). |
+| `native_webui_smoke.rb` | Interactive check of native and shim windows; needs a desktop. |
 
 ## Run it
 

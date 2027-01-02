@@ -24,8 +24,9 @@ refusals, declared presentation omissions, and the shared owner lifecycle.
   setup window operating. A direct Builder failure rescued by the script retains
   transactional load behavior.
 
-There is no native GTK fallback, arbitrary GLib timer compatibility, or global
-`Gtk` constant. The shim does not repair script business logic. A Builder
+There is no native GTK fallback and no global `Gtk` constant. Of GLib, the shim
+supports only `Timeout.add`, `Timeout.add_seconds`, `Idle.add`, `Source.remove`
+and `MainLoop`. The shim does not repair script business logic. A Builder
 lookup of an undeclared widget returns nil and is logged; a later call on that
-nil does nothing under Lich's `NilClass` extension. Actual script operations and native window behavior require beta
-acceptance; passing a bounded fixture does not establish complete script support.
+nil does nothing under Lich's `NilClass` extension. Actual script operations and native window behavior need
+acceptance on a real desktop; passing a bounded fixture does not establish complete script support.

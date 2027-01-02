@@ -22,6 +22,7 @@ and what to skip.
 ## Documentation Tiers
 
 Methods fall into one of four tiers based on their usage and visibility.
+The code samples in this guide show form; some of the method names are made up.
 
 ### Consumer-Facing (Full Documentation)
 
@@ -53,7 +54,7 @@ These methods are the public API that script authors depend on.
 #   DRCI.get_item?("bandages", "backpack")
 #
 # @see .put_away_item? Inverse operation
-def self.get_item?(item, container = nil)
+def get_item?(item, container = nil)
 ```
 
 ### Internal-Public (Standard Documentation)
@@ -130,8 +131,8 @@ YARD uses different prefixes for class methods vs instance methods:
 - **`.method_name`** — class/module methods (`def self.method_name`)
 - **`#method_name`** — instance methods (`def method_name`)
 
-Most methods in the commons modules are `def self.` class methods. Use `.method_name`
-in `@see` tags and `{.method_name}` in inline references.
+Most commons modules use `module_function`, so their methods are called on the
+module even though they are written `def name`. Use `.method_name` in `@see` tags and `{.method_name}` in inline references.
 
 ```ruby
 # Class method reference (most commons methods)
