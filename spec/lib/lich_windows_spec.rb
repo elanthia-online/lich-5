@@ -86,10 +86,6 @@ RSpec.describe 'Lich.windows?' do
         puts JSON.generate(
           'msgbox'             => outcome.call { Lich.msgbox(message: 'hello') },
           'get_simu_launcher'  => outcome.call { Lich.get_simu_launcher },
-          'link_to_sge'        => outcome.call { Lich.link_to_sge },
-          'unlink_from_sge'    => outcome.call { Lich.unlink_from_sge },
-          'link_to_sal'        => outcome.call { Lich.link_to_sal },
-          'unlink_from_sal'    => outcome.call { Lich.unlink_from_sal },
           'find_hosts_file'    => outcome.call { Lich.find_hosts_file }
         )
       RUBY
@@ -103,15 +99,20 @@ RSpec.describe 'Lich.windows?' do
       expect(result['get_simu_launcher']).to eq('nil')
     end
 
-    %w[link_to_sge unlink_from_sge link_to_sal unlink_from_sal].each do |method|
-      it "reports #{method} as failed instead of calling the Lich 4 bindings" do
-        expect(result[method]).to eq('false')
-      end
-    end
-
     it 'looks for the hosts file in the POSIX locations' do
       expected = ['/etc/hosts', '/private/etc/hosts'].find { |path| File.exist?(path) } || false
       expect(result['find_hosts_file']).to eq(expected.inspect)
+    end
+  end
+
+  describe 'the SGE/SAL link methods' do
+    it 'are gone, with the flags that called them' do
+      result = run_lich(<<~'RUBY')
+        names = %i[link_to_sge unlink_from_sge link_to_sal unlink_from_sal]
+        puts JSON.generate(names.select { |name| Lich.respond_to?(name) })
+      RUBY
+
+      expect(result).to eq([])
     end
   end
 end

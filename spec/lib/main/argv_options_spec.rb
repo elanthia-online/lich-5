@@ -559,7 +559,100 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sal_launch' do
   end
 end
 
-RSpec.describe 'Lich::Main::ArgvOptions.process_argv with a deprecated SGE/SAL link flag' do
+RSpec.describe 'Lich::Main::ArgvOptions::OptionParser.execute and the SGE/SAL link flags' do
+  source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
+  require_relative '../../../lib/main/legacy_link_flags'
+
+  harness_class = Class.new do
+    const_set(:UNLINKS, [])
+    unlinks = const_get(:UNLINKS)
+    const_set(:LegacyLinkFlags, Module.new { define_singleton_method(:run_unlink_flag) { |flag| unlinks << flag } })
+    body = File.read(source_path)[/module OptionParser\n(?<ind>[ \t]*)def self\.execute\n.*?^\k<ind>end$/m]
+    raise 'could not extract OptionParser.execute from argv_options.rb' unless body
+
+    module_eval(body.sub(/\Amodule OptionParser\n/, '').sub('def self.execute', 'def execute'))
+  end
+
+  let(:calls) { [] }
+  let!(:unlinks) { harness_class::UNLINKS.clear }
+
+  around do |example|
+    original_argv = ARGV.dup
+    begin
+      example.run
+    ensure
+      ARGV.replace(original_argv)
+    end
+  end
+
+  # A Lich that records any call, so a flag that still reached Lich (a link
+  # method, a log line) shows up.
+  before do
+    record = calls
+    lich = Module.new
+    lich.define_singleton_method(:method_missing) do |name, *args|
+      record << [name, *args]
+      true
+    end
+    lich.define_singleton_method(:respond_to_missing?) { |*| true }
+    stub_const('Lich', lich)
+  end
+
+  Lich::Main::LegacyLinkFlags::REMOVED_FLAGS.each do |flag|
+    it "treats the removed #{flag} as an unknown argument: no exit, no link call" do
+      ARGV.replace([flag, '--reconnect'])
+
+      options = nil
+      expect { options = harness_class.new.execute }.not_to output.to_stdout
+
+      expect(calls).to be_empty
+      expect(unlinks).to be_empty
+      expect(options).to eq(reconnect: true)
+    end
+  end
+
+  Lich::Main::LegacyLinkFlags::UNLINK_FLAGS.each_key do |flag|
+    it "runs #{flag} through LegacyLinkFlags, then exits" do
+      ARGV.replace([flag, '--reconnect'])
+
+      expect { harness_class.new.execute }.to raise_error(SystemExit)
+
+      expect(unlinks).to eq([flag])
+      expect(calls).to be_empty
+    end
+  end
+end
+
+RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.execute and the SGE/SAL link notice' do
+  source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
+
+  # The real execute body, with every step it calls recording itself.
+  harness_class = Class.new do
+    const_set(:EVENTS, [])
+    events = const_get(:EVENTS)
+    const_set(:LegacyLinkFlags, Module.new { define_singleton_method(:notice_if_linked) { |options| events << [:notice_if_linked, options] } })
+    const_set(:StartupTheme, Module.new { define_singleton_method(:apply) { |*| events << :apply } })
+
+    body = File.read(source_path)[/module SideEffects\n(?<ind>[ \t]*)def self\.execute\(argv_options\)\n.*?^\k<ind>end$/m]
+    raise 'could not extract SideEffects.execute from argv_options.rb' unless body
+
+    module_eval(body.sub(/\Amodule SideEffects\n/, '').sub('def self.execute', 'def execute'))
+    body.scan(/^[ \t]*(handle_\w+)\(argv_options\)/).flatten.each do |name|
+      define_method(name) { |*| events << name.to_sym }
+    end
+  end
+
+  it 'checks for a link with the parsed options, just before the launch file is handled' do
+    events = harness_class::EVENTS.clear
+    options = { sal: 'C:\\Temp\\Gse.~xt' }
+
+    harness_class.new.execute(options)
+
+    expect(events.last(2)).to eq([[:notice_if_linked, options], :handle_sal_launch])
+  end
+end
+
+RSpec.describe 'Lich::Main::ArgvOptions.process_argv with an SGE/SAL link flag' do
   source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
   require_relative '../../../lib/main/legacy_link_flags'
 
@@ -606,51 +699,33 @@ RSpec.describe 'Lich::Main::ArgvOptions.process_argv with a deprecated SGE/SAL l
     stub_const('Lich', lich)
   end
 
-  %w[--link-to-sge --unlink-from-sge --link-to-sal --unlink-from-sal --install --uninstall].each do |flag|
-    it "warns that #{flag} is deprecated before the parser acts on it" do
+  Lich::Main::LegacyLinkFlags::REMOVED_FLAGS.each do |flag|
+    it "says #{flag} was removed, then parses as usual" do
       ARGV.replace(['--reconnect', flag])
 
       harness_class.new.process_argv
 
-      warning = harness_class::LegacyLinkFlags.deprecation_message(flag)
-      expect(events).to eq([:normalize!, :cli, [:log, warning], :execute])
+      notice = harness_class::LegacyLinkFlags.removal_message(flag)
+      expect(events).to eq([:normalize!, :cli, [:log, notice], :execute])
     end
   end
 
-  it 'warns about nothing for the flags that stay' do
+  Lich::Main::LegacyLinkFlags::UNLINK_FLAGS.each_key do |flag|
+    it "warns that #{flag} is deprecated before the parser runs it" do
+      ARGV.replace(['--reconnect', flag])
+
+      harness_class.new.process_argv
+
+      notice = harness_class::LegacyLinkFlags.deprecation_message(flag)
+      expect(events).to eq([:normalize!, :cli, [:log, notice], :execute])
+    end
+  end
+
+  it 'says nothing for the flags that stay' do
     ARGV.replace(%w[--reconnect --no-gtk])
 
     harness_class.new.process_argv
 
     expect(events).to eq(%i[normalize! cli execute])
-  end
-end
-
-RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.execute and the SGE/SAL link notice' do
-  source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
-
-  # The real execute body, with every step it calls recording itself.
-  harness_class = Class.new do
-    const_set(:EVENTS, [])
-    events = const_get(:EVENTS)
-    const_set(:LegacyLinkFlags, Module.new { define_singleton_method(:notice_if_linked) { |options| events << [:notice_if_linked, options] } })
-    const_set(:StartupTheme, Module.new { define_singleton_method(:apply) { |*| events << :apply } })
-
-    body = File.read(source_path)[/module SideEffects\n(?<ind>[ \t]*)def self\.execute\(argv_options\)\n.*?^\k<ind>end$/m]
-    raise 'could not extract SideEffects.execute from argv_options.rb' unless body
-
-    module_eval(body.sub(/\Amodule SideEffects\n/, '').sub('def self.execute', 'def execute'))
-    body.scan(/^[ \t]*(handle_\w+)\(argv_options\)/).flatten.each do |name|
-      define_method(name) { |*| events << name.to_sym }
-    end
-  end
-
-  it 'checks for a link with the parsed options, just before the launch file is handled' do
-    events = harness_class::EVENTS.clear
-    options = { sal: 'C:\\Temp\\Gse.~xt' }
-
-    harness_class.new.execute(options)
-
-    expect(events.last(2)).to eq([[:notice_if_linked, options], :handle_sal_launch])
   end
 end

@@ -1,19 +1,24 @@
 require 'fiddle'
 require 'fiddle/import'
 
-# The Lich 4 Win32 module, moved here from lib/init.rb and deprecated
-# (issue #2388). Lich itself no longer needs it outside the SGE/SAL link
-# code that the same issue deprecates: Lich.msgbox and the SGE.sal handoff
-# use Lich::Common::WindowsNative, and the registry lookups use
-# Lich::Common::WindowsRegistry.
+# The Lich 4 Win32 module, deprecated since the previous release (issue
+# #2388) and kept for one more so that private scripts which call it keep
+# working. Lich itself no longer uses it: Lich.msgbox and the SGE.sal
+# handoff use Lich::Common::WindowsNative, the registry lookups and the
+# unlink flags use Lich::Common::WindowsRegistry.
 #
-# Every method logs a deprecation through Lich.deprecated when a script
-# calls it (DEPRECATED_METHODS names the replacement for each), then
-# behaves as it did. Calls from Lich's own code under lib/ log nothing: the
-# deprecated link flags still use these methods until they are removed,
-# and a warning there would blame the player for Lich's own call. The
-# constants stay without a warning. Apart from the wrapper, the code is the
-# Lich 4 module as init.rb had it.
+# Every method that remains logs a deprecation through Lich.deprecated when
+# a script calls it (DEPRECATED_METHODS names the replacement for each),
+# then behaves as it did. The constants stay without a warning.
+#
+# The methods only the removed SGE/SAL link code used, which warned for a
+# release, are gone: admin?, OpenProcessToken, GetTokenInformation,
+# GetExitCodeProcess, RegSetValueEx and RegDeleteValue (and earlier, isXP?
+# and GetVersionEx). GetModuleFileName and ShellExecuteEx stay, warned,
+# through this release: published scripts call them. Apart from those
+# removals and the wrapper, the code is the Lich 4 module as init.rb had
+# it, except that RegOpenKeyEx now reads the key handle into a
+# pointer-sized buffer.
 #
 # init.rb loads this file on Windows only: it binds kernel32, user32,
 # advapi32 and shell32 (psapi where kernel32 lacks EnumProcesses) when it
@@ -67,7 +72,6 @@ module Win32
     extend Fiddle::Importer
     dlload 'kernel32'
     extern 'int GetCurrentProcess()'
-    extern 'int GetExitCodeProcess(int, int*)'
     extern 'int GetModuleFileName(int, void*, int)'
     #         extern 'int OpenProcess(int, int, int)' # fixme
     extern 'int GetLastError()'
@@ -122,12 +126,6 @@ module Win32
     return Kernel32.GetCurrentProcess
   end
 
-  def Win32.GetExitCodeProcess(args)
-    lpExitCode = [0].pack('L')
-    r = Kernel32.GetExitCodeProcess(args[:hProcess].to_i, lpExitCode)
-    return :return => r, :lpExitCode => lpExitCode.unpack('L')[0]
-  end
-
   def Win32.GetModuleFileName(args = {})
     args[:nSize] ||= 256
     buffer = "\0" * args[:nSize].to_i
@@ -149,39 +147,16 @@ module Win32
   module Advapi32
     extend Fiddle::Importer
     dlload 'advapi32'
-    extern 'int GetTokenInformation(int, int, void*, int, void*)'
-    extern 'int OpenProcessToken(int, int, void*)'
     extern 'int RegOpenKeyEx(int, char*, int, int, void*)'
     extern 'int RegQueryValueEx(int, char*, void*, void*, void*, void*)'
-    extern 'int RegSetValueEx(int, char*, int, int, char*, int)'
-    extern 'int RegDeleteValue(int, char*)'
     extern 'int RegCloseKey(int)'
   end
 
-  def Win32.GetTokenInformation(args)
-    if args[:TokenInformationClass] == TokenElevation
-      token_information_length = SIZEOF_LONG
-      token_information = [0].pack('L')
-    else
-      return nil
-    end
-    return_length = [0].pack('L')
-    r = Advapi32.GetTokenInformation(args[:TokenHandle].to_i, args[:TokenInformationClass], token_information, token_information_length, return_length)
-    if args[:TokenInformationClass] == TokenElevation
-      return :return => r, :TokenIsElevated => token_information.unpack('L')[0]
-    end
-  end
-
-  def Win32.OpenProcessToken(args)
-    token_handle = [0].pack('L')
-    r = Advapi32.OpenProcessToken(args[:ProcessHandle].to_i, args[:DesiredAccess].to_i, token_handle)
-    return :return => r, :TokenHandle => token_handle.unpack('L')[0]
-  end
-
   def Win32.RegOpenKeyEx(args)
-    phkResult = [0].pack('L')
+    # An HKEY is pointer-sized: 'J', not the 4-byte 'L' Lich 4 used.
+    phkResult = [0].pack('J')
     r = Advapi32.RegOpenKeyEx(args[:hKey].to_i, args[:lpSubKey].to_s, 0, args[:samDesired].to_i, phkResult)
-    return :return => r, :phkResult => phkResult.unpack('L')[0]
+    return :return => r, :phkResult => phkResult.unpack('J')[0]
   end
 
   def Win32.RegQueryValueEx(args)
@@ -215,39 +190,6 @@ module Win32
     else
       return :return => r
     end
-  end
-
-  def Win32.RegSetValueEx(args)
-    if [REG_EXPAND_SZ, REG_SZ, REG_LINK].include?(args[:dwType]) and (args[:lpData].is_a?(String))
-      lpData = args[:lpData].dup
-      lpData.concat("\x00")
-      cbData = lpData.length
-    elsif (args[:dwType] == REG_MULTI_SZ) and (args[:lpData].is_a?(Array))
-      lpData = args[:lpData].join("\x00").concat("\x00\x00")
-      cbData = lpData.length
-    elsif (args[:dwType] == REG_DWORD) and (args[:lpData].is_a?(Integer))
-      lpData = [args[:lpData]].pack('L')
-      cbData = 4
-    elsif (args[:dwType] == REG_QWORD) and (args[:lpData].is_a?(Integer))
-      lpData = [args[:lpData]].pack('Q')
-      cbData = 8
-    elsif args[:dwType] == REG_BINARY
-      # fixme
-      return false
-    elsif args[:dwType] == REG_DWORD_BIG_ENDIAN
-      # fixme
-      return false
-    else
-      # fixme
-      return false
-    end
-    args[:lpValueName] ||= 0
-    return Advapi32.RegSetValueEx(args[:hKey].to_i, args[:lpValueName], 0, args[:dwType], lpData, cbData)
-  end
-
-  def Win32.RegDeleteValue(args)
-    args[:lpValueName] ||= 0
-    return Advapi32.RegDeleteValue(args[:hKey].to_i, args[:lpValueName])
   end
 
   def Win32.RegCloseKey(args)
@@ -320,16 +262,6 @@ module Win32
     end
   end
 
-  # Whether this process runs elevated (UAC token elevation).
-  #
-  # @return [Boolean]
-  def Win32.admin?
-    r = Win32.OpenProcessToken(:ProcessHandle => Win32.GetCurrentProcess, :DesiredAccess => TOKEN_QUERY)
-    token_handle = r[:TokenHandle]
-    r = Win32.GetTokenInformation(:TokenInformationClass => TokenElevation, :TokenHandle => token_handle)
-    return (r[:TokenIsElevated] != 0)
-  end
-
   # Every Win32 method, with what to use instead. A call from a script logs
   # a deprecation through Lich.deprecated (once per calling line) and then
   # runs the method as before.
@@ -337,20 +269,14 @@ module Win32
     GetLastError: 'Fiddle.win32_last_error after your own Fiddle call',
     CreateProcess: 'Process.spawn',
     GetCurrentProcess: 'a Fiddle binding of your own',
-    GetExitCodeProcess: 'Process.wait on a Process.spawn pid',
     GetModuleFileName: 'RbConfig.ruby',
     MessageBox: 'Lich.msgbox',
-    GetTokenInformation: 'a Fiddle binding of your own',
-    OpenProcessToken: 'a Fiddle binding of your own',
     RegOpenKeyEx: 'Win32::Registry (require \'win32/registry\')',
     RegQueryValueEx: 'Win32::Registry (require \'win32/registry\')',
-    RegSetValueEx: 'Win32::Registry (require \'win32/registry\')',
-    RegDeleteValue: 'Win32::Registry (require \'win32/registry\')',
     RegCloseKey: 'Win32::Registry (require \'win32/registry\')',
     ShellExecuteEx: 'Lich::Common::WindowsNative.shell_execute',
     ShellExecute: 'Lich::Common::WindowsNative.shell_execute',
-    EnumProcesses: 'WMI Win32_Process through win32ole',
-    admin?: 'a Fiddle binding of your own'
+    EnumProcesses: 'WMI Win32_Process through win32ole'
   }.freeze
 
   # Lich's own lib directory, in the form caller_locations reports it.
