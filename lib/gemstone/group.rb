@@ -22,6 +22,18 @@ module Lich
       @@checked ||= false
       @@status  ||= :closed
       @@spell_cooldowns ||= {}
+      @@asked_at ||= nil
+      @@unanswered_at ||= nil
+      @@ask_lock ||= Mutex.new
+
+      # Seconds a caller waits for the answer to a GROUP.
+      ASK_WAIT = 3
+
+      # Seconds before a GROUP that got no answer is sent again on a
+      # caller's behalf. Without it every {Group.members} call re-sent GROUP
+      # for as long as the game did not answer, a menu that takes each line
+      # as a choice included. An answered GROUP starts no gap.
+      ASK_GAP = 30
 
       # Clears all group members and resets the checked flag.
       # Does not change leader status.
@@ -110,6 +122,7 @@ module Lich
       # @param flag [Boolean] true if group data is verified
       # @return [Boolean] the flag value
       def self.checked=(flag)
+        @@unanswered_at = nil if flag
         @@checked = flag
       end
 
@@ -151,17 +164,48 @@ module Lich
       # @return [Array<GameObj>] copy of the members array after checking
       def self.check
         Group.clear()
-        ttl = Time.now + 3
-        Game._puts "<c>group\r\n"
-        wait_until { Group.checked? or Time.now > ttl }
+        Group.ask(fresh: true)
         @@members.dup
       end
 
       # Checks group status only if not already checked.
       #
+      # Unlike {Group.check} this keeps the tracked roster while it asks, and
+      # after a GROUP that got no answer it waits {ASK_GAP} seconds before it
+      # sends another.
+      #
       # @return [Array<GameObj>, nil] members array if check was needed, nil otherwise
       def self.maybe_check
-        Group.check unless checked?
+        return if checked?
+        return if @@unanswered_at && Time.now - @@unanswered_at < ASK_GAP
+
+        Group.ask
+        @@members.dup
+      end
+
+      # Sends GROUP and waits up to {ASK_WAIT} seconds for the answer. A
+      # caller that finds a GROUP sent less than {ASK_WAIT} seconds ago
+      # waits for that one's answer and sends nothing, unless it asks for a
+      # fresh one. The lock covers only the decision to send: the wait runs
+      # outside it, so a script paused while it waits holds up nobody else.
+      #
+      # @api private
+      # @param fresh [Boolean] send a GROUP of our own even when one is in flight
+      # @return [Boolean] whether the group data is verified now
+      def self.ask(fresh: false)
+        return true if checked?
+
+        deadline = @@ask_lock.synchronize do
+          now = Time.now
+          if fresh || @@asked_at.nil? || now - @@asked_at >= ASK_WAIT
+            @@asked_at = now
+            Game._puts "<c>group\r\n"
+          end
+          @@asked_at + ASK_WAIT
+        end
+        wait_until { Group.checked? or Time.now > deadline }
+        @@unanswered_at = Time.now unless checked?
+        checked?
       end
 
       # Per-target cooldowns started by group (EVOKE) castings, keyed by
@@ -508,6 +552,11 @@ module Lich
           # @example "<a exist="-10154507" noun="Zoleta">Zoleta</a> joins <a exist="-10966483" noun="Nisugi">Nisugi's</a> group."
           OTHER_JOINED_GROUP = %r{^<a exist="(?<id>[\d-]+)" noun="(?<noun>[A-Za-z]+)">(?<name>\w+?)</a> joins <a exist="(?<id>[\d-]+)" noun="(?<noun>[A-Za-z]+)">(?<name>[\w']+?)</a> group.\r?\n?$}
 
+          # A member who did not come along when you moved. The game sends no
+          # "leaves your group" line for them.
+          # @example "You leave <a exist="-10467645" noun="Oreh">Oreh</a> behind."
+          LEFT_BEHIND = %r{^You leave <a exist="(?<id>[\d-]+)" noun="(?<noun>[A-Za-z]+)">(?<name>\w+?)</a> behind\.\r?\n?$}
+
           # Authoritative GROUP response confirming empty membership.
           NO_GROUP = /^You are not currently in a group/
 
@@ -524,11 +573,18 @@ module Lich
           # @example "Your group status is currently open."
           STATUS   = /^Your group status is currently (?<status>open|closed)\./
 
-          # UI indicator showing group is empty
-          GROUP_EMPTIED    = %[<indicator id='IconJOINED' visible='n'/>]
+          # UI indicator showing group is empty. The game writes it with single
+          # quotes beside a message and with double quotes in the status block
+          # it sends at login.
+          GROUP_EMPTIED    = /<indicator id=(['"])IconJOINED\1 visible=(['"])n\2\/>/
 
           # UI indicator showing group exists
-          GROUP_EXISTS     = %[<indicator id='IconJOINED' visible='y'/>]
+          GROUP_EXISTS     = /<indicator id=(['"])IconJOINED\1 visible=(['"])y\2\/>/
+
+          # Indicator tags the game puts in front of a message on the same
+          # line. The line-anchored patterns above are matched without them.
+          # @example "<indicator id='IconJOINED' visible='y'/><a exist="-10467645" noun="Oreh">Oreh</a> leaves your group."
+          LEADING_INDICATORS = %r{\A(?:<indicator [^>]*/>)+}
 
           # Text indicating leadership transfer
           GIVEN_LEADERSHIP = %[designates you as the new leader of the group.]
@@ -539,6 +595,7 @@ module Lich
             LEAVE,
             ADD,
             REMOVE,
+            LEFT_BEHIND,
             DISBAND,
             NOOP,
             STATUS,
@@ -584,8 +641,16 @@ module Lich
         # @param line [String] line of game output
         # @return [Boolean] true if line contains group information
         def self.wants?(line)
-          line.strip.match(Term::ANY) or
-            line.include?(Term::GROUP_EMPTIED)
+          message(line).match(Term::ANY) or
+            line.match(Term::GROUP_EMPTIED)
+        end
+
+        # The message of a line, without the indicator tags in front of it.
+        #
+        # @param line [String] line of game output
+        # @return [String] the stripped line with its leading indicator tags removed
+        def self.message(line)
+          line.strip.sub(Term::LEADING_INDICATORS, '')
         end
 
         # Processes a line of group-related game output and updates Group state.
@@ -600,13 +665,30 @@ module Lich
           end
 
           ## Group indicator changed!
-          if line.include?(Term::GROUP_EMPTIED)
+          if line.match?(Term::GROUP_EMPTIED)
             Group.leader = :self
             return Group._members.clear
           end
 
+          joined = line.match?(Term::GROUP_EXISTS)
+          line = message(line)
           people = exist(line)
+          update(line, match_data, people)
+        ensure
+          # Joined, by the game's own word, with nobody on the roster: the
+          # message did not say who (a member who left as they took us into
+          # their own group). The next reader asks the game.
+          Group.checked = false if joined && Group._members.empty?
+        end
 
+        # Applies one group message to the Group state.
+        #
+        # @api private
+        # @param line [String] the message, without leading indicator tags
+        # @param match_data [MatchData] regex match data from the line
+        # @param people [Array<GameObj>] the characters the message links, in order
+        # @return [void]
+        def self.update(line, match_data, people)
           if line.include?("You are leading")
             Group.leader = :self
           elsif line.include?("You are grouped with")
@@ -655,7 +737,7 @@ module Lich
           when Term::OTHER_JOINED_GROUP
             (added, leader) = people
             Group.push(added) if Group.include?(leader)
-          when Term::LEAVE, Term::REMOVE
+          when Term::LEAVE, Term::REMOVE, Term::LEFT_BEHIND
             return Group.delete(*people)
           end
         end

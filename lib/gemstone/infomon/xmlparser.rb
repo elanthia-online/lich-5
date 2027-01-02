@@ -6,7 +6,7 @@ module Lich
       # this module handles all of the logic for parsing game lines that infomon depends on
       module XMLParser
         module Pattern
-          Group_Short = /(?:group|following you|IconJOINED)|^You join <a |^You are leading|(?:'s<\/a>|your) hand(?: tenderly)?\.\r?\n?$/
+          Group_Short = /(?:group|following you|IconJOINED)|^You join <a |^You leave <a |^You are leading|(?:'s<\/a>|your) hand(?: tenderly)?\.\r?\n?$/
           Also_Here_Arrival = /^Also here: /
           NpcDeathPrefix = Regexp.union(
             /The fire in the/,
@@ -541,6 +541,7 @@ module Lich
           # "You join X." needs its own entry: the IconJOINED tag usually shares its
           # line, but when the JOIN also wakes or reveals you, the tag lands on that
           # message's line instead and the join line has no other marker.
+          # "You leave X behind." has no marker either.
           Group_Wanted = ->(line) { Group_Short.match?(line) && Group::Observer.wants?(line) }
 
           # Split by anchoring so the common single-line server string can skip the
