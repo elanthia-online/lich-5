@@ -23,12 +23,16 @@ module Lich
       @@status  ||= :closed
       @@spell_cooldowns ||= {}
       @@asked_at ||= nil
+      @@unanswered_at ||= nil
       @@ask_lock ||= Mutex.new
+
+      # Seconds a caller waits for the answer to a GROUP.
+      ASK_WAIT = 3
 
       # Seconds before a GROUP that got no answer is sent again on a
       # caller's behalf. Without it every {Group.members} call re-sent GROUP
       # for as long as the game did not answer, a menu that takes each line
-      # as a choice included.
+      # as a choice included. An answered GROUP starts no gap.
       ASK_GAP = 30
 
       # Clears all group members and resets the checked flag.
@@ -118,6 +122,7 @@ module Lich
       # @param flag [Boolean] true if group data is verified
       # @return [Boolean] the flag value
       def self.checked=(flag)
+        @@unanswered_at = nil if flag
         @@checked = flag
       end
 
@@ -159,7 +164,7 @@ module Lich
       # @return [Array<GameObj>] copy of the members array after checking
       def self.check
         Group.clear()
-        Group.ask
+        Group.ask(fresh: true)
         @@members.dup
       end
 
@@ -172,28 +177,35 @@ module Lich
       # @return [Array<GameObj>, nil] members array if check was needed, nil otherwise
       def self.maybe_check
         return if checked?
-        return if @@asked_at && Time.now - @@asked_at < ASK_GAP
+        return if @@unanswered_at && Time.now - @@unanswered_at < ASK_GAP
 
         Group.ask
         @@members.dup
       end
 
-      # Sends GROUP and waits up to 3 seconds for the answer. One caller at
-      # a time: a second thread waits for the first one's answer and sends
-      # nothing when that arrived.
+      # Sends GROUP and waits up to {ASK_WAIT} seconds for the answer. A
+      # caller that finds a GROUP sent less than {ASK_WAIT} seconds ago
+      # waits for that one's answer and sends nothing, unless it asks for a
+      # fresh one. The lock covers only the decision to send: the wait runs
+      # outside it, so a script paused while it waits holds up nobody else.
       #
       # @api private
+      # @param fresh [Boolean] send a GROUP of our own even when one is in flight
       # @return [Boolean] whether the group data is verified now
-      def self.ask
-        @@ask_lock.synchronize do
-          return true if checked?
+      def self.ask(fresh: false)
+        return true if checked?
 
-          @@asked_at = Time.now
-          ttl = Time.now + 3
-          Game._puts "<c>group\r\n"
-          wait_until { Group.checked? or Time.now > ttl }
-          checked?
+        deadline = @@ask_lock.synchronize do
+          now = Time.now
+          if fresh || @@asked_at.nil? || now - @@asked_at >= ASK_WAIT
+            @@asked_at = now
+            Game._puts "<c>group\r\n"
+          end
+          @@asked_at + ASK_WAIT
         end
+        wait_until { Group.checked? or Time.now > deadline }
+        @@unanswered_at = Time.now unless checked?
+        checked?
       end
 
       # Per-target cooldowns started by group (EVOKE) castings, keyed by
