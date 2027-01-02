@@ -258,36 +258,12 @@ module Lich
   # @return [Symbol, nil] Windows response, or nil for diagnostic-only/failure paths
   def Lich.msgbox(args)
     args = { message: args.to_s } unless args.is_a?(Hash)
+    title = args[:title] || "Lich v#{LICH_VERSION}"
     if defined?(Win32)
-      if args[:buttons] == :ok_cancel
-        buttons = Win32::MB_OKCANCEL
-      elsif args[:buttons] == :yes_no
-        buttons = Win32::MB_YESNO
-      else
-        buttons = Win32::MB_OK
-      end
-      if args[:icon] == :error
-        icon = Win32::MB_ICONERROR
-      elsif args[:icon] == :question
-        icon = Win32::MB_ICONQUESTION
-      elsif args[:icon] == :warning
-        icon = Win32::MB_ICONWARNING
-      else
-        icon = 0
-      end
-      args[:title] ||= "Lich v#{LICH_VERSION}"
-      r = Win32.MessageBox(:lpText => args[:message], :lpCaption => args[:title], :uType => (buttons | icon))
-      if r == Win32::IDIOK
-        return :ok
-      elsif r == Win32::IDICANCEL
-        return :cancel
-      elsif r == Win32::IDIYES
-        return :yes
-      elsif r == Win32::IDINO
-        return :no
-      else
-        return nil
-      end
+      require_relative 'common/windows_native'
+      return Lich::Common::WindowsNative.message_box(
+        message: args[:message], title: title, buttons: args[:buttons], icon: args[:icon]
+      )
     else
       $stderr.puts(args[:message])
       if !$stderr.equal?(STDERR) && $stderr.respond_to?(:path)
