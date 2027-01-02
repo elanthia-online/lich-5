@@ -4,33 +4,36 @@ require 'rspec'
 require 'open3'
 require 'rbconfig'
 require 'tmpdir'
+require 'json'
 
 RSpec.describe 'Lich.find_hosts_file on Windows' do
-  # Runs the real lib/lich.rb in a child process with a fake Win32 registry
-  # and a File.exist? limited to the paths named in EXISTING, so the Windows
-  # branch can be exercised on any host without leaking constants into the suite.
+  # Runs the real lib/lich.rb in a child process with Lich.windows? forced,
+  # Win32::Registry replaced by spec/support/fake_win32_registry.rb, and a
+  # File.exist? limited to the paths named in EXISTING, so the Windows branch
+  # can be exercised on any host without leaking constants into the suite.
   let(:harness) do
     <<~'RUBY'
-      module Win32
-        HKEY_LOCAL_MACHINE = 0x80000002
-        KEY_READ = 0x20019
-        CLOSED = []
-        def self.RegOpenKeyEx(**) = { return: 0, phkResult: 42 }
-        def self.RegQueryValueEx(**)
-          value = ENV['DATABASEPATH']
-          value.nil? ? { return: 2 } : { return: 0, lpData: value.dup }
-        end
-        def self.RegCloseKey(hKey:) = CLOSED << hKey
-      end
+      require 'json'
+      lich_rb, fake_registry = ARGV
+      require fake_registry
+      JOURNAL = []
+      tcpip = ENV['DATABASEPATH'] ? { 'DataBasePath' => [2, ENV['DATABASEPATH'].dup] } : {}
+      module Win32; end
+      Win32.const_set(
+        :Registry,
+        FakeWin32Registry.build(native: { 'System\\CurrentControlSet\\Services\\Tcpip\\Parameters' => tcpip }, journal: JOURNAL)
+      )
       EXISTING = ENV.fetch('EXISTING', '').split('|')
       File.singleton_class.prepend(Module.new { def exist?(path) = EXISTING.include?(path) })
       LICH_VERSION = 'test'
-      require ARGV[0]
+      require lich_rb
       def Lich.windows?(*) = true
       puts Lich.find_hosts_file.inspect
-      puts Win32::CLOSED.inspect
+      puts JSON.generate(JOURNAL)
     RUBY
   end
+
+  let(:tcpip_key) { 'System\\CurrentControlSet\\Services\\Tcpip\\Parameters' }
 
   def find_hosts_file(database_path:, existing:, windir: 'C:\Windows', systemroot: nil)
     env = {
@@ -40,17 +43,27 @@ RSpec.describe 'Lich.find_hosts_file on Windows' do
       'SYSTEMROOT'   => systemroot
     }
     stdout, stderr, status = Open3.capture3(
-      env, RbConfig.ruby, '-e', harness, File.expand_path('../../lib/lich.rb', __dir__)
+      env, RbConfig.ruby, '-e', harness,
+      File.expand_path('../../lib/lich.rb', __dir__), File.expand_path('../support/fake_win32_registry.rb', __dir__)
     )
     expect(status.success?).to be(true), stderr
-    stdout.lines.map(&:strip)
+    result, journal = stdout.lines.map(&:strip)
+    [result, JSON.parse(journal)]
+  end
+
+  # The lookup opens the Tcpip key read-only in the native view, reads
+  # DataBasePath, and closes the key.
+  def expect_read_only_lookup(journal)
+    expect(journal).to eq(
+      [['open', tcpip_key, 0x20019], ['read', tcpip_key, 'DataBasePath'], ['close', tcpip_key]]
+    )
   end
 
   it 'expands %SystemRoot% in the registry DataBasePath' do
     hosts = 'C:\Windows\System32\drivers\etc\hosts'
-    result, closed = find_hosts_file(database_path: '%SystemRoot%\System32\drivers\etc', existing: [hosts])
+    result, journal = find_hosts_file(database_path: '%SystemRoot%\System32\drivers\etc', existing: [hosts])
     expect(result).to eq(hosts.inspect)
-    expect(closed).to eq('[42]')
+    expect_read_only_lookup(journal)
   end
 
   it 'honours a relocated DataBasePath instead of the default location' do
@@ -82,9 +95,9 @@ RSpec.describe 'Lich.find_hosts_file on Windows' do
 
   it 'falls back to the windir default when the registry value is missing' do
     default = 'C:\Windows\system32\drivers\etc\hosts'
-    result, closed = find_hosts_file(database_path: nil, existing: [default])
+    result, journal = find_hosts_file(database_path: nil, existing: [default])
     expect(result).to eq(default.inspect)
-    expect(closed).to eq('[42]')
+    expect_read_only_lookup(journal)
   end
 
   it 'falls back to the windir default when the registry path has no hosts file' do

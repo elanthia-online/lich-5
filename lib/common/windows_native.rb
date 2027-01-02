@@ -3,13 +3,15 @@
 module Lich
   module Common
     # Native Windows calls Lich makes without GTK or a console: the message
-    # box Lich.msgbox shows when Lich runs under rubyw or with --no-gtk.
+    # box Lich.msgbox shows when Lich runs under rubyw or with --no-gtk, and
+    # the ShellExecute call that hands an SGE.sal file to the Simutronics
+    # launcher.
     #
-    # The user32 binding loads on first use, so requiring this file on any
-    # platform is safe; only calling it needs Windows. It replaces the
-    # MessageBox binding in the Lich 4 Win32 module in lib/init.rb, which
-    # issue #2388 retires. It does not depend on init.rb having run, so it
-    # also serves messages shown before init.rb defines that module.
+    # Each binding loads on first use, so requiring this file on any
+    # platform is safe; only calling it needs Windows. They replace Lich's
+    # calls into the Lich 4 Win32 module in lib/init.rb, which issue #2388
+    # retires, and they do not depend on init.rb having run, so they also
+    # serve messages shown before init.rb defines that module.
     #
     # The bindings use the wide-character (W) functions, so text outside the
     # ANSI code page (an accented user name in a path, say) shows as written.
@@ -22,6 +24,23 @@ module Lich
       # MessageBox return codes (IDOK, IDCANCEL, IDYES, IDNO) as the
       # symbols Lich.msgbox returns.
       RESPONSES = { 1 => :ok, 2 => :cancel, 6 => :yes, 7 => :no }.freeze
+      # ShellExecute +nShowCmd+ for a normal window (SW_SHOWNORMAL).
+      SW_SHOWNORMAL = 1
+
+      # What ShellExecute reported.
+      #
+      # @!attribute [r] code
+      #   @return [Integer] ShellExecute's result: above 32 on success, an
+      #     error code otherwise
+      # @!attribute [r] last_error
+      #   @return [Integer, nil] the Win32 error Fiddle saved right after the
+      #     call, or nil where Fiddle does not record one (not Windows)
+      ShellExecuteResult = Struct.new(:code, :last_error) do
+        # @return [Boolean] whether ShellExecute succeeded
+        def success?
+          code > 32
+        end
+      end
 
       # Shows a modal message box and waits for the user to close it.
       #
@@ -37,6 +56,23 @@ module Lich
       def self.message_box(message:, title:, buttons: :ok, icon: nil)
         type = BUTTONS.fetch(buttons, BUTTONS[:ok]) | ICONS.fetch(icon, 0)
         RESPONSES[user32.MessageBoxW(nil, wide(message), wide(title), type)]
+      end
+
+      # Opens +file+ through the Windows shell, as ShellExecute does. It
+      # returns once the shell has started the program; it does not wait for
+      # it. With +operation+ 'runas' Windows asks the user to elevate it.
+      #
+      # @param operation [String] the verb, such as 'open' or 'runas'
+      # @param file [String] the program or document to open
+      # @param parameters [String, nil] the program's command line
+      # @param directory [String, nil] its working directory
+      # @param show [Integer] the +nShowCmd+ window state
+      # @return [ShellExecuteResult]
+      # @raise [Fiddle::DLError] when shell32 cannot be bound (not Windows)
+      def self.shell_execute(operation:, file:, parameters: nil, directory: nil, show: SW_SHOWNORMAL)
+        code = shell32.ShellExecuteW(nil, wide(operation), wide(file), wide(parameters), wide(directory), show)
+        last_error = Fiddle.win32_last_error if defined?(Fiddle) && Fiddle.respond_to?(:win32_last_error)
+        ShellExecuteResult.new(code, last_error)
       end
 
       # Converts text to the NUL-terminated UTF-16LE string the W functions
@@ -59,6 +95,16 @@ module Lich
         library('user32', 'int MessageBoxW(void*, void*, void*, int)')
       end
       private_class_method :user32
+
+      # The shell32 binding, created on first use. ShellExecuteW returns an
+      # HINSTANCE, read here as a pointer-sized integer.
+      #
+      # @return [Module] a Fiddle::Importer module answering +ShellExecuteW+
+      # @api private
+      def self.shell32
+        library('shell32', 'intptr_t ShellExecuteW(void*, void*, void*, void*, void*, int)')
+      end
+      private_class_method :shell32
 
       # A Fiddle::Importer module for one DLL function, created on first use
       # and kept. The functions are stdcall, which matters only to 32-bit
