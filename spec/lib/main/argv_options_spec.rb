@@ -558,3 +558,99 @@ RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.handle_sal_launch' do
     end
   end
 end
+
+RSpec.describe 'Lich::Main::ArgvOptions.process_argv with a deprecated SGE/SAL link flag' do
+  source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
+  require_relative '../../../lib/main/legacy_link_flags'
+
+  # Constants in the extracted body resolve against this class first: each
+  # step of the pipeline records itself, and LegacyLinkFlags is the real one.
+  harness_class = Class.new do
+    const_set(:EVENTS, [])
+    const_set(:LegacyLinkFlags, Lich::Main::LegacyLinkFlags)
+    events = const_get(:EVENTS)
+    step = lambda do |name, result = nil|
+      Module.new { define_singleton_method(name) { |*| (events << name) && result } }
+    end
+    const_set(:ArgNormalization, step.call(:normalize!))
+    const_set(:ArgvOptions, Module.new)
+    const_get(:ArgvOptions).const_set(:OptionParser, step.call(:execute, {}))
+    const_get(:ArgvOptions).const_set(:SideEffects, Module.new { define_singleton_method(:execute) { |options| options } })
+    const_get(:ArgvOptions).const_set(:GameConnection, Module.new { define_singleton_method(:execute) { |options| options } })
+
+    body = File.read(source_path)[/^(?<ind>[ \t]*)def self\.process_argv\n.*?^\k<ind>end$/m]
+    raise 'could not extract process_argv from argv_options.rb' unless body
+
+    module_eval(body.sub('def self.process_argv', 'def process_argv'))
+  end
+
+  let(:events) { harness_class::EVENTS.clear }
+
+  around do |example|
+    original_argv = ARGV.dup
+    begin
+      example.run
+    ensure
+      ARGV.replace(original_argv)
+    end
+  end
+
+  # The Lich that LegacyLinkFlags logs to, and the CLI step process_argv
+  # runs first.
+  before do
+    record = events
+    lich = Module.new
+    lich.define_singleton_method(:log) { |message| record << [:log, message] }
+    cli = Module.new { define_singleton_method(:execute) { record << :cli } }
+    lich.const_set(:Common, Module.new.tap { |common| common.const_set(:CLI, Module.new.tap { |m| m.const_set(:CLIOrchestration, cli) }) })
+    stub_const('Lich', lich)
+  end
+
+  %w[--link-to-sge --unlink-from-sge --link-to-sal --unlink-from-sal --install --uninstall].each do |flag|
+    it "warns that #{flag} is deprecated before the parser acts on it" do
+      ARGV.replace(['--reconnect', flag])
+
+      harness_class.new.process_argv
+
+      warning = harness_class::LegacyLinkFlags.deprecation_message(flag)
+      expect(events).to eq([:normalize!, :cli, [:log, warning], :execute])
+    end
+  end
+
+  it 'warns about nothing for the flags that stay' do
+    ARGV.replace(%w[--reconnect --no-gtk])
+
+    harness_class.new.process_argv
+
+    expect(events).to eq(%i[normalize! cli execute])
+  end
+end
+
+RSpec.describe 'Lich::Main::ArgvOptions::SideEffects.execute and the SGE/SAL link notice' do
+  source_path = File.expand_path('../../../lib/main/argv_options.rb', __dir__)
+
+  # The real execute body, with every step it calls recording itself.
+  harness_class = Class.new do
+    const_set(:EVENTS, [])
+    events = const_get(:EVENTS)
+    const_set(:LegacyLinkFlags, Module.new { define_singleton_method(:notice_if_linked) { |options| events << [:notice_if_linked, options] } })
+    const_set(:StartupTheme, Module.new { define_singleton_method(:apply) { |*| events << :apply } })
+
+    body = File.read(source_path)[/module SideEffects\n(?<ind>[ \t]*)def self\.execute\(argv_options\)\n.*?^\k<ind>end$/m]
+    raise 'could not extract SideEffects.execute from argv_options.rb' unless body
+
+    module_eval(body.sub(/\Amodule SideEffects\n/, '').sub('def self.execute', 'def execute'))
+    body.scan(/^[ \t]*(handle_\w+)\(argv_options\)/).flatten.each do |name|
+      define_method(name) { |*| events << name.to_sym }
+    end
+  end
+
+  it 'checks for a link with the parsed options, just before the launch file is handled' do
+    events = harness_class::EVENTS.clear
+    options = { sal: 'C:\\Temp\\Gse.~xt' }
+
+    harness_class.new.execute(options)
+
+    expect(events.last(2)).to eq([[:notice_if_linked, options], :handle_sal_launch])
+  end
+end

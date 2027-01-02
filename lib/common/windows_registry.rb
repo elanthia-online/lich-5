@@ -4,8 +4,8 @@ module Lich
   module Common
     # Reads string values under HKEY_LOCAL_MACHINE through Ruby's
     # win32/registry, for the lookups Lich.get_simu_launcher and
-    # Lich.find_hosts_file make on Windows. It replaces their calls into the
-    # Lich 4 Win32 module in lib/init.rb, which issue #2388 retires.
+    # Lich.find_hosts_file make on Windows. It replaced their calls into the
+    # Lich 4 Win32 module that lib/init.rb used to define (issue #2388).
     #
     # Keys are opened read-only. Only Windows can open them; callers check
     # Lich.windows? first. win32/registry loads on first use.

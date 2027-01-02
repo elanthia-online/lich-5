@@ -7,10 +7,19 @@ require 'rbconfig'
 require 'tmpdir'
 
 RSpec.describe 'Lich.msgbox without a graphical toolkit' do
+  # Each child runs as if on Windows (a MinGW RUBY_PLATFORM), then forces
+  # Lich.windows? false after loading lib/lich. On a real Windows host the
+  # platform alone would send Lich.msgbox to the native box, which opens a
+  # real dialog and waits for a click; forcing it keeps these examples on the
+  # non-Windows path on every host. The desktop-launch example forces it back
+  # to true, and the Windows examples below use their own recorder.
   it 'reports bootstrap errors on stderr without loading GTK' do
     source = <<~'SOURCE'
+      Object.send(:remove_const, :RUBY_PLATFORM)
+      RUBY_PLATFORM = 'x64-mingw-ucrt'
       LICH_VERSION = 'test'
       require ARGV[0]
+      def Lich.windows?(*) = false
       puts Lich.msgbox(message: 'Unavailable frontend').inspect
       abort 'GTK loaded' if defined?(Gtk)
     SOURCE
@@ -27,8 +36,11 @@ RSpec.describe 'Lich.msgbox without a graphical toolkit' do
     it "retains logged errors with #{terminal} terminal output and no game-client writes" do
       source = <<~'SOURCE'
         require 'stringio'
+        Object.send(:remove_const, :RUBY_PLATFORM)
+        RUBY_PLATFORM = 'x64-mingw-ucrt'
         LICH_VERSION = 'test'
         require ARGV[0]
+        def Lich.windows?(*) = false
         $stdout = StringIO.new
         if ARGV[2] == 'closed'
           STDOUT.close
@@ -67,8 +79,11 @@ RSpec.describe 'Lich.msgbox without a graphical toolkit' do
 
   it 'reports a bare string on stderr without loading GTK' do
     source = <<~'SOURCE'
+      Object.send(:remove_const, :RUBY_PLATFORM)
+      RUBY_PLATFORM = 'x64-mingw-ucrt'
       LICH_VERSION = 'test'
       require ARGV[0]
+      def Lich.windows?(*) = false
       puts Lich.msgbox('Unavailable frontend').inspect
       abort 'GTK loaded' if defined?(Gtk)
     SOURCE
@@ -85,8 +100,11 @@ RSpec.describe 'Lich.msgbox without a graphical toolkit' do
   describe 'with no terminal attached' do
     def run_msgbox(setup, call)
       source = <<~SOURCE
+        Object.send(:remove_const, :RUBY_PLATFORM)
+        RUBY_PLATFORM = 'x64-mingw-ucrt'
         LICH_VERSION = 'test'
         require ARGV[0]
+        def Lich.windows?(*) = false
         #{setup}
         puts "result=\#{#{call}.inspect}"
       SOURCE

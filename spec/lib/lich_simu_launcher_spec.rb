@@ -73,8 +73,11 @@ RSpec.describe 'Lich.get_simu_launcher on Windows' do
   end
 end
 
-# The real registry on a Windows runner (Windows File Handoff workflow). The
-# runner has no Simutronics launcher; Lich must say so rather than raise.
+# The real registry on a Windows host: the Windows File Handoff workflow's
+# runner, or a developer's PC. The runner has no Simutronics launcher, so
+# Lich must say so rather than raise; a PC with SGE installed has one, and
+# the lookup must return its command. The missing-key case on every host is
+# the fake registry's 'returns nil when no launcher is registered' above.
 RSpec.describe 'Lich registry lookups on a native Windows host', if: Gem.win_platform? do
   let(:harness) do
     <<~'RUBY'
@@ -92,7 +95,12 @@ RSpec.describe 'Lich registry lookups on a native Windows host', if: Gem.win_pla
     JSON.parse(stdout.lines.last)
   end
 
-  it 'finds no SGE launcher without raising' do
+  it 'reads the SGE launcher without raising: none, or a command that takes the launch file' do
+    expect(result['launcher']).to be_nil.or(include('%1'))
+  end
+
+  it 'finds no SGE launcher on the GitHub Actions runner, whose image has none',
+     if: Gem.win_platform? && ENV['GITHUB_ACTIONS'] == 'true' do
     expect(result['launcher']).to be_nil
   end
 
