@@ -7,9 +7,14 @@ require_relative '../../../lib/main/legacy_link_flags'
 # Loaded now so the require in read_link_value is a no-op and the stand-in
 # below is what answers.
 require_relative '../../../lib/common/windows_registry'
+require_relative '../../support/fake_win32_registry'
 
 RSpec.describe Lich::Main::LegacyLinkFlags do
-  let(:flags) { %w[--link-to-sge --unlink-from-sge --link-to-sal --unlink-from-sal --install --uninstall] }
+  # The real module, taken before the examples replace Lich with a stand-in.
+  windows_registry = Lich::Common::WindowsRegistry
+
+  let(:link_flags) { %w[--link-to-sge --link-to-sal --install] }
+  let(:unlink_flags) { %w[--unlink-from-sge --unlink-from-sal --uninstall] }
   let(:logged) { [] }
 
   # A stdout that is, or is not, a terminal.
@@ -26,54 +31,80 @@ RSpec.describe Lich::Main::LegacyLinkFlags do
     stub_const('Lich', lich)
   end
 
-  describe '.deprecated?' do
-    it 'matches each of the six link flags exactly' do
-      expect(flags.map { |flag| described_class.deprecated?(flag) }).to all(be(true))
+  describe '.removed?' do
+    it 'matches each of the three link flags exactly' do
+      expect(link_flags.map { |flag| described_class.removed?(flag) }).to all(be(true))
     end
 
-    it 'does not match other arguments, other spellings, or values' do
-      %w[--link-to-sge=1 --LINK-TO-SGE --install-dir --sal --linked -g --unlink].each do |arg|
+    it 'does not match the unlink flags, other arguments, other spellings, or values' do
+      (unlink_flags + %w[--link-to-sge=1 --LINK-TO-SGE --install-dir --sal --linked -g --unlink]).each do |arg|
+        expect(described_class.removed?(arg)).to be(false), arg
+      end
+    end
+  end
+
+  describe '.deprecated?' do
+    it 'matches each of the three unlink flags exactly' do
+      expect(unlink_flags.map { |flag| described_class.deprecated?(flag) }).to all(be(true))
+    end
+
+    it 'does not match the link flags, other arguments, other spellings, or values' do
+      (link_flags + %w[--uninstall=1 --UNINSTALL --unlink --unlink-from-sge-now]).each do |arg|
         expect(described_class.deprecated?(arg)).to be(false), arg
       end
     end
   end
 
-  describe '.deprecation_message' do
-    it 'names the flag, says it will be removed, offers what replaces it and links the issue' do
-      message = described_class.deprecation_message('--link-to-sal')
+  describe '.removal_message' do
+    it 'names the flag, says it did nothing, offers what replaces it and links the issue' do
+      message = described_class.removal_message('--install')
 
-      expect(message).to start_with('warning: --link-to-sal is deprecated and will be removed')
+      expect(message).to start_with('warning: --install has been removed from Lich and did nothing.')
       expect(message).to include('Lich login window', 'Saga', 'https://github.com/elanthia-online/lich-5/issues/2388')
     end
 
-    it 'tells a user who linked Lich earlier how to undo it while the flags still exist' do
-      expect(described_class.deprecation_message('--link-to-sge')).to include('run Lich once with --uninstall')
+    it 'tells a player with an older link that it keeps working, and that --uninstall still undoes it' do
+      expect(described_class.removal_message('--link-to-sal')).to include('keeps working', 'run Lich once with --uninstall')
     end
   end
 
-  describe '.warn_if_deprecated' do
-    it 'logs the warning and prints it to a terminal' do
+  describe '.deprecation_message' do
+    it 'names the flag, says it will be removed, that it still works, and links the issue' do
+      message = described_class.deprecation_message('--uninstall')
+
+      expect(message).to start_with('warning: --uninstall is deprecated and will be removed in a future Lich release.')
+      expect(message).to include('still undoes a link', 'Lich login window', 'Saga', 'https://github.com/elanthia-online/lich-5/issues/2388')
+    end
+  end
+
+  describe '.warn_if_removed and .warn_if_deprecated' do
+    it 'log the notice and print it to a terminal' do
       out = terminal(true)
 
-      expect(described_class.warn_if_deprecated('--install', out: out)).to be(true)
+      expect(described_class.warn_if_removed('--install', out: out)).to be(true)
+      expect(described_class.warn_if_deprecated('--uninstall', out: out)).to be(true)
 
-      expect(logged).to eq([described_class.deprecation_message('--install')])
-      expect(out.string).to eq("#{described_class.deprecation_message('--install')}\n")
+      expected = [described_class.removal_message('--install'), described_class.deprecation_message('--uninstall')]
+      expect(logged).to eq(expected)
+      expect(out.string).to eq(expected.map { |line| "#{line}\n" }.join)
     end
 
-    it 'only logs when stdout is not a terminal (rubyw, a shortcut)' do
+    it 'only log when stdout is not a terminal (rubyw, a shortcut)' do
       out = terminal(false)
 
-      described_class.warn_if_deprecated('--uninstall', out: out)
+      described_class.warn_if_removed('--link-to-sge', out: out)
+      described_class.warn_if_deprecated('--unlink-from-sal', out: out)
 
-      expect(logged).to eq([described_class.deprecation_message('--uninstall')])
+      expect(logged.size).to eq(2)
       expect(out.string).to be_empty
     end
 
-    it 'writes nothing for any other argument' do
+    it 'write nothing for the other kind of flag, or any other argument' do
       out = terminal(true)
 
-      expect(described_class.warn_if_deprecated('--reconnect', out: out)).to be(false)
+      expect(described_class.warn_if_removed('--uninstall', out: out)).to be(false)
+      expect(described_class.warn_if_deprecated('--install', out: out)).to be(false)
+      expect(described_class.warn_if_removed('--reconnect', out: out)).to be(false)
 
       expect(logged).to be_empty
       expect(out.string).to be_empty
@@ -329,6 +360,286 @@ RSpec.describe Lich::Main::LegacyLinkFlags do
       expect { described_class.notice_if_linked(sal) }.not_to raise_error
 
       expect(logged.last).to start_with('error: could not check for an SGE or .sal link: SQLite3::SQLException')
+    end
+  end
+
+  describe '.run_unlink_flag' do
+    let(:sge_key) { 'Software\\Simutronics\\Launcher' }
+    let(:sal_key) { 'Software\\Classes\\Simutronics.Autolaunch\\Shell\\Open\\command' }
+    let(:sge_linked) { { 'Directory' => [1, '"C:\\Ruby\\rubyw.exe" "C:\\Lich5\\lich.rbw" '], 'RealDirectory' => [1, 'C:\\Simu\\'] } }
+    let(:sal_linked) { { '' => [1, '"C:\\Ruby\\rubyw.exe" "C:\\Lich5\\lich.rbw" %1'], 'RealCommand' => [1, '"C:\\Simu\\Launcher.exe" %1'] } }
+    let(:wow32) { {} }
+    let(:writable) { true }
+    let(:readable) { true }
+    let(:journal) { [] }
+    let(:elevations) { [] }
+    let(:shell_result) { Struct.new(:code, :last_error) { def success? = code > 32 }.new(42, 0) }
+    let(:out) { terminal(false) }
+    let(:on_windows) { true }
+
+    before do
+      lich = Lich
+      windows = on_windows
+      lich.define_singleton_method(:windows?) { windows }
+      stub_const('Win32::Registry', FakeWin32Registry.build(wow32: wow32, journal: journal, writable: writable, readable: readable))
+      native = Module.new
+      calls = elevations
+      result = shell_result
+      native.define_singleton_method(:shell_execute) do |**args|
+        calls << args
+        result
+      end
+      executable = Module.new
+      executable.define_singleton_method(:resolve) { 'C:\\Ruby\\bin\\rubyw.exe' }
+      common = Module.new
+      common.const_set(:WindowsRegistry, windows_registry)
+      common.const_set(:WindowsNative, native)
+      common.const_set(:RubyExecutable, executable)
+      lich.const_set(:Common, common)
+      allow(described_class).to receive(:require_relative)
+      allow(described_class).to receive(:pause)
+      stub_const('LICH_DIR', 'C:/Lich5')
+    end
+
+    around do |example|
+      program = $PROGRAM_NAME
+      $PROGRAM_NAME = 'C:\\Lich5\\lich.rbw'
+      example.run
+    ensure
+      $PROGRAM_NAME = program
+    end
+
+    context 'on Windows, elevated' do
+      let(:wow32) { { sge_key => sge_linked, sal_key => sal_linked } }
+
+      it '--uninstall puts back both launcher entries from the 32-bit view, and reports it' do
+        expect(described_class.run_unlink_flag('--uninstall', out: out)).to be(true)
+
+        expect(wow32[sge_key]).to eq('Directory' => [1, 'C:\\Simu\\'])
+        expect(wow32[sal_key]).to eq('' => [1, '"C:\\Simu\\Launcher.exe" %1'])
+        expect(journal.select { |entry| entry.first == :open }.map(&:last).uniq).to eq([0x20019 | 0x20006 | 0x0200])
+        expect(out.string).to eq("Uninstall was successful.\n")
+        expect(logged).to eq(['Uninstall was successful.'])
+        expect(elevations).to be_empty
+      end
+
+      it '--unlink-from-sal undoes only the .sal link' do
+        expect(described_class.run_unlink_flag('--unlink-from-sal', out: out)).to be(true)
+
+        expect(wow32[sge_key]).to eq(sge_linked)
+        expect(out.string).to eq("Successfully unlinked from SAL files.\n")
+      end
+    end
+
+    context 'on Windows, with nothing linked' do
+      let(:wow32) { { sge_key => { 'Directory' => [1, 'C:\\Simu\\'] } } }
+
+      it 'says there was nothing to undo, rather than that it succeeded' do
+        expect(described_class.run_unlink_flag('--uninstall', out: out)).to be(true)
+        expect(out.string).to eq("Nothing to uninstall: neither SGE nor SAL files were linked to Lich.\n")
+
+        described_class.run_unlink_flag('--unlink-from-sge', out: out)
+        expect(out.string.lines.last).to eq("Lich was not linked to SGE; nothing to undo.\n")
+
+        described_class.run_unlink_flag('--unlink-from-sal', out: out)
+        expect(out.string.lines.last).to eq("Lich was not linked to SAL files; nothing to undo.\n")
+      end
+    end
+
+    context 'on Windows, not elevated, with nothing linked and the launcher installed' do
+      let(:writable) { false }
+      let(:wow32) { { sge_key => { 'Directory' => [1, 'C:\\Simu\\'] }, sal_key => { '' => [1, '"C:\\Simu\\Launcher.exe" %1'] } } }
+
+      it 'reads the saved values, says nothing was linked, and asks for no elevation' do
+        expect(described_class.run_unlink_flag('--unlink-from-sge', out: out)).to be(true)
+        expect(described_class.run_unlink_flag('--unlink-from-sal', out: out)).to be(true)
+        expect(described_class.run_unlink_flag('--uninstall', out: out)).to be(true)
+
+        expect(elevations).to be_empty
+        expect(out.string.lines).to eq(
+          [
+            "Lich was not linked to SGE; nothing to undo.\n",
+            "Lich was not linked to SAL files; nothing to undo.\n",
+            "Nothing to uninstall: neither SGE nor SAL files were linked to Lich.\n"
+          ]
+        )
+      end
+    end
+
+    context 'on Windows, not elevated' do
+      let(:writable) { false }
+      let(:wow32) { { sge_key => sge_linked, sal_key => sal_linked } }
+
+      # What the elevated copy does once Windows starts it.
+      def elevated_copy_unlinks(*keys)
+        registry = wow32
+        allow(described_class).to receive(:pause) do
+          registry[sge_key] = { 'Directory' => [1, 'C:\\Simu\\'] } if keys.include?(:sge)
+          registry[sal_key] = { '' => [1, '"C:\\Simu\\Launcher.exe" %1'] } if keys.include?(:sal)
+        end
+      end
+
+      it 'reruns the flag in an elevated Lich through runas, and reports what the registry then shows' do
+        elevated_copy_unlinks(:sge)
+
+        expect(described_class.run_unlink_flag('--unlink-from-sge', out: out)).to be(true)
+
+        expect(elevations).to eq(
+          [{ operation: 'runas', file: 'C:\\Ruby\\bin\\rubyw.exe', parameters: '"lich.rbw" --unlink-from-sge --elevated-unlink', directory: 'C:\\Lich5' }]
+        )
+        expect(out.string).to eq("Successfully unlinked from SGE.\n")
+      end
+
+      it 'asks for elevation once for --uninstall, not once per link' do
+        elevated_copy_unlinks(:sge, :sal)
+
+        expect(described_class.run_unlink_flag('--uninstall', out: out)).to be(true)
+
+        expect(elevations.map { |call| call[:parameters] }).to eq(['"lich.rbw" --uninstall --elevated-unlink'])
+        expect(out.string).to eq("Uninstall was successful.\n")
+      end
+
+      context 'when the player declines the elevation prompt' do
+        let(:shell_result) { Struct.new(:code, :last_error) { def success? = code > 32 }.new(5, 1223) }
+
+        it 'reports the failure without waiting' do
+          expect(described_class.run_unlink_flag('--unlink-from-sge', out: out)).to be(false)
+
+          expect(described_class).not_to have_received(:pause)
+          expect(out.string).to eq("Failed to unlink from SGE.\n")
+          expect(logged.first).to eq('error: could not start an elevated Lich to run --unlink-from-sge (ShellExecute 5, error 1223)')
+        end
+      end
+
+      it 'gives up after ELEVATED_WAIT_SECONDS when the link is still there' do
+        clock = [0.0]
+        allow(described_class).to receive(:now) { clock.first }
+        allow(described_class).to receive(:pause) { |seconds| clock[0] += seconds }
+
+        expect(described_class.run_unlink_flag('--unlink-from-sal', out: out)).to be(false)
+
+        expect(clock.first).to eq(described_class::ELEVATED_WAIT_SECONDS)
+        expect(out.string).to eq("Failed to unlink from SAL files.\n")
+      end
+
+      it 'waits ELEVATED_WAIT_SECONDS in all for --uninstall, not that long for each link' do
+        clock = [0.0]
+        allow(described_class).to receive(:now) { clock.first }
+        allow(described_class).to receive(:pause) { |seconds| clock[0] += seconds }
+
+        expect(described_class.run_unlink_flag('--uninstall', out: out)).to be(false)
+
+        expect(clock.first).to eq(described_class::ELEVATED_WAIT_SECONDS)
+        expect(out.string).to eq("Uninstall failed.\n")
+      end
+
+      context 'with only SGE linked' do
+        let(:wow32) { { sge_key => sge_linked, sal_key => { '' => [1, '"C:\\Simu\\Launcher.exe" %1'] } } }
+
+        it '--uninstall asks for elevation for the SGE link alone and reports success' do
+          elevated_copy_unlinks(:sge)
+
+          expect(described_class.run_unlink_flag('--uninstall', out: out)).to be(true)
+
+          expect(elevations.size).to eq(1)
+          expect(out.string).to eq("Uninstall was successful.\n")
+        end
+      end
+
+      context 'as the elevated copy, refused the write even so' do
+        it 'fails without starting another copy' do
+          expect(described_class.run_unlink_flag('--unlink-from-sge', out: out, argv: %w[--unlink-from-sge --elevated-unlink])).to be(false)
+
+          expect(elevations).to be_empty
+          expect(described_class).not_to have_received(:pause)
+          expect(out.string).to eq("Failed to unlink from SGE.\n")
+          expect(logged.first).to eq("error: the elevated Lich was refused write access to HKEY_LOCAL_MACHINE\\#{sge_key}")
+        end
+
+        it 'fails for each refused link with --uninstall, in one copy' do
+          expect(described_class.run_unlink_flag('--uninstall', out: out, argv: %w[--uninstall --elevated-unlink])).to be(false)
+
+          expect(elevations).to be_empty
+          expect(logged.grep(/refused write access/).size).to eq(2)
+          expect(out.string).to eq("Uninstall failed.\n")
+        end
+      end
+
+      context 'when the saved value cannot even be read' do
+        let(:readable) { false }
+
+        it 'still asks for elevation, and reports a failure rather than success when it never reads the value gone' do
+          clock = [0.0]
+          allow(described_class).to receive(:now) { clock.first }
+          allow(described_class).to receive(:pause) { |seconds| clock[0] += seconds }
+
+          expect(described_class.run_unlink_flag('--unlink-from-sge', out: out)).to be(false)
+
+          expect(elevations.size).to eq(1)
+          expect(out.string).to eq("Failed to unlink from SGE.\n")
+          expect(logged).to include("error: could not read HKEY_LOCAL_MACHINE\\#{sge_key}\\RealDirectory to confirm the unlink")
+        end
+      end
+    end
+
+    context 'under Wine' do
+      let(:on_windows) { false }
+      let(:wine_values) { { "HKEY_LOCAL_MACHINE\\#{sal_key}\\RealCommand" => '"C:\\Simu\\Launcher.exe" %1' } }
+      let(:wine_writes) { [] }
+      let(:wine_write_result) { true }
+
+      before do
+        values = wine_values
+        writes = wine_writes
+        ok = wine_write_result
+        wine = Module.new
+        wine.define_singleton_method(:registry_gets) { |key| values.fetch(key, false) }
+        wine.define_singleton_method(:registry_puts) do |key, value|
+          writes << [key, value]
+          ok
+        end
+        wine.const_set(:PREFIX, '/home/me/.wine')
+        stub_const('Wine', wine)
+      end
+
+      it 'puts the saved launcher command back and empties the saved value, in the prefix' do
+        expect(described_class.run_unlink_flag('--uninstall', out: out)).to be(true)
+
+        expect(wine_writes).to eq(
+          [
+            ["HKEY_LOCAL_MACHINE\\#{sal_key}\\", '"C:\\Simu\\Launcher.exe" %1'],
+            ["HKEY_LOCAL_MACHINE\\#{sal_key}\\RealCommand", '']
+          ]
+        )
+        expect(out.string).to eq("Uninstall was successful.\n")
+      end
+
+      it 'names the prefix it checked when nothing was linked there' do
+        described_class.run_unlink_flag('--unlink-from-sge', out: out)
+
+        expect(out.string).to eq("Lich was not linked to SGE in the Wine prefix /home/me/.wine; nothing to undo.\n")
+        expect(wine_writes).to be_empty
+      end
+
+      context 'when regedit fails' do
+        let(:wine_write_result) { false }
+
+        it 'reports the failure' do
+          expect(described_class.run_unlink_flag('--unlink-from-sal', out: out)).to be(false)
+          expect(out.string).to eq("Failed to unlink from SAL files.\n")
+        end
+      end
+    end
+
+    context 'on a platform with no registry' do
+      let(:on_windows) { false }
+
+      it 'says there was nothing to undo' do
+        hide_const('Wine')
+
+        expect(described_class.run_unlink_flag('--uninstall', out: out)).to be(true)
+        expect(out.string).to eq("Nothing to uninstall: neither SGE nor SAL files were linked to Lich.\n")
+      end
     end
   end
 end

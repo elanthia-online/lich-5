@@ -22,8 +22,9 @@ rescue
   nil
 end
 
-# The Lich 4 Win32 module, deprecated: each call from a script logs a
-# deprecation (issue #2388).
+# The Lich 4 Win32 module, kept until a later release so that private
+# scripts which call it keep working; each call logs a deprecation (issue
+# #2388).
 require_relative 'common/legacy_win32' if Lich.windows?
 
 begin

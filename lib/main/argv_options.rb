@@ -32,39 +32,8 @@ module Lich
 
           ARGV.each do |arg|
             case arg
-            when '--link-to-sge'
-              result = Lich.link_to_sge
-              $stdout.puts(result ? 'Successfully linked to SGE.' : 'Failed to link to SGE.') if $stdout.isatty
-              exit
-            when '--unlink-from-sge'
-              result = Lich.unlink_from_sge
-              $stdout.puts(result ? 'Successfully unlinked from SGE.' : 'Failed to unlink from SGE.') if $stdout.isatty
-              exit
-            when '--link-to-sal'
-              result = Lich.link_to_sal
-              $stdout.puts(result ? 'Successfully linked to SAL files.' : 'Failed to link to SAL files.') if $stdout.isatty
-              exit
-            when '--unlink-from-sal'
-              result = Lich.unlink_from_sal
-              $stdout.puts(result ? 'Successfully unlinked from SAL files.' : 'Failed to unlink from SAL files.') if $stdout.isatty
-              exit
-            when '--install'
-              if Lich.link_to_sge && Lich.link_to_sal
-                $stdout.puts 'Install was successful.'
-                Lich.log 'Install was successful.'
-              else
-                $stdout.puts 'Install failed.'
-                Lich.log 'Install failed.'
-              end
-              exit
-            when '--uninstall'
-              if Lich.unlink_from_sge && Lich.unlink_from_sal
-                $stdout.puts 'Uninstall was successful.'
-                Lich.log 'Uninstall was successful.'
-              else
-                $stdout.puts 'Uninstall failed.'
-                Lich.log 'Uninstall failed.'
-              end
+            when '--unlink-from-sge', '--unlink-from-sal', '--uninstall'
+              LegacyLinkFlags.run_unlink_flag(arg)
               exit
             when /^--start-scripts=(.+)$/i
               @argv_options[:start_scripts] = $1
@@ -500,8 +469,10 @@ module Lich
         # Step 2: Handle early-exit CLI operations (now in lib/common/cli/cli_orchestration.rb)
         Lich::Common::CLI::CLIOrchestration.execute
 
-        # Step 3: Warn about deprecated flags, before any of them acts
-        ARGV.each { |arg| LegacyLinkFlags.warn_if_deprecated(arg) }
+        # Step 3: Say so when a removed SGE/SAL link flag is given (the
+        # parser ignores it like any other unknown argument), and warn about
+        # the deprecated unlink flags before any of them acts
+        ARGV.each { |arg| LegacyLinkFlags.warn_if_removed(arg) || LegacyLinkFlags.warn_if_deprecated(arg) }
 
         # Step 4: Parse normal options and build @argv_options
         processed_options = ArgvOptions::OptionParser.execute

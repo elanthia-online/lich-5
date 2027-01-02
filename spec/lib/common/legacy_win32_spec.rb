@@ -5,20 +5,21 @@ require 'open3'
 require 'json'
 require 'rbconfig'
 
-# lib/common/legacy_win32.rb is the Lich 4 Win32 module, moved out of
-# lib/init.rb and deprecated (issue #2388): a call from a script logs a
-# deprecation, a call from Lich's own lib/ does not. It binds Windows DLLs
-# as it loads, so each example loads the real file in a child process with
-# Lich.deprecated recorded.
+# lib/common/legacy_win32.rb is the Lich 4 Win32 module, deprecated and
+# kept until a later release (issue #2388): a call from a script logs a
+# deprecation, and the methods only the removed link code used are gone.
+# It binds Windows DLLs as it loads, so each example loads the real file in
+# a child process with Lich.deprecated recorded.
 RSpec.describe 'the deprecated Win32 module (lib/common/legacy_win32.rb)' do
   let(:shim) { File.expand_path('../../../lib/common/legacy_win32.rb', __dir__) }
 
   let(:init_rb) { File.expand_path('../../../lib/init.rb', __dir__) }
 
   # Runs +script+ with the shim's path as ARGV[0] and init.rb's as ARGV[1].
-  # RECORDED_FIDDLE in +script+ becomes the recording Fiddle stand-in.
+  # REMOVED_METHODS in +script+ becomes the list below, RECORDED_FIDDLE the
+  # recording Fiddle stand-in.
   def run_child(script, env = {})
-    script = script.gsub("RECORDED_FIDDLE\n", recorded_fiddle)
+    script = script.gsub('REMOVED_METHODS', removed.inspect).gsub("RECORDED_FIDDLE\n", recorded_fiddle)
     stdout, stderr, status = Open3.capture3(env, RbConfig.ruby, '-e', script, shim, init_rb)
     expect(status.success?).to be(true), stderr
     JSON.parse(stdout.lines.last)
@@ -57,6 +58,14 @@ RSpec.describe 'the deprecated Win32 module (lib/common/legacy_win32.rb)' do
     RUBY
   end
 
+  # The methods only the removed SGE/SAL link code used, and the XP helpers
+  # removed two releases earlier.
+  let(:removed) do
+    %w[
+      admin? isXP? GetVersionEx OpenProcessToken GetTokenInformation GetExitCodeProcess RegSetValueEx RegDeleteValue
+    ]
+  end
+
   # Any host, with the recording Fiddle stand-in.
   describe 'with the DLL bindings recorded' do
     let(:result) do
@@ -89,23 +98,27 @@ RSpec.describe 'the deprecated Win32 module (lib/common/legacy_win32.rb)' do
           deprecated: Lich::DEPRECATED,
           methods: Win32.singleton_class.instance_methods(false).map(&:to_s).sort,
           table: Win32::DEPRECATED_METHODS.keys.map(&:to_s).sort,
-          xp: %w[isXP? GetVersionEx].select { |name| Win32.respond_to?(name) },
+          removed: REMOVED_METHODS.select { |name| Win32.respond_to?(name) },
           private_constants: %i[DEPRECATION_WARNINGS LICH_LIB_DIR].select { |name| Win32.constants.include?(name) },
           constants: [Win32::MB_YESNO, Win32::IDIYES, Win32::KEY_WOW64_32KEY, Win32::REG_EXPAND_SZ]
         )
       RUBY
     end
 
-    it 'binds the same functions init.rb bound' do
+    it 'no longer has the methods only the SGE/SAL link code used' do
+      expect(result['removed']).to eq([])
+    end
+
+    it 'binds only the functions the remaining methods call' do
       expect(result['bound']).to eq(
-        'kernel32' => %w[GetCurrentProcess GetExitCodeProcess GetModuleFileName GetLastError CreateProcess EnumProcesses],
+        'kernel32' => %w[GetCurrentProcess GetModuleFileName GetLastError CreateProcess EnumProcesses],
         'user32'   => %w[MessageBox],
-        'advapi32' => %w[GetTokenInformation OpenProcessToken RegOpenKeyEx RegQueryValueEx RegSetValueEx RegDeleteValue RegCloseKey],
+        'advapi32' => %w[RegOpenKeyEx RegQueryValueEx RegCloseKey],
         'shell32'  => %w[ShellExecuteEx ShellExecute]
       )
     end
 
-    it 'lists every method in DEPRECATED_METHODS, so none is left without a warning' do
+    it 'lists every remaining method in DEPRECATED_METHODS, so none is left without a warning' do
       expect(result['methods']).to eq(result['table'])
     end
 
@@ -133,10 +146,9 @@ RSpec.describe 'the deprecated Win32 module (lib/common/legacy_win32.rb)' do
       )
     end
 
-    it 'keeps the constants, keeps its helpers private, and stays without the XP helpers' do
+    it 'keeps the constants, and keeps its helpers private' do
       expect(result['constants']).to eq([4, 6, 0x0200, 2])
       expect(result['private_constants']).to eq([])
-      expect(result['xp']).to eq([])
     end
   end
 
@@ -152,19 +164,13 @@ RSpec.describe 'the deprecated Win32 module (lib/common/legacy_win32.rb)' do
         end
         load ARGV[0]
         lib_file = File.join(File.dirname(ARGV[1]), 'lich.rb')
-        TOPLEVEL_BINDING.eval('Win32.admin?; Win32.GetModuleFileName; Win32.RegCloseKey(hKey: 7)', lib_file, 1)
-        from_lib = Lich::DEPRECATED.dup
-        Win32.admin?
-        puts JSON.generate(from_lib: from_lib, from_script: Lich::DEPRECATED - from_lib)
+        TOPLEVEL_BINDING.eval('Win32.GetModuleFileName; Win32.RegCloseKey(hKey: 7)', lib_file, 1)
+        puts JSON.generate(from_lib: Lich::DEPRECATED)
       RUBY
     end
 
-    it 'log nothing: the deprecated link flags still use the module' do
+    it 'log nothing' do
       expect(result['from_lib']).to eq([])
-    end
-
-    it "log nothing for the methods a script's call runs inside the module" do
-      expect(result['from_script']).to eq(['Win32.admin?'])
     end
   end
 
@@ -259,7 +265,7 @@ RSpec.describe 'the deprecated Win32 module (lib/common/legacy_win32.rb)' do
           lists_this_process: processes[:pProcessIds].include?(Process.pid),
           enum_from_psapi: Win32.const_defined?(:Psapi),
           process: Win32.GetCurrentProcess,
-          admin: Win32.admin?,
+          removed: REMOVED_METHODS.select { |name| Win32.respond_to?(name) },
           open: key[:return],
           data_base_path: value[:lpData],
           closed: closed,
@@ -274,12 +280,12 @@ RSpec.describe 'the deprecated Win32 module (lib/common/legacy_win32.rb)' do
       expect(result['closed']).to eq(0)
       expect(result['process']).to be_an(Integer)
       expect(result['deprecated']).to eq(
-        %w[Win32.RegOpenKeyEx Win32.RegQueryValueEx Win32.RegCloseKey Win32.EnumProcesses Win32.GetCurrentProcess Win32.admin?]
+        %w[Win32.RegOpenKeyEx Win32.RegQueryValueEx Win32.RegCloseKey Win32.EnumProcesses Win32.GetCurrentProcess]
       )
     end
 
-    it 'answers admin? from the process token alone' do
-      expect(result['admin']).to be(true).or be(false)
+    it 'no longer has the removed methods' do
+      expect(result['removed']).to eq([])
     end
 
     it 'lists this process through EnumProcesses, from kernel32 or psapi' do
