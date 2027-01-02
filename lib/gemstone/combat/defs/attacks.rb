@@ -533,6 +533,35 @@ module Lich
             AttackDef.new(:leg_sweep, [/(?<attacker>.+?) upends #{MK_PRE}(?:himself|herself)#{MK_POST} into a cartwheel and then, twisting #{MK_PRE}(?:his|her)#{MK_POST} lateral momentum into a spin, drops low and lashes out with one leg at (?<target>[^!]+)!/].freeze),
             AttackDef.new(:smite, [/(?<attacker>.+?) levels #{MK_PRE}(?:his|her)#{MK_POST} .+? at (?<target>.+?) and calls down excoriating power to smite/].freeze),
             AttackDef.new(:thrash, [/(?<attacker>.+?) rushes (?<target>.+?), raising #{MK_PRE}(?:his|her)#{MK_POST} .+? high to deliver a sound thrashing!/].freeze),
+            # Assault techniques by another player (a group member, or anyone
+            # in the room), opener and rounds. Mined from session logs
+            # 2026-10..2027-01 (2,140 sessions): none of these matched a def,
+            # so the strikes had no attacker to be filed under. The 2p
+            # forms are in BASIC_ATTACKS; the closing lines name no target
+            # and open no event, so they are not defs.
+            AttackDef.new(:flurry, [
+              /(?<attacker>.+?) rotates #{MK_PRE}(?:his|her)#{MK_POST} wrists?, .+? executing a casual spin as #{MK_PRE}(?:he|she)#{MK_POST} advances (?:upon|on) (?<target>[^!]+)!/,
+              /(?<attacker>.+?)'s#{MK_POST} flashing blades?, hypnotic in (?:its|their) fluidity, slices? toward (?<target>.+?) at the apex of (?:its|their) deadly arc!/,
+              /Flowing with deadly grace, (?<attacker>.+?) smoothly reverses the direction of #{MK_PRE}(?:his|her)#{MK_POST} blades? and slashes again!/
+            ].freeze),
+            AttackDef.new(:fury, [
+              /With a percussive snap, (?<attacker>.+?) shakes out #{MK_PRE}(?:his|her)#{MK_POST} arms in quick succession and bears down on (?<target>.+?) in a fury!/
+            ].freeze),
+            AttackDef.new(:relentless_assault, [
+              /Relentless in #{MK_PRE}(?:his|her)#{MK_POST} assault, (?<attacker>.+?) unleashes a frenzy of violence upon (?<target>[^!]+)!/
+            ].freeze),
+            AttackDef.new(:pummel, [
+              /(?<attacker>.+?) takes a menacing step toward (?<target>.+?), sweeping #{MK_PRE}(?:his|her)#{MK_POST} .+? out low to #{MK_PRE}(?:his|her)#{MK_POST} side in #{MK_PRE}(?:his|her)#{MK_POST} advance\./,
+              # two weapons
+              /(?<attacker>.+?) takes a menacing step toward (?<target>.+?), both .+? held low to #{MK_PRE}(?:his|her)#{MK_POST} sides and angled outward in #{MK_PRE}(?:his|her)#{MK_POST} advance\./,
+              /With deliberate brutality, (?<attacker>.+?) brings #{MK_PRE}(?:his|her)#{MK_POST} .+? around to pummel (?<target>[^!]+)!/
+            ].freeze),
+            AttackDef.new(:thrash, [
+              /(?<attacker>.+?) brings #{MK_PRE}(?:his|her)#{MK_POST} .+? around in a tight arc to batter (?<target>.+?) into submission!/
+            ].freeze),
+            AttackDef.new(:guardant_thrust, [
+              /(?<attacker>.+?) lunges at (?<target>.+?), guiding #{MK_PRE}(?:his|her)#{MK_POST} .+? with both hands in a powerful thrust!/
+            ].freeze),
             # collateral pin when a mount goes down (rollless; damage follows)
             AttackDef.new(:mount_collapse, [/(?<target>.+?) (?:is|are) pinned beneath (?<mount>.+?) as #{MK_PRE}(?:it|he|she)#{MK_POST} falls!/].freeze)
           ].freeze
