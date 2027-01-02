@@ -83,7 +83,6 @@ if (RUBY_PLATFORM =~ /mingw|win/i) and (RUBY_PLATFORM !~ /darwin/i)
       extern 'int GetCurrentProcess()'
       extern 'int GetExitCodeProcess(int, int*)'
       extern 'int GetModuleFileName(int, void*, int)'
-      extern 'int GetVersionEx(void*)'
       #         extern 'int OpenProcess(int, int, int)' # fixme
       extern 'int GetLastError()'
       extern 'int CreateProcess(void*, void*, void*, void*, int, int, void*, void*, void*, void*)'
@@ -148,13 +147,6 @@ if (RUBY_PLATFORM =~ /mingw|win/i) and (RUBY_PLATFORM !~ /darwin/i)
       buffer = "\0" * args[:nSize].to_i
       r = Kernel32.GetModuleFileName(args[:hModule].to_i, buffer, args[:nSize].to_i)
       return :return => r, :lpFilename => buffer.gsub("\0", '')
-    end
-
-    def Win32.GetVersionEx
-      a = [156, 0, 0, 0, 0, ("\0" * 128), 0, 0, 0, 0, 0].pack('LLLLLa128SSSCC')
-      r = Kernel32.GetVersionEx(a)
-      a = a.unpack('LLLLLa128SSSCC')
-      return :return => r, :dwOSVersionInfoSize => a[0], :dwMajorVersion => a[1], :dwMinorVersion => a[2], :dwBuildNumber => a[3], :dwPlatformId => a[4], :szCSDVersion => a[5].strip, :wServicePackMajor => a[6], :wServicePackMinor => a[7], :wSuiteMask => a[8], :wProductType => a[9]
     end
 
     module User32
@@ -342,23 +334,14 @@ if (RUBY_PLATFORM =~ /mingw|win/i) and (RUBY_PLATFORM !~ /darwin/i)
       end
     end
 
-    def Win32.isXP?
-      return (Win32.GetVersionEx[:dwMajorVersion] < 6)
-    end
-
-    #      def Win32.isWin8?
-    #         r = Win32.GetVersionEx
-    #         return ((r[:dwMajorVersion] == 6) and (r[:dwMinorVersion] >= 2))
-    #      end
+    # Whether this process runs elevated (UAC token elevation).
+    #
+    # @return [Boolean]
     def Win32.admin?
-      if Win32.isXP?
-        return true
-      else
-        r = Win32.OpenProcessToken(:ProcessHandle => Win32.GetCurrentProcess, :DesiredAccess => TOKEN_QUERY)
-        token_handle = r[:TokenHandle]
-        r = Win32.GetTokenInformation(:TokenInformationClass => TokenElevation, :TokenHandle => token_handle)
-        return (r[:TokenIsElevated] != 0)
-      end
+      r = Win32.OpenProcessToken(:ProcessHandle => Win32.GetCurrentProcess, :DesiredAccess => TOKEN_QUERY)
+      token_handle = r[:TokenHandle]
+      r = Win32.GetTokenInformation(:TokenInformationClass => TokenElevation, :TokenHandle => token_handle)
+      return (r[:TokenIsElevated] != 0)
     end
   end
 end
@@ -406,7 +389,7 @@ unless File.exist?(LICH_DIR)
     message = "An error occured while attempting to create directory #{LICH_DIR}\n\n"
     if not File.exist?(LICH_DIR.sub(/[\\\/]$/, '').slice(/^.+[\\\/]/).chop)
       message.concat "This was likely because the parent directory (#{LICH_DIR.sub(/[\\\/]$/, '').slice(/^.+[\\\/]/).chop}) doesn't exist."
-    elsif defined?(Win32) and (Win32.GetVersionEx[:dwMajorVersion] >= 6) and (LICH_DIR !~ /^[A-Za-z]:[\\\/](Users|Documents and Settings)(?:[\\\/]|$)/i)
+    elsif defined?(Win32) and (LICH_DIR !~ /^[A-Za-z]:[\\\/](Users|Documents and Settings)(?:[\\\/]|$)/i)
       message.concat "This was likely because Lich doesn't have permission to create files and folders here.  It is recommended to put Lich in your Documents folder."
     else
       message.concat $!.to_s
@@ -425,7 +408,7 @@ unless File.exist?(TEMP_DIR)
     message = "An error occured while attempting to create directory #{TEMP_DIR}\n\n"
     if not File.exist?(TEMP_DIR.sub(/[\\\/]$/, '').slice(/^.+[\\\/]/).chop)
       message.concat "This was likely because the parent directory (#{TEMP_DIR.sub(/[\\\/]$/, '').slice(/^.+[\\\/]/).chop}) doesn't exist."
-    elsif defined?(Win32) and (Win32.GetVersionEx[:dwMajorVersion] >= 6) and (TEMP_DIR !~ /^[A-Za-z]:[\\\/](Users|Documents and Settings)(?:[\\\/]|$)/i)
+    elsif defined?(Win32) and (TEMP_DIR !~ /^[A-Za-z]:[\\\/](Users|Documents and Settings)(?:[\\\/]|$)/i)
       message.concat "This was likely because Lich doesn't have permission to create files and folders here.  It is recommended to put Lich in your Documents folder."
     else
       message.concat $!.to_s
@@ -440,7 +423,7 @@ begin
   $stderr = File.open(debug_filename, 'w')
 rescue
   message = "An error occured while attempting to create file #{debug_filename}\n\n"
-  if defined?(Win32) and (TEMP_DIR !~ /^[A-Za-z]:[\\\/](Users|Documents and Settings)(?:[\\\/]|$)/i) and not Win32.isXP?
+  if defined?(Win32) and (TEMP_DIR !~ /^[A-Za-z]:[\\\/](Users|Documents and Settings)(?:[\\\/]|$)/i)
     message.concat "This was likely because Lich doesn't have permission to create files and folders here.  It is recommended to put Lich in your Documents folder."
   else
     message.concat $!.to_s

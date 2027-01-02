@@ -284,6 +284,14 @@ module Lich
           false
         end
 
+        # A launch file (.sal) on the command line: stop with a message when
+        # it does not exist. An SGE.sal file is handed to the Simutronics
+        # launcher registered for .sal files (elevated on Windows), and Lich
+        # exits; any other launch file is left for the login that follows.
+        #
+        # @param argv_options [Hash] parsed options; reads +:sal+ and the
+        #   detachable client host and port
+        # @return [void]
         def self.handle_sal_launch(argv_options)
           return unless argv_options[:sal]
 
@@ -316,8 +324,7 @@ module Lich
               param = $2
               dir = dir_file.slice(/^.*[\\\/]/)
               file = dir_file.sub(/^.*[\\\/]/, '')
-              operation = (Win32.isXP? ? 'open' : 'runas')
-              r = Win32.ShellExecute(lpOperation: operation, lpFile: file, lpDirectory: dir, lpParameters: param)
+              r = Win32.ShellExecute(lpOperation: 'runas', lpFile: file, lpDirectory: dir, lpParameters: param)
               Lich.log "error: Win32.ShellExecute returned #{r}; Win32.GetLastError: #{Win32.GetLastError}" if r < 33
             elsif defined?(Wine)
               system("#{Wine::BIN} #{launcher_cmd}")
